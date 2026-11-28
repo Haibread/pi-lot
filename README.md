@@ -14,11 +14,14 @@ pi-lot is a hub you talk to from any channel. It answers simple requests itself 
 
 pi-lot serves one user per instance. It is not a multi-user service.
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the reasoning behind it.
+
 ## Getting started
 
 ### Prerequisites
 
-- [mise](https://mise.jdx.dev/getting-started.html), which installs Bun and the other tools [`mise.toml`](mise.toml) pins
+- [mise](https://mise.jdx.dev/getting-started.html), which installs Bun, Pi and the other tools [`mise.toml`](mise.toml) pins
+- Pi credentials for a model provider, on the hub's machine and on every workstation: `pi auth` sets them up (see [Pi's providers](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/providers.md))
 
 ### Installation
 
@@ -41,6 +44,59 @@ mise install
 ```sh
 bun install --frozen-lockfile
 ```
+
+Run the same steps on every workstation.
+
+### Configuration
+
+The hub and the worker share one secret, `PI_LOT_WORKER_TOKEN`, at least 16 characters. Generate one:
+
+```sh
+openssl rand -hex 32
+```
+
+Every flag also reads the environment variable listed; a flag wins over its variable. `--help` prints the same list.
+
+**Hub** (`packages/hub/src/main.ts`)
+
+| Variable              | Flag           | Required | Default     | Description                                                       |
+| --------------------- | -------------- | -------- | ----------- | ----------------------------------------------------------------- |
+| `PI_LOT_WORKER_TOKEN` | —              | yes      | —           | Token workers present                                             |
+| `PI_LOT_MODEL`        | `--model`      | yes      | —           | Model of the hub session, as Pi names it: `<provider>/<model id>` |
+| `PI_LOT_HOST`         | `--host`       | no       | `127.0.0.1` | Address to listen on                                              |
+| `PI_LOT_PORT`         | `--port`       | no       | `8484`      | Port to listen on                                                 |
+| `PI_LOT_LOG_LEVEL`    | `--log-level`  | no       | `info`      | `trace`, `debug`, `info`, `warning`, `error` or `fatal`           |
+| `PI_LOT_LOG_FORMAT`   | `--log-format` | no       | `text`      | `text` (logfmt) or `json`                                         |
+
+**Worker** (`packages/worker/src/main.ts`)
+
+| Variable              | Flag             | Required | Default      | Description                                                         |
+| --------------------- | ---------------- | -------- | ------------ | ------------------------------------------------------------------- |
+| `PI_LOT_WORKER_TOKEN` | —                | yes      | —            | Token the hub expects                                               |
+| `PI_LOT_HUB_URL`      | `--hub-url`      | yes      | —            | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
+| `PI_LOT_ALLOWED_DIRS` | `--allowed-dirs` | yes      | —            | Comma-separated directories sessions may run in                     |
+| `PI_LOT_WORKER_NAME`  | `--name`         | no       | the hostname | Name the workstation announces                                      |
+| `PI_LOT_PI_BIN`       | `--pi-bin`       | no       | `pi`         | Pi binary to launch                                                 |
+| `PI_LOT_LOG_LEVEL`    | `--log-level`    | no       | `info`       | Same as the hub                                                     |
+| `PI_LOT_LOG_FORMAT`   | `--log-format`   | no       | `text`       | Same as the hub                                                     |
+
+The web interface has no authentication: keep the hub on `127.0.0.1`, and reach it from another machine only through a tunnel you control, such as `ssh -L 8484:127.0.0.1:8484 <hub host>`.
+
+### Usage
+
+Start the hub, with the token in `PI_LOT_WORKER_TOKEN`:
+
+```sh
+bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5
+```
+
+Start a worker on a workstation, with the same token in `PI_LOT_WORKER_TOKEN`:
+
+```sh
+bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
+```
+
+Open <http://127.0.0.1:8484> and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a read-only Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
 
 ## Contributing
 

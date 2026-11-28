@@ -122,6 +122,15 @@ url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x
 checksum = "sha256:3c081c73865e7a3453a9d514cc2ba3d699880621bcf67bb17241ff5194cb1d4b"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64-baseline.zip"
 
+[[tools."npm:@earendil-works/pi-coding-agent"]]
+version = "1.7.0"
+aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.7.0", digest = "sha256:8cecb086e2c5af2929c6244031e93e2bce05bff036551c2d3e233a953681de79" }
+backend = "npm:@earendil-works/pi-coding-agent"
+specifiers = ["1.7.0"]
+
+[tools."npm:@earendil-works/pi-coding-agent".provenance]
+repository = "github.com/earendil-works/pi"
+
 [[tools.pre-commit]]
 version = "4.7.0"
 backend = "aqua:pre-commit/pre-commit"

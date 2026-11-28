@@ -11,23 +11,3 @@ export const Envelope = z.object({
 });
 
 export type Envelope = z.infer<typeof Envelope>;
-
-export type DecodeResult = { ok: true; envelope: Envelope } | { ok: false; error: string };
-
-export function decodeEnvelope(raw: string): DecodeResult {
-  let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    return { ok: false, error: "not valid JSON" };
-  }
-  const parsed = Envelope.safeParse(json);
-  if (!parsed.success) {
-    return { ok: false, error: z.prettifyError(parsed.error) };
-  }
-  return { ok: true, envelope: parsed.data };
-}
-
-export function encodeEnvelope(envelope: Envelope): string {
-  return JSON.stringify(envelope);
-}
