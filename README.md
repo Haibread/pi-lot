@@ -66,7 +66,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, daily budget, quiet hours and archive retention                                          |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention and session rotation                              |
 | `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
@@ -90,7 +90,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours and how long the archive keeps the conversation. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation and when the hub starts a new LLM session. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -155,6 +155,16 @@ archive:
 ```
 
 The hub keeps your messages, its replies and notices, and every session's result, and its LLM searches them by word with `search_archive` when you refer to something earlier. Entries older than `archive.retentionDays` (a whole number of days, 90 by default, at most 3650) are deleted, on start-up, every hour and on `/reload`. The last 200 entries of the conversation are what the web interface shows when it connects.
+
+**Rotation**
+
+```yaml
+rotation:
+  idleHours: 4
+  contextPercent: 50
+```
+
+The hub's LLM session lives in memory and grows with every message. The hub replaces it with a new one after `rotation.idleHours` without a message from you (4 by default, a fraction allowed, at most 720; a workstation's events do not count), after a turn that leaves its context at `rotation.contextPercent` of the model's window or more (a whole number from 10 to 95, 50 by default), and when you send `/new`. A restart starts a new session too. The conversation goes on for you: the new session's first message carries a hand-over the hub's code builds, with a summary the previous session writes for it and your last exchanges with the hub, both cut to a bounded size, on top of the state and the notes every message carries. A rotation never interrupts a turn: it waits for the current one to end. The hub tells you of each one in a notice. `/reload` reads these keys again.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 

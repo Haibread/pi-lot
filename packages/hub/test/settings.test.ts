@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { SYSTEM_PROMPT } from "../src/agent.ts";
 import { DEFAULT_RETENTION_DAYS } from "../src/archive.ts";
 import { NO_LIMITS } from "../src/budget.ts";
+import { DEFAULT_ROTATION } from "../src/handover.ts";
 import { loadSettings } from "../src/settings.ts";
 
 const dirs: string[] = [];
@@ -32,6 +33,7 @@ describe("loadSettings", () => {
         projects: [],
         limits: NO_LIMITS,
         retentionDays: DEFAULT_RETENTION_DAYS,
+        rotation: DEFAULT_ROTATION,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
       },
@@ -167,6 +169,28 @@ describe("loadSettings", () => {
       "archive:\n  retentionDays: 1.5\n",
       "archive:\n  retentionDays: 30\n  size: 10\n",
       "archive: {}\n",
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
+  });
+
+  test("reads the rotation of the hub session, each key optional, and refuses odd values", () => {
+    expect(loadSettings(configDir({ "hub.yaml": "rotation:\n  idleHours: 1.5\n" }))).toMatchObject({
+      ok: true,
+      settings: { rotation: { idleHours: 1.5, contextPercent: DEFAULT_ROTATION.contextPercent } },
+    });
+    expect(
+      loadSettings(configDir({ "hub.yaml": "rotation:\n  contextPercent: 70\n" })),
+    ).toMatchObject({
+      ok: true,
+      settings: { rotation: { idleHours: DEFAULT_ROTATION.idleHours, contextPercent: 70 } },
+    });
+    for (const yaml of [
+      "rotation:\n  idleHours: 0\n",
+      "rotation:\n  contextPercent: 5\n",
+      "rotation:\n  contextPercent: 99\n",
+      "rotation:\n  contextPercent: 50.5\n",
+      "rotation:\n  turns: 10\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
     }

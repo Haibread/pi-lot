@@ -93,10 +93,14 @@ const hub = new Hub({
   configFile: config.configFile,
   history: store,
   archive,
+  rotation: settings.rotation,
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();
+// Idleness is the absence of a message, so nothing but the clock can notice it.
+const rotationTimer = setInterval(() => hub.rotateIfIdle(), 60_000);
+rotationTimer.unref();
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const inboundQueued = new Map<string, number>();
@@ -144,6 +148,7 @@ async function shutdown(signal: string): Promise<void> {
   log.info("hub.stopping", { signal });
   clearInterval(quietTimer);
   clearInterval(purgeTimer);
+  clearInterval(rotationTimer);
   await server.stop();
   await statusServer.stop();
   await hub.idle();

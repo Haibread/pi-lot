@@ -1,6 +1,6 @@
 // What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
-// session limits, quiet hours, the archive's retention), and the hub agent's system prompt in
-// the memory directory. Read at start-up and on `/reload`.
+// session limits, quiet hours, the archive's retention, the hub session's rotation), and the
+// hub agent's system prompt in the memory directory. Read at start-up and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { SYSTEM_PROMPT } from "./agent.ts";
 import { DEFAULT_RETENTION_DAYS } from "./archive.ts";
 import { isTimezone, type Limits } from "./budget.ts";
+import { DEFAULT_ROTATION, type Rotation } from "./handover.ts";
 
 export const ProjectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
@@ -43,6 +44,12 @@ export const HubFile = z
       .refine((hours) => hours.from !== hours.to, "from and to must differ")
       .optional(),
     archive: z.strictObject({ retentionDays: z.number().int().positive().max(3650) }).optional(),
+    rotation: z
+      .strictObject({
+        idleHours: z.number().positive().max(720).optional(),
+        contextPercent: z.number().int().min(10).max(95).optional(),
+      })
+      .optional(),
     projects: z
       .array(Project)
       .default([])
@@ -69,6 +76,7 @@ export interface Settings {
   projects: Project[];
   limits: Limits;
   retentionDays: number;
+  rotation: Rotation;
   rules: string;
   rulesFile: string | null;
 }
@@ -151,6 +159,10 @@ export function loadSettings(
         },
       },
       retentionDays: parsed.data.archive?.retentionDays ?? DEFAULT_RETENTION_DAYS,
+      rotation: {
+        idleHours: parsed.data.rotation?.idleHours ?? DEFAULT_ROTATION.idleHours,
+        contextPercent: parsed.data.rotation?.contextPercent ?? DEFAULT_ROTATION.contextPercent,
+      },
       ...rules.value,
     },
   };
