@@ -91,6 +91,7 @@ describe("workstations", () => {
       status: "pending" as const,
       online: false,
       piVersion: "1.7.0",
+      piMismatch: false,
     };
     const first = chatReducer(initialChat, {
       type: "received",

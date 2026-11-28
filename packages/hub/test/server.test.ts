@@ -86,7 +86,10 @@ async function startHub() {
   const connect = (cookie: string) =>
     new WebSocket(`ws://127.0.0.1:${port}/client`, { headers: { Origin: origin, Cookie: cookie } });
   // Starts a real worker with its own key; approves it unless told not to.
-  const startWorker = async (repo: string, options: { approve?: boolean; name?: string } = {}) => {
+  const startWorker = async (
+    repo: string,
+    options: { approve?: boolean; name?: string; piVersion?: string } = {},
+  ) => {
     const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-worker-state-"));
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
     const identity = loadIdentity(stateDir);
@@ -104,7 +107,7 @@ async function startHub() {
           logLevel: "info",
           logFormat: "text",
         },
-        "1.7.0",
+        options.piVersion ?? "1.7.0",
         identity,
       );
       launched.start();
@@ -277,6 +280,32 @@ describe("hub server", () => {
       );
     });
     expect(await closed).toBe(CLOSE_INVALID);
+  });
+
+  test("flags a workstation on another Pi version, to the browsers and in the list", async () => {
+    const { signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+
+    await startWorker(repo, { piVersion: "0.0.1" });
+
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "workstations" &&
+          o.workstations.some((w) => w.piVersion === "0.0.1" && w.piMismatch),
+      ),
+    );
+    await until(() =>
+      received.some((o) => o.type === "notice" && o.text.includes("dev-1 runs Pi 0.0.1")),
+    );
   });
 
   test("routes a chat message to a worker session and announces its end", async () => {
