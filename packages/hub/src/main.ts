@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
+import { Archive } from "./archive.ts";
 import { Auth } from "./auth.ts";
 import { Budget } from "./budget.ts";
 import { DiscordChannel } from "./channels/discord.ts";
@@ -71,15 +72,28 @@ const registry = new Registry({ persistence: store });
 const budget = new Budget(store);
 budget.configure(settings.limits);
 const router = new Router(registry, settings.projects, budget);
+const archive = new Archive(store, { retentionDays: settings.retentionDays });
+archive.purge();
+// Nothing else ages the archive between reloads.
+const purgeTimer = setInterval(() => archive.purge(), 3_600_000);
+purgeTimer.unref();
 const agent = await createHubAgent({
   router,
   memory,
+  archive,
   rules: settings.rules,
   cwd,
   modelRuntime,
   model,
 });
-const hub = new Hub({ router, agent, memory, configFile: config.configFile, history: store });
+const hub = new Hub({
+  router,
+  agent,
+  memory,
+  configFile: config.configFile,
+  history: store,
+  archive,
+});
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();
@@ -129,6 +143,7 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   log.info("hub.stopping", { signal });
   clearInterval(quietTimer);
+  clearInterval(purgeTimer);
   await server.stop();
   await statusServer.stop();
   await hub.idle();

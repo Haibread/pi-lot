@@ -66,7 +66,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, daily budget and quiet hours                                                             |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, daily budget, quiet hours and archive retention                                          |
 | `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
@@ -90,7 +90,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits and quiet hours. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours and how long the archive keeps the conversation. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -146,6 +146,15 @@ bun packages/hub/src/main.ts status
 ```
 
 prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
+
+**Archive**
+
+```yaml
+archive:
+  retentionDays: 30
+```
+
+The hub keeps your messages, its replies and notices, and every session's result, and its LLM searches them by word with `search_archive` when you refer to something earlier. Entries older than `archive.retentionDays` (a whole number of days, 90 by default, at most 3650) are deleted, on start-up, every hour and on `/reload`. The last 200 entries of the conversation are what the web interface shows when it connects.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 
