@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
+import { Auth } from "./auth.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Registry } from "./registry.ts";
 import { startServer } from "./server.ts";
+import { Store } from "./store.ts";
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
 if (result.kind === "help") {
@@ -35,13 +37,25 @@ const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
 const registry = new Registry();
 const agent = await createHubAgent({ registry, cwd, modelRuntime, model });
 const hub = new Hub({ registry, agent });
+const store = new Store(join(config.stateDir, "hub.db"));
+const publicOrigin = new URL(config.publicUrl).origin;
+const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const server = startServer({
   hub,
+  auth,
   host: config.host,
   port: config.port,
+  publicOrigin,
   workerToken: config.workerToken,
 });
-log.info("hub.listening", { url: server.url.href });
+log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
+if (auth.setupToken !== null) {
+  // The fragment never reaches a server log or a Referer header.
+  log.warning("auth.setup", {
+    message: "No passkey is registered yet. Open this link once to register yours.",
+    url: `${config.publicUrl}/#setup=${auth.setupToken}`,
+  });
+}
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
@@ -53,6 +67,7 @@ async function shutdown(signal: string): Promise<void> {
   await server.stop();
   await hub.idle();
   agent.dispose();
+  store.close();
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
