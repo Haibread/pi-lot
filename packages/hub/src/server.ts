@@ -4,6 +4,8 @@ import {
   type ClientOutput,
   type HubCommand,
   parseWorkerEvent,
+  TERMINAL_INPUTS,
+  type TerminalOutput,
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { CONTROL_TYPES, encodeEnvelope, type LinkStore } from "@pi-lot/protocol/link";
@@ -14,10 +16,12 @@ import type { Server, ServerWebSocket } from "bun";
 import { z } from "zod";
 import type { Auth, AuthResult, ChangeResult, Refusal } from "./auth.ts";
 import type { Conversation } from "./channel.ts";
+import { terminalConversation } from "./channels/terminal.ts";
 import { webConversation } from "./channels/web.ts";
 import { type Hub, queueAlert } from "./hub.ts";
 import { log } from "./log.ts";
 import { PI_VERSION } from "./pi.ts";
+import type { Terminals } from "./terminals.ts";
 import type { Workstations } from "./workstations.ts";
 
 export const CLOSE_INVALID = 4400;
@@ -35,7 +39,8 @@ type SocketData =
       publicKey: string | null;
       pending: Hello | null;
     }
-  | { kind: "client"; id: string; session: string; conversation: Conversation | null };
+  | { kind: "client"; id: string; session: string; conversation: Conversation | null }
+  | { kind: "terminal"; id: string; terminal: string; conversation: Conversation | null };
 
 export interface ServerOptions {
   hub: Hub;
@@ -44,6 +49,7 @@ export interface ServerOptions {
   port: number;
   publicOrigin: string;
   workstations: Workstations;
+  terminals: Terminals;
   link: LinkStore;
   // Filled with what each connected workstation says it still has queued for the hub.
   inboundQueued?: Map<string, number>;
@@ -54,6 +60,7 @@ const Credential = z.looseObject({ id: z.string().min(1), type: z.literal("publi
 const SetupBody = z.object({ setupToken: z.string().min(1) });
 const RegisterBody = SetupBody.extend({ response: Credential });
 const CredentialBody = z.object({ response: Credential });
+const TerminalBody = z.object({ name: z.string() });
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   "signed-out": 401,
@@ -80,7 +87,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   // Connections from keys waiting for approval stay open, so an approval lets them in at once.
   const pendingSockets = new Map<string, ServerWebSocket<SocketData>>();
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
-  const { auth, publicOrigin, workstations, link } = options;
+  const terminalSockets = new Set<ServerWebSocket<SocketData>>();
+  const { auth, publicOrigin, workstations, terminals, link } = options;
   const inboundQueued = options.inboundQueued ?? new Map<string, number>();
   // A request can wait for an enrolled workstation that has not connected since the hub started.
   hub.registry.enrolled = () =>
@@ -242,6 +250,26 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     }
   });
 
+  // A revoked token's terminal is disconnected at once, not at its next connection.
+  terminals.onRevoked((id) => {
+    for (const socket of terminalSockets) {
+      if (socket.data.kind === "terminal" && socket.data.terminal === id) {
+        socket.close(CLOSE_REVOKED, "revoked");
+      }
+    }
+  });
+  const terminalViews = () => {
+    const connected = new Set(
+      [...terminalSockets].map((socket) =>
+        socket.data.kind === "terminal" ? socket.data.terminal : "",
+      ),
+    );
+    return terminals
+      .list()
+      .map((terminal) => ({ ...terminal, connected: connected.has(terminal.id) }));
+  };
+  const signedOut = () => Response.json({ error: "Sign in first." }, { status: 401 });
+
   workstations.onDecision((workstation, decision) => {
     if (decision === "approve") {
       const waiting = pendingSockets.get(workstation.publicKey);
@@ -255,6 +283,35 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     }
     announceWorkstations();
   });
+
+  // A terminal follows a session and messages it; every other input is refused here, by code.
+  const terminalMessage = (conversation: Conversation, terminal: string, raw: string) => {
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      json = undefined;
+    }
+    const input = ClientInput.safeParse(json);
+    if (!input.success) {
+      conversation.send({ type: "error", text: "Unreadable message." });
+      return;
+    }
+    if (!TERMINAL_INPUTS.has(input.data.type)) {
+      log.warning("terminal.refused", { terminal, type: input.data.type });
+      conversation.send({
+        type: "error",
+        text: `A terminal cannot send ${input.data.type}: use the web interface.`,
+      });
+      return;
+    }
+    if (input.data.type === "session.follow") {
+      hub.follow(conversation, input.data.sessionId);
+    } else if (input.data.type === "session.send") {
+      const { sessionId, text, delivery } = input.data;
+      hub.sendToSession(conversation, sessionId, text, delivery);
+    }
+  };
 
   return Bun.serve<SocketData>({
     hostname: options.host,
@@ -366,6 +423,44 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           ),
         ),
       },
+      "/auth/terminals": {
+        GET: (request: Request) =>
+          auth.authenticated(request.headers.get("cookie"))
+            ? Response.json(terminalViews())
+            : signedOut(),
+        // A token outlives the session that creates it, so creating one takes a fresh passkey
+        // confirmation, as adding a passkey does.
+        POST: post(async (request) => {
+          const refused = auth.unconfirmed(request.headers.get("cookie"));
+          if (refused) {
+            return changed(request, refused);
+          }
+          const body = await readJson(request, TerminalBody);
+          if (!body) {
+            return badRequest();
+          }
+          const created = terminals.create(body.name);
+          if (!created.ok) {
+            return Response.json({ error: created.error }, { status: 400 });
+          }
+          return Response.json(
+            { ...created.terminal, connected: false, token: created.token },
+            { status: 201, headers: { "Cache-Control": "no-store" } },
+          );
+        }),
+      },
+      // Revoking only takes access away, so it needs a session and no confirmation.
+      "/auth/terminals/:id": {
+        DELETE: post(async (request) => {
+          if (!auth.authenticated(request.headers.get("cookie"))) {
+            return signedOut();
+          }
+          const id = (request as Request & { params: { id: string } }).params.id;
+          return terminals.revoke(id)
+            ? new Response(null, { status: 204 })
+            : Response.json({ error: "No such terminal." }, { status: 404 });
+        }),
+      },
       "/auth/logout": {
         POST: post(async (request) => {
           auth.logout(request.headers.get("cookie"));
@@ -414,12 +509,40 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           ? undefined
           : new Response("upgrade failed", { status: 400 });
       }
+      if (pathname === "/terminal") {
+        // The token travels in a header, never in the URL, which proxies and logs keep. A
+        // browser cannot set that header on a WebSocket, so no page can open this endpoint.
+        const terminal = terminals.authenticate(request.headers.get("authorization"));
+        if (terminal === null) {
+          log.warning("terminal.rejected", { reason: "unknown token" });
+          return new Response("unauthorized", { status: 401 });
+        }
+        const data: SocketData = {
+          kind: "terminal",
+          id: crypto.randomUUID(),
+          terminal: terminal.id,
+          conversation: null,
+        };
+        return server.upgrade(request, { data })
+          ? undefined
+          : new Response("upgrade failed", { status: 400 });
+      }
       return new Response("not found", { status: 404 });
     },
     websocket: {
       open(socket) {
         if (socket.data.kind === "worker") {
           control(socket, { type: "hub.challenge", body: { nonce: socket.data.nonce } });
+          return;
+        }
+        if (socket.data.kind === "terminal") {
+          const conversation = terminalConversation(socket.data.id, (output: TerminalOutput) =>
+            socket.send(JSON.stringify(output)),
+          );
+          socket.data.conversation = conversation;
+          terminalSockets.add(socket);
+          hub.connect(conversation);
+          log.info("terminal.connected", { terminal: socket.data.terminal });
           return;
         }
         const conversation = webConversation(socket.data.id, (output) =>
@@ -434,6 +557,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       message(socket, message) {
         const raw = typeof message === "string" ? message : message.toString();
         const data = socket.data;
+        if (data.kind === "terminal") {
+          if (data.conversation) {
+            terminalMessage(data.conversation, data.terminal, raw);
+          }
+          return;
+        }
         if (data.kind === "client") {
           const conversation = data.conversation;
           if (!conversation) {
@@ -470,10 +599,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             }
           } else if (input.data.type === "session.send") {
             const { sessionId, text, delivery } = input.data;
-            const result = hub.registry.sendToSession(sessionId, text, delivery);
-            if (!result.ok) {
-              conversation.send({ type: "error", text: result.error });
-            }
+            hub.sendToSession(conversation, sessionId, text, delivery);
           } else if (input.data.type === "session.abort") {
             const result = hub.registry.abortSession(input.data.sessionId);
             if (!result.ok) {
@@ -582,6 +708,14 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       },
       close(socket, code, reason) {
         const data = socket.data;
+        if (data.kind === "terminal") {
+          terminalSockets.delete(socket);
+          if (data.conversation) {
+            hub.disconnect(data.conversation.id);
+          }
+          log.info("terminal.disconnected", { terminal: data.terminal, code });
+          return;
+        }
         if (data.kind === "client") {
           clientSockets.delete(socket);
           if (data.conversation) {

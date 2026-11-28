@@ -28,6 +28,13 @@ export interface StoredPasskey {
   transports: string[];
 }
 
+export interface TerminalRecord {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 export interface PasskeyRecord extends StoredPasskey {
   createdAt: number;
   lastUsedAt: number | null;
@@ -130,6 +137,13 @@ const MIGRATIONS = [
   `ALTER TABLE messages ADD COLUMN rating INTEGER CHECK (rating IN (-1, 1));
    ALTER TABLE messages ADD COLUMN rating_comment TEXT;
    ALTER TABLE messages ADD COLUMN rated_at INTEGER;`,
+  `CREATE TABLE terminal_tokens (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     token_hash TEXT NOT NULL UNIQUE,
+     created_at INTEGER NOT NULL,
+     last_used_at INTEGER
+   );`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -517,6 +531,42 @@ export class Store
 
   removeWebSessions(): void {
     this.#db.run("DELETE FROM web_sessions");
+  }
+
+  terminals(): TerminalRecord[] {
+    return this.#db
+      .query<{ id: string; name: string; created_at: number; last_used_at: number | null }, []>(
+        "SELECT id, name, created_at, last_used_at FROM terminal_tokens ORDER BY created_at, rowid",
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        createdAt: row.created_at,
+        lastUsedAt: row.last_used_at,
+      }));
+  }
+
+  addTerminal(terminal: { id: string; name: string; tokenHash: string; createdAt: number }): void {
+    this.#db
+      .query("INSERT INTO terminal_tokens (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
+      .run(terminal.id, terminal.name, terminal.tokenHash, terminal.createdAt);
+  }
+
+  // The terminal a token hash belongs to, marked used at `at`.
+  useTerminal(tokenHash: string, at: number): TerminalRecord | null {
+    const row = this.#db
+      .query<{ id: string; name: string; created_at: number }, [number, string]>(
+        "UPDATE terminal_tokens SET last_used_at = ? WHERE token_hash = ? RETURNING id, name, created_at",
+      )
+      .get(at, tokenHash);
+    return row === null
+      ? null
+      : { id: row.id, name: row.name, createdAt: row.created_at, lastUsedAt: at };
+  }
+
+  removeTerminal(id: string): boolean {
+    return this.#db.query("DELETE FROM terminal_tokens WHERE id = ?").run(id).changes > 0;
   }
 
   workstations(): StoredWorkstation[] {

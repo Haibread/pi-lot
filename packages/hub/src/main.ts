@@ -23,6 +23,7 @@ import { loadSettings } from "./settings.ts";
 import { MistralSpeech } from "./speech.ts";
 import { buildStatus, runStatus, startStatusServer, statusSocketPath } from "./status.ts";
 import { Store } from "./store.ts";
+import { Terminals } from "./terminals.ts";
 import { Voice } from "./voice.ts";
 import { WaitingRequests } from "./waiting.ts";
 import { Workstations } from "./workstations.ts";
@@ -146,6 +147,7 @@ const server = startServer({
   port: config.port,
   publicOrigin,
   workstations,
+  terminals: new Terminals({ store }),
   link: store.link,
   inboundQueued,
 });

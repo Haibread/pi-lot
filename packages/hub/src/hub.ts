@@ -3,6 +3,8 @@ import type {
   ApprovalOutcome,
   ApprovalRequest,
   ApprovalRevoke,
+  ClientActivity,
+  Delivery,
   Feedback,
   HistoryEntry,
   PolicyApproval,
@@ -408,16 +410,25 @@ export class Hub implements ChannelHub {
     return true;
   }
 
-  sendToSession(conversation: Conversation, sessionId: string, text: string): void {
+  sendToSession(
+    conversation: Conversation,
+    sessionId: string,
+    text: string,
+    delivery?: Delivery,
+  ): void {
     if (text.trim() === "") {
       return;
     }
-    const result = this.registry.sendToSession(sessionId, text);
+    const result = this.registry.sendToSession(sessionId, text, delivery);
     if (!result.ok) {
       conversation.send({ type: "error", text: result.error });
       return;
     }
-    log.info("session.send", { sessionId, channel: conversation.channel });
+    log.info("session.send", { sessionId, channel: conversation.channel, delivery });
+    if (conversation.turnMark && this.#activity.mark(sessionId, conversation.turnMark, delivery)) {
+      this.#scheduleSessions();
+      this.#toFollowers(sessionId, { ...this.#activity.snapshot(sessionId), events: [] });
+    }
   }
 
   idle(): Promise<void> {
@@ -687,8 +698,12 @@ export class Hub implements ChannelHub {
     if (!sameJson(before.turn, after.turn) || !sameJson(before.context, after.context)) {
       this.#scheduleSessions();
     }
-    for (const [id, sessionId] of this.#following) {
-      if (sessionId === body.sessionId) {
+    this.#toFollowers(body.sessionId, activity);
+  }
+
+  #toFollowers(sessionId: string, activity: ClientActivity): void {
+    for (const [id, followed] of this.#following) {
+      if (followed === sessionId) {
         this.#conversations.get(id)?.send({ type: "activity", reset: false, activity });
       }
     }

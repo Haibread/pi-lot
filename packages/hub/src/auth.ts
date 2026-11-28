@@ -362,6 +362,11 @@ export class Auth {
     return { ok: true };
   }
 
+  // Null when the session confirmed with a passkey within five minutes, else the refusal.
+  unconfirmed(cookieHeader: string | null): ChangeResult | null {
+    return this.#unconfirmed(cookieHeader);
+  }
+
   sessionCookie(token: string): string {
     const maxAge = Math.floor(SESSION_TTL_MS / 1000);
     const secure = this.secureCookie ? "; Secure" : "";

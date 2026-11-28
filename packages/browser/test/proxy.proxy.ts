@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Hub, Registry, startServer } from "@pi-lot/hub";
+import { Hub, Registry, startServer, Terminals } from "@pi-lot/hub";
 import { Auth } from "../../hub/src/auth.ts";
 import { Store } from "../../hub/src/store.ts";
 import { Workstations } from "../../hub/src/workstations.ts";
@@ -38,6 +38,7 @@ const origin = `https://localhost:${proxyPort}`;
 const store = new Store(":memory:");
 const auth = new Auth({ store, origin, rpID: "localhost" });
 const workstations = new Workstations(store);
+const terminals = new Terminals({ store });
 let server: ReturnType<typeof startServer>;
 let caddy: Bun.Subprocess;
 let worker: Bun.Subprocess;
@@ -52,6 +53,7 @@ beforeAll(async () => {
     port: hubPort,
     publicOrigin: origin,
     workstations,
+    terminals,
     link: store.link,
   });
 
