@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { Auth, readCookie, SESSION_COOKIE } from "../src/auth.ts";
+import { Auth, Pending, readCookie, SESSION_COOKIE } from "../src/auth.ts";
 import { Store } from "../src/store.ts";
 import { SoftPasskey } from "./authenticator.ts";
 
@@ -270,6 +270,44 @@ describe("challenges", () => {
       ok: false,
       error: "The sign-in expired; start again.",
     });
+  });
+});
+
+describe("pending challenges", () => {
+  test("keep at most their limit, dropping the oldest", () => {
+    const pending = new Pending(Date.now, 3);
+    for (let i = 0; i < 5000; i++) {
+      pending.remember(`slot-${i}`, `c${i}`);
+    }
+    expect(pending.size).toBe(3);
+    expect(pending.take("slot-4996")).toBeNull();
+    expect(pending.take("slot-4997")).toBe("c4997");
+  });
+
+  test("drop the expired ones as new ones arrive, and a slot asked again starts over", () => {
+    let now = 0;
+    const pending = new Pending(() => now);
+    pending.remember("a", "1");
+    pending.remember("b", "2");
+    now += 4 * 60 * 1000;
+    pending.remember("a", "3");
+    now += 60 * 1000 + 1;
+    pending.remember("c", "4");
+    expect(pending.size).toBe(2);
+    expect(pending.take("b")).toBeNull();
+    expect(pending.take("a")).toBe("3");
+  });
+
+  test("thousands of sign-in requests leave a recent sign-in working", async () => {
+    const { auth } = setup();
+    const { passkey } = await owner(auth);
+    const flooded = await auth.loginOptions();
+    for (let i = 0; i < 2000; i++) {
+      await auth.loginOptions();
+    }
+    const recent = await auth.loginOptions();
+    expect((await auth.login(assertion(passkey.authenticate(recent)))).ok).toBe(true);
+    expect((await auth.login(assertion(passkey.authenticate(flooded)))).ok).toBe(false);
   });
 });
 

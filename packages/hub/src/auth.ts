@@ -52,8 +52,10 @@ const UNCONFIRMED: ChangeResult = {
   error: "Confirm with a passkey first.",
 };
 
+// Anyone who reaches the hub can ask for a sign-in challenge: past this many, the oldest goes.
+const MAX_SIGN_IN_PROMPTS = 32;
+
 const SETUP_SLOT = "setup";
-const loginSlot = (challenge: string) => `login:${challenge}`;
 const confirmSlot = (session: string) => `confirm:${session}`;
 const addSlot = (session: string) => `add:${session}`;
 
@@ -67,6 +69,46 @@ function challengeOf(response: AuthenticationResponseJSON): string {
       : "";
   } catch {
     return "";
+  }
+}
+
+// Challenges waiting for their answer, by slot; each is used once and only within its lifetime.
+// They all live as long, so insertion order is expiry order and pruning stops at the first one
+// still alive.
+export class Pending {
+  readonly #challenges = new Map<string, Challenge>();
+  readonly #now: () => number;
+  readonly #limit: number;
+
+  constructor(now: () => number, limit = Number.POSITIVE_INFINITY) {
+    this.#now = now;
+    this.#limit = limit;
+  }
+
+  get size(): number {
+    return this.#challenges.size;
+  }
+
+  remember(slot: string, value: string): void {
+    const now = this.#now();
+    for (const [key, challenge] of this.#challenges) {
+      if (challenge.expiresAt > now) {
+        break;
+      }
+      this.#challenges.delete(key);
+    }
+    this.#challenges.delete(slot);
+    this.#challenges.set(slot, { value, expiresAt: now + CHALLENGE_TTL_MS });
+    if (this.#challenges.size > this.#limit) {
+      const [oldest] = this.#challenges.keys();
+      this.#challenges.delete(oldest ?? "");
+    }
+  }
+
+  take(slot: string): string | null {
+    const challenge = this.#challenges.get(slot);
+    this.#challenges.delete(slot);
+    return challenge && challenge.expiresAt > this.#now() ? challenge.value : null;
   }
 }
 
@@ -88,9 +130,10 @@ export class Auth {
   readonly #rpID: string;
   readonly #now: () => number;
   #setup: { value: string; expiresAt: number | null } | null;
-  // Pending challenges by slot: one for the setup link, one per session to confirm or to add a
-  // passkey, one per sign-in prompt, so asking for a challenge never voids someone else's.
-  readonly #challenges = new Map<string, Challenge>();
+  // One challenge for the setup link and one per session to confirm or to add a passkey; sign-in
+  // prompts, keyed by their challenge, apart. Asking for a challenge never voids someone else's.
+  readonly #challenges: Pending;
+  readonly #signIns: Pending;
   // Session hash → until when its passkey confirmation holds.
   readonly #confirmed = new Map<string, number>();
   readonly #sessionsEnded = new Set<() => void>();
@@ -100,6 +143,8 @@ export class Auth {
     this.#origin = options.origin;
     this.#rpID = options.rpID;
     this.#now = options.now ?? Date.now;
+    this.#challenges = new Pending(this.#now);
+    this.#signIns = new Pending(this.#now, MAX_SIGN_IN_PROMPTS);
     this.#setup = this.registered()
       ? null
       : { value: randomBytes(24).toString("base64url"), expiresAt: null };
@@ -141,7 +186,7 @@ export class Auth {
   }
 
   async register(setupToken: string, response: RegistrationResponseJSON): Promise<AuthResult> {
-    const challenge = this.#take(SETUP_SLOT);
+    const challenge = this.#challenges.take(SETUP_SLOT);
     if (!this.#setupValid(setupToken)) {
       return { ok: false, error: "The setup link is no longer valid." };
     }
@@ -174,11 +219,11 @@ export class Auth {
   }
 
   loginOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
-    return this.#requestOptions(loginSlot);
+    return this.#requestOptions(this.#signIns, (challenge) => challenge);
   }
 
   async login(response: AuthenticationResponseJSON): Promise<AuthResult> {
-    const verified = await this.#verifyAssertion(loginSlot(challengeOf(response)), response);
+    const verified = await this.#verifyAssertion(this.#signIns, challengeOf(response), response);
     if (!verified.ok) {
       return verified;
     }
@@ -225,7 +270,7 @@ export class Auth {
     cookieHeader: string | null,
   ): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
     const session = this.#session(cookieHeader);
-    return session ? this.#requestOptions(() => confirmSlot(session.hash)) : null;
+    return session ? this.#requestOptions(this.#challenges, () => confirmSlot(session.hash)) : null;
   }
 
   async confirm(
@@ -236,7 +281,11 @@ export class Auth {
     if (!session) {
       return SIGNED_OUT;
     }
-    const verified = await this.#verifyAssertion(confirmSlot(session.hash), response);
+    const verified = await this.#verifyAssertion(
+      this.#challenges,
+      confirmSlot(session.hash),
+      response,
+    );
     if (!verified.ok) {
       return { ok: false, reason: "invalid", error: verified.error };
     }
@@ -266,7 +315,7 @@ export class Auth {
     if (refused || !session) {
       return refused ?? SIGNED_OUT;
     }
-    const challenge = this.#take(addSlot(session.hash));
+    const challenge = this.#challenges.take(addSlot(session.hash));
     if (!challenge) {
       return { ok: false, reason: "invalid", error: "The registration expired; start again." };
     }
@@ -353,22 +402,6 @@ export class Auth {
     return this.#store.passkeys().some((passkey) => passkey.id === id);
   }
 
-  #remember(slot: string, challenge: string): void {
-    for (const [key, pending] of this.#challenges) {
-      if (pending.expiresAt <= this.#now()) {
-        this.#challenges.delete(key);
-      }
-    }
-    this.#challenges.set(slot, { value: challenge, expiresAt: this.#now() + CHALLENGE_TTL_MS });
-  }
-
-  // A challenge is used once, whatever the outcome, and only within its lifetime.
-  #take(slot: string): string | null {
-    const challenge = this.#challenges.get(slot);
-    this.#challenges.delete(slot);
-    return challenge && challenge.expiresAt > this.#now() ? challenge.value : null;
-  }
-
   async #creationOptions(slot: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const options = await generateRegistrationOptions({
       rpName: "pi-lot",
@@ -381,7 +414,7 @@ export class Auth {
         transports: passkey.transports as AuthenticatorTransport[],
       })),
     });
-    this.#remember(slot, options.challenge);
+    this.#challenges.remember(slot, options.challenge);
     return options;
   }
 
@@ -415,6 +448,7 @@ export class Auth {
   }
 
   async #requestOptions(
+    pending: Pending,
     slotOf: (challenge: string) => string,
   ): Promise<PublicKeyCredentialRequestOptionsJSON> {
     const options = await generateAuthenticationOptions({
@@ -425,15 +459,16 @@ export class Auth {
         transports: passkey.transports as AuthenticatorTransport[],
       })),
     });
-    this.#remember(slotOf(options.challenge), options.challenge);
+    pending.remember(slotOf(options.challenge), options.challenge);
     return options;
   }
 
   async #verifyAssertion(
+    pending: Pending,
     slot: string,
     response: AuthenticationResponseJSON,
   ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-    const challenge = this.#take(slot);
+    const challenge = pending.take(slot);
     if (!challenge) {
       return { ok: false, error: "The sign-in expired; start again." };
     }
