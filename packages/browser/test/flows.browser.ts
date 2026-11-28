@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { PolicyFile } from "../../hub/src/policy.ts";
 import { startTestHub, until } from "./harness.ts";
 
 // Each flow waits on a real hub, worker and browser; bun's 5 s default is too tight for CI.
@@ -246,6 +247,32 @@ describe("the web interface in a real browser", () => {
     await revoke.click();
     await page.getByText("No rule is allowed without asking.").waitFor();
     expect(worker.store.grants()).toEqual([]);
+  });
+
+  test("a loosening policy waits on Overview and applies after the owner's passkey", async () => {
+    const { identity, worker } = hub.startWorker("dev-4", repo);
+    await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
+    hub.workstations.decide(identity.publicKey, "approve");
+    await until(() => hub.registry.workers.get("dev-4")?.online === true);
+    const docker = { id: "docker", command: "docker", description: "run docker" };
+    hub.hub.policies.configure(
+      PolicyFile.parse({ workstations: { "dev-4": { rules: [docker] } } }),
+      [],
+      "v1",
+    );
+    await until(() => worker.policy.current.policy.base.rules.length === 1);
+
+    hub.hub.policies.configure(PolicyFile.parse({}), [], "v2");
+    await page.evaluate(`location.hash = "overview"`);
+    await page
+      .getByRole("link", { name: /Loosen the policy of dev-4/ })
+      .first()
+      .click();
+    await page.getByText("`docker` (run docker) no longer asks.").waitFor();
+    expect(worker.policy.current.policy.base.rules).toHaveLength(1);
+    await page.getByRole("button", { name: "Loosen the policy of dev-4" }).click();
+    await until(() => worker.policy.current.policy.base.rules.length === 0);
+    await page.getByText("No policy change waits for dev-4.").waitFor();
   });
 
   test("a request left waiting for an offline workstation shows on Overview and is cancelled there", async () => {

@@ -11,6 +11,7 @@ import { DEFAULT_RETENTION_DAYS } from "./archive.ts";
 import { type BackupConfig, DEFAULT_KEEP } from "./backup.ts";
 import { isTimezone, type Limits } from "./budget.ts";
 import { DEFAULT_ROTATION, type Rotation } from "./handover.ts";
+import { checkPolicyFile, POLICY_FILE, PolicyFile } from "./policy.ts";
 import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS } from "./waiting.ts";
 
 export const ProjectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
@@ -92,6 +93,9 @@ export interface Settings {
   backup: BackupConfig | null;
   rules: string;
   rulesFile: string | null;
+  policy: PolicyFile;
+  // The policy file's path, null when the memory directory has none.
+  policyFile: string | null;
 }
 
 export type SettingsResult = { ok: true; settings: Settings } | { ok: false; error: string };
@@ -133,6 +137,36 @@ export function loadRules(
   };
 }
 
+// A missing policy.yaml keeps the built-in policy on every workstation.
+export function loadPolicy(
+  memoryDir: string,
+  projects: readonly Project[],
+):
+  | { ok: true; value: { policy: PolicyFile; policyFile: string | null } }
+  | { ok: false; error: string } {
+  const policyFile = join(memoryDir, POLICY_FILE);
+  let yaml: string | null;
+  let raw: unknown;
+  try {
+    yaml = readOptional(policyFile);
+    raw = yaml === null ? {} : (Bun.YAML.parse(yaml) ?? {});
+  } catch (error) {
+    return { ok: false, error: `${policyFile}: ${(error as Error).message}` };
+  }
+  const parsed = PolicyFile.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, error: `${policyFile}:\n${z.prettifyError(parsed.error)}` };
+  }
+  const problem = checkPolicyFile(parsed.data, projects);
+  if (problem !== null) {
+    return { ok: false, error: `${policyFile}: ${problem}` };
+  }
+  return {
+    ok: true,
+    value: { policy: parsed.data, policyFile: yaml === null ? null : policyFile },
+  };
+}
+
 // A missing hub.yaml declares no project, and a missing RULES.md keeps the built-in prompt.
 export function loadSettings(
   configFile: string,
@@ -158,6 +192,10 @@ export function loadSettings(
   if (!rules.ok) {
     return rules;
   }
+  const policy = loadPolicy(memoryDir, parsed.data.projects);
+  if (!policy.ok) {
+    return policy;
+  }
   return {
     ok: true,
     settings: {
@@ -181,6 +219,7 @@ export function loadSettings(
         ? { ...parsed.data.backup, keep: parsed.data.backup.keep ?? DEFAULT_KEEP }
         : null,
       ...rules.value,
+      ...policy.value,
     },
   };
 }

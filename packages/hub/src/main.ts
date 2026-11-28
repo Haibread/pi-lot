@@ -14,6 +14,7 @@ import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
+import { POLICY_FILE } from "./policy.ts";
 import { runRecover } from "./recovery.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
@@ -119,6 +120,11 @@ const hub = new Hub({
   rotation: settings.rotation,
   backup,
   ...(voice ? { voice } : {}),
+  policy: {
+    file: settings.policy,
+    projects: settings.projects,
+    version: await memory.version(POLICY_FILE),
+  },
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);

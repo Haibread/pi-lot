@@ -57,6 +57,7 @@ describe("routes", () => {
   test("a view and its optional id", () => {
     expect(parseRoute("#live/s-1")).toEqual({ view: "live", id: "s-1" });
     expect(parseRoute("#workstations")).toEqual({ view: "workstations", id: null });
+    expect(parseRoute("#policy/laptop")).toEqual({ view: "policy", id: "laptop" });
     expect(parseRoute(href("enrol", "83T5-9E1M"))).toEqual({ view: "enrol", id: "83T5-9E1M" });
   });
 

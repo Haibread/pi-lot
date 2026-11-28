@@ -6,6 +6,7 @@ import { SYSTEM_PROMPT } from "../src/agent.ts";
 import { DEFAULT_RETENTION_DAYS } from "../src/archive.ts";
 import { NO_LIMITS } from "../src/budget.ts";
 import { DEFAULT_ROTATION } from "../src/handover.ts";
+import { EMPTY_POLICY_FILE } from "../src/policy.ts";
 import { loadSettings } from "../src/settings.ts";
 import { DEFAULT_WAIT_HOURS } from "../src/waiting.ts";
 
@@ -39,6 +40,8 @@ describe("loadSettings", () => {
         backup: null,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
+        policy: EMPTY_POLICY_FILE,
+        policyFile: null,
       },
     });
   });

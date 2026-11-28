@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
+import { BranchName } from "./names.ts";
+import { AppliedPolicy, PolicyApproval, PolicyChange, WorkstationPolicy } from "./policy.ts";
+
+export { BranchName };
 
 export const SessionStatus = z.enum(["running", "idle", "exited"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -17,14 +21,6 @@ export const WorkstationName = z
   .max(64)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
-// A git branch name that can never be read as an option: it is passed to git as an argument.
-export const BranchName = z
-  .string()
-  .regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/)
-  .refine((name) => !name.includes("..") && !name.endsWith("/") && !name.endsWith(".lock"), {
-    message: "not a valid branch name",
-  });
-
 export const Delivery = z.enum(["steer", "followUp"]);
 export type Delivery = z.infer<typeof Delivery>;
 
@@ -34,7 +30,14 @@ export type ApprovalScope = z.infer<typeof ApprovalScope>;
 export const ApprovalDecision = z.enum(["approve", "deny"]);
 export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
 
-export const ApprovalOutcome = z.enum(["approved", "denied", "cancelled", "interrupted"]);
+// `superseded`: a new policy changed the request's rule, and the call was judged again.
+export const ApprovalOutcome = z.enum([
+  "approved",
+  "denied",
+  "cancelled",
+  "interrupted",
+  "superseded",
+]);
 export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
 
 export const ApprovalRequest = z.object({
@@ -105,6 +108,13 @@ export const HubCommands = {
   }),
   "approval.answer": ApprovalAnswer,
   "approval.revoke": ApprovalRevoke,
+  // A loosening carries the owner's approval of that exact change; without it the workstation
+  // refuses the update.
+  "policy.update": z.object({
+    policy: WorkstationPolicy,
+    version: z.string().min(1).nullable(),
+    approval: PolicyApproval.nullable(),
+  }),
 } as const;
 
 export const WorkerEvents = {
@@ -117,6 +127,7 @@ export const WorkerEvents = {
     sessions: z.array(SessionSummary),
     approvals: z.array(ApprovalRequest),
     grants: z.array(ApprovalGrant),
+    policy: AppliedPolicy,
     lastReceived: z.number().int().nonnegative(),
   }),
   "link.ack": z.object({
@@ -161,6 +172,16 @@ export const WorkerEvents = {
   // Every grant the workstation holds, sent whenever one is added or removed.
   "approval.grants": z.object({
     grants: z.array(ApprovalGrant),
+  }),
+  "policy.applied": AppliedPolicy,
+  // The update was not applied; the workstation keeps `current`. `changes` are what loosens,
+  // as the workstation found it with its directories resolved.
+  "policy.refused": z.object({
+    version: z.string().min(1).nullable(),
+    to: z.string().regex(/^[0-9a-f]{64}$/),
+    reason: z.string().min(1),
+    changes: z.array(PolicyChange),
+    current: AppliedPolicy,
   }),
 } as const;
 
