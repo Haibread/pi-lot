@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SYSTEM_PROMPT } from "../src/agent.ts";
+import { DEFAULT_RETENTION_DAYS } from "../src/archive.ts";
 import { NO_LIMITS } from "../src/budget.ts";
 import { loadSettings } from "../src/settings.ts";
 
@@ -30,6 +31,7 @@ describe("loadSettings", () => {
       settings: {
         projects: [],
         limits: NO_LIMITS,
+        retentionDays: DEFAULT_RETENTION_DAYS,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
       },
@@ -151,6 +153,20 @@ describe("loadSettings", () => {
       "timezone: UTC\nbudget:\n  daily: 10\n  weekly: 50\n",
       "timezone: UTC\nquietHours:\n  from: '25:00'\n  to: '07:00'\n",
       "timezone: UTC\nquietHours:\n  from: '22:00'\n  to: '22:00'\n",
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
+  });
+
+  test("reads the archive's retention, and refuses one that is not a whole number of days", () => {
+    expect(
+      loadSettings(configDir({ "hub.yaml": "archive:\n  retentionDays: 30\n" })),
+    ).toMatchObject({ ok: true, settings: { retentionDays: 30 } });
+    for (const yaml of [
+      "archive:\n  retentionDays: 0\n",
+      "archive:\n  retentionDays: 1.5\n",
+      "archive:\n  retentionDays: 30\n  size: 10\n",
+      "archive: {}\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
     }
