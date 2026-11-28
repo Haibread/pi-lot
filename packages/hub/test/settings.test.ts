@@ -26,7 +26,12 @@ describe("loadSettings", () => {
   test("without hub.yaml nor RULES.md, declares no project and keeps the built-in rules", () => {
     expect(loadSettings(configDir())).toEqual({
       ok: true,
-      settings: { projects: [], rules: SYSTEM_PROMPT, rulesFile: null },
+      settings: {
+        projects: [],
+        limits: { timezone: null, dailyBudget: null, quietHours: null },
+        rules: SYSTEM_PROMPT,
+        rulesFile: null,
+      },
     });
   });
 
@@ -74,6 +79,35 @@ describe("loadSettings", () => {
       "projects:\n  - name: app\n    path: srv/app\n    workstations: [dev-1]",
       `projects:\n  - ${project}\n  - ${project}`,
       "projets: []",
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
+  });
+
+  test("reads the daily budget and the quiet hours, in the zone hub.yaml names", () => {
+    const yaml =
+      "timezone: Europe/Paris\nbudget:\n  daily: 12.5\nquietHours:\n  from: '22:00'\n  to: '07:00'\n";
+    expect(loadSettings(configDir({ "hub.yaml": yaml }))).toMatchObject({
+      ok: true,
+      settings: {
+        limits: {
+          timezone: "Europe/Paris",
+          dailyBudget: 12.5,
+          quietHours: { from: "22:00", to: "07:00" },
+        },
+      },
+    });
+  });
+
+  test("refuses a budget or quiet hours without a zone, and values that make no sense", () => {
+    for (const yaml of [
+      "budget:\n  daily: 10\n",
+      "quietHours:\n  from: '22:00'\n  to: '07:00'\n",
+      "timezone: Mars/Olympus\nbudget:\n  daily: 10\n",
+      "timezone: UTC\nbudget:\n  daily: 0\n",
+      "timezone: UTC\nbudget:\n  daily: 10\n  weekly: 50\n",
+      "timezone: UTC\nquietHours:\n  from: '25:00'\n  to: '07:00'\n",
+      "timezone: UTC\nquietHours:\n  from: '22:00'\n  to: '22:00'\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
     }

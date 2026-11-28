@@ -18,11 +18,13 @@ import {
   isActive,
   money,
   NEEDS_APPROVAL,
+  overBudget,
   pendingEnrolments,
   type StatusView,
   sessionStatus,
   sessionTitle,
   spend,
+  spendAgainstBudget,
   workstationStatus,
 } from "./model.ts";
 import { href, type Route, TAB_OF, type Tab } from "./route.ts";
@@ -84,7 +86,8 @@ export function Header({
   onSignOut: () => void;
 }) {
   const link = state.connected ? CONNECTED : RECONNECTING;
-  const spent = money(spend(state.sessions));
+  const spent = spendAgainstBudget(state.budget, state.sessions);
+  const quiet = state.budget?.quietHours ?? null;
   return (
     <header className="top">
       <div className="brand-zone">
@@ -99,9 +102,17 @@ export function Header({
           <StatusGlyph status={link} />
           <span className="s-word">{link.word}</span>
         </span>
-        <a className="s-item s-spend" href={href("overview")}>
+        <a
+          className={overBudget(state.budget) ? "s-item s-spend red" : "s-item s-spend"}
+          href={href("overview")}
+        >
           <span className="s-word">Spend</span> <b>{spent}</b>
         </a>
+        {quiet ? (
+          <a className="s-item s-quiet" href={href("overview")}>
+            <span className="s-word">Quiet hours</span> <b>{quiet.on ? "on" : "off"}</b>
+          </a>
+        ) : null}
         <a className="s-item s-appr" href={href("approval")}>
           Approvals <b>{state.approvals.length}</b>
         </a>

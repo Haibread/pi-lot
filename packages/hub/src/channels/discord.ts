@@ -352,6 +352,7 @@ export class DiscordChannel {
         this.#resolved(channelId, output.requestId, output.outcome);
         break;
       case "sessions":
+      case "budget":
         break;
     }
   }

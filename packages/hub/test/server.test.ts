@@ -360,7 +360,10 @@ describe("hub server", () => {
 
     await until(() => received.some((output) => output.type === "notice"));
     expect(
-      received.filter((output) => output.type !== "workstations" && output.type !== "sessions"),
+      received.filter(
+        (output) =>
+          output.type !== "workstations" && output.type !== "sessions" && output.type !== "budget",
+      ),
     ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
       { type: "notice", text: "Session s-1 on dev-1 finished." },

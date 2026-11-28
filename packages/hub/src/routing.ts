@@ -1,3 +1,4 @@
+import { Budget } from "./budget.ts";
 import type { Registry, RegistryResult, SessionRecord } from "./registry.ts";
 import type { Project } from "./settings.ts";
 
@@ -31,12 +32,14 @@ export function parseDesignation(text: string): { workstation: string; text: str
 // current turn is enforced here, by code, whatever the LLM asks for.
 export class Router {
   readonly registry: Registry;
+  readonly budget: Budget;
   #projects: Project[];
   #designated: string | null = null;
 
-  constructor(registry: Registry, projects: Project[] = []) {
+  constructor(registry: Registry, projects: Project[] = [], budget = new Budget()) {
     this.registry = registry;
     this.#projects = projects;
+    this.budget = budget;
   }
 
   get projects(): readonly Project[] {
@@ -56,6 +59,10 @@ export class Router {
   }
 
   createSession(request: CreateRequest): RegistryResult<Started> {
+    const overBudget = this.budget.refusal();
+    if (overBudget !== null) {
+      return { ok: false, error: overBudget };
+    }
     if (request.project !== undefined && request.cwd !== undefined) {
       return { ok: false, error: "give a project or a cwd, not both" };
     }

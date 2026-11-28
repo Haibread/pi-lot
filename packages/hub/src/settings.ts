@@ -1,10 +1,11 @@
-// What the owner configures by file rather than by flag: the projects of `hub.yaml`, and
+// What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget, quiet hours), and
 // `RULES.md` next to it as the hub agent's system prompt. Read at start-up and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
 import { z } from "zod";
 import { SYSTEM_PROMPT } from "./agent.ts";
+import { isTimezone, type Limits } from "./budget.ts";
 
 export const Project = z.strictObject({
   name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
@@ -18,18 +19,35 @@ export const Project = z.strictObject({
 });
 export type Project = z.infer<typeof Project>;
 
-export const HubFile = z.strictObject({
-  projects: z
-    .array(Project)
-    .default([])
-    .refine((projects) => new Set(projects.map((p) => p.name)).size === projects.length, {
-      message: "project names must be unique",
-    }),
-});
+const Clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "expected HH:MM, 24-hour");
+
+export const HubFile = z
+  .strictObject({
+    timezone: z
+      .string()
+      .refine(isTimezone, "expected an IANA time zone, such as Europe/Paris")
+      .optional(),
+    budget: z.strictObject({ daily: z.number().positive() }).optional(),
+    quietHours: z
+      .strictObject({ from: Clock, to: Clock })
+      .refine((hours) => hours.from !== hours.to, "from and to must differ")
+      .optional(),
+    projects: z
+      .array(Project)
+      .default([])
+      .refine((projects) => new Set(projects.map((p) => p.name)).size === projects.length, {
+        message: "project names must be unique",
+      }),
+  })
+  .refine((file) => file.timezone !== undefined || (!file.budget && !file.quietHours), {
+    path: ["timezone"],
+    message: "required with budget or quietHours: the day and the quiet hours are in this zone",
+  });
 export type HubFile = z.infer<typeof HubFile>;
 
 export interface Settings {
   projects: Project[];
+  limits: Limits;
   rules: string;
   rulesFile: string | null;
 }
@@ -79,6 +97,11 @@ export function loadSettings(configFile: string): SettingsResult {
     ok: true,
     settings: {
       projects: parsed.data.projects,
+      limits: {
+        timezone: parsed.data.timezone ?? null,
+        dailyBudget: parsed.data.budget?.daily ?? null,
+        quietHours: parsed.data.quietHours ?? null,
+      },
       rules: rules ?? SYSTEM_PROMPT,
       rulesFile: rules === null ? null : rulesFile,
     },

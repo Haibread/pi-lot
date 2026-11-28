@@ -369,7 +369,7 @@ describe("DiscordChannel.connect", () => {
       capabilities: WEB_CAPABILITIES,
       send: (output) => late.push(output),
     });
-    expect(late.map((o) => o.type)).toEqual(["sessions", "notice"]);
+    expect(late.map((o) => o.type)).toEqual(["sessions", "budget", "notice"]);
   });
 
   test("stops retrying once the channel is stopped", async () => {

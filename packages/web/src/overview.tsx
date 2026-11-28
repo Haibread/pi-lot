@@ -1,4 +1,9 @@
-import type { ClientApproval, ClientSession, ClientWorkstation } from "@pi-lot/protocol";
+import type {
+  ClientApproval,
+  ClientBudget,
+  ClientSession,
+  ClientWorkstation,
+} from "@pi-lot/protocol";
 import { ArrowLeft, ChevronRight, FileText } from "lucide-react";
 import {
   count,
@@ -7,10 +12,13 @@ import {
   isActive,
   money,
   NEEDS_APPROVAL,
+  overBudget,
   pendingEnrolments,
+  quietHoursWords,
   sessionStatus,
   sessionTitle,
   spend,
+  spentToday,
   workstationStatus,
 } from "./model.ts";
 import { href } from "./route.ts";
@@ -136,11 +144,13 @@ export function OverviewView({
   approvals,
   workstations,
   sessions,
+  budget,
   replies,
 }: {
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
+  budget: ClientBudget | null;
   replies: string[];
 }) {
   const machines = enrolled(workstations);
@@ -191,10 +201,22 @@ export function OverviewView({
           <section aria-labelledby="h-spend">
             <SectionHead id="h-spend" title="Spend" />
             <div className="spend-big">
-              <span className="v">{money(spend(sessions))}</span>
-              <span className="sub2 num">across {count(sessions.length, "session")}</span>
+              <span className={overBudget(budget) ? "v red" : "v"}>
+                {money(spentToday(budget, sessions))}
+              </span>
+              <span className="sub2 num">
+                {budget ? "today" : `across ${count(sessions.length, "session")}`}
+              </span>
             </div>
             <div className="rows kv">
+              <div className="row">
+                <span className="muted">Daily budget</span>
+                <span className="num">{budget?.daily == null ? "None" : money(budget.daily)}</span>
+              </div>
+              <div className="row">
+                <span className="muted">Quiet hours</span>
+                <span className="num">{quietHoursWords(budget)}</span>
+              </div>
               <div className="row">
                 <span className="muted">Largest session</span>
                 <span>

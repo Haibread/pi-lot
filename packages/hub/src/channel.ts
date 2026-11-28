@@ -5,6 +5,7 @@ import type {
   ApprovalAnswer,
   ApprovalOutcome,
   ClientApproval,
+  ClientBudget,
   ClientSession,
 } from "@pi-lot/protocol";
 
@@ -56,7 +57,8 @@ export type Output =
   | { type: "error"; text: string }
   | { type: "approval"; approval: ClientApproval }
   | { type: "approval.resolved"; requestId: string; outcome: ApprovalOutcome }
-  | { type: "sessions"; sessions: ClientSession[] };
+  | { type: "sessions"; sessions: ClientSession[] }
+  | { type: "budget"; budget: ClientBudget };
 
 export interface Conversation {
   id: string;
