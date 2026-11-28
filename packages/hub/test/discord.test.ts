@@ -28,9 +28,15 @@ interface Where {
 class FakeGateway implements DiscordGateway {
   sent: { channelId: string; id: string; message: DiscordOutgoing }[] = [];
   edits: { channelId: string; messageId: string; message: DiscordOutgoing }[] = [];
+  starts = 0;
+  failStarts = 0;
   #handlers: Parameters<DiscordGateway["start"]>[0] | null = null;
 
   async start(handlers: Parameters<DiscordGateway["start"]>[0]): Promise<void> {
+    this.starts += 1;
+    if (this.starts <= this.failStarts) {
+      throw new Error("gateway unreachable");
+    }
     this.#handlers = handlers;
   }
 
@@ -289,6 +295,74 @@ describe("DiscordChannel", () => {
     gateway.click(OWNER, { id: "choice:0", label: "Use dev-1" });
     await turn();
     expect(prompts[0]).toEndWith("Use dev-1");
+  });
+});
+
+describe("DiscordChannel.connect", () => {
+  async function unreachable(failStarts: number) {
+    const registry = new Registry({ newId: sequentialIds() });
+    const { agent, router } = await scriptedAgent(registry);
+    const hub = new Hub({ router, agent });
+    const gateway = new FakeGateway();
+    gateway.failStarts = failStarts;
+    const statuses: boolean[] = [];
+    const web: Output[] = [];
+    hub.connect({
+      id: "web:1",
+      channel: "web",
+      capabilities: WEB_CAPABILITIES,
+      send: (output) => web.push(output),
+    });
+    const discord = new DiscordChannel({
+      hub,
+      gateway,
+      ownerId: OWNER,
+      retry: { initialMs: 1, maxMs: 4 },
+      onStatus: (available) => {
+        statuses.push(available);
+        hub.channelStatus("Discord", available);
+      },
+    });
+    const notices = () => web.flatMap((o) => (o.type === "notice" ? [o.text] : []));
+    return { hub, gateway, discord, statuses, notices };
+  }
+
+  test("retries a failed start until it succeeds, and the web interface hears of it", async () => {
+    const { gateway, discord, statuses, notices } = await unreachable(2);
+    await discord.connect();
+    expect(gateway.starts).toBe(3);
+    expect(statuses).toEqual([false, false, true]);
+    expect(notices()).toEqual([
+      "Discord is unavailable: replies and approvals do not reach it until it reconnects.",
+      "Discord is connected again.",
+    ]);
+  });
+
+  test("a web conversation opened while Discord is down is told so", async () => {
+    const { hub, discord } = await unreachable(Number.POSITIVE_INFINITY);
+    const connecting = discord.connect();
+    await Bun.sleep(5);
+    await discord.stop();
+    await connecting;
+    const late: Output[] = [];
+    hub.connect({
+      id: "web:2",
+      channel: "web",
+      capabilities: WEB_CAPABILITIES,
+      send: (output) => late.push(output),
+    });
+    expect(late.map((o) => o.type)).toEqual(["sessions", "notice"]);
+  });
+
+  test("stops retrying once the channel is stopped", async () => {
+    const { gateway, discord } = await unreachable(Number.POSITIVE_INFINITY);
+    const connecting = discord.connect();
+    await Bun.sleep(10);
+    await discord.stop();
+    await connecting;
+    const starts = gateway.starts;
+    await Bun.sleep(15);
+    expect(gateway.starts).toBe(starts);
   });
 });
 

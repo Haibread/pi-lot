@@ -29,6 +29,13 @@ export function untrusted(source: string, text: string): string {
   return `<untrusted source="${escapeMarkup(source)}">\n${escapeMarkup(text)}\n</untrusted>`;
 }
 
+function unavailableNotice(channel: string): Output {
+  return {
+    type: "notice",
+    text: `${channel} is unavailable: replies and approvals do not reach it until it reconnects.`,
+  };
+}
+
 function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
 }
@@ -47,6 +54,7 @@ export class Hub implements ChannelHub {
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
   #sessionsDirty = false;
+  #unavailable = new Set<string>();
 
   constructor(options: { router: Router; agent: Agent; configFile?: string }) {
     this.router = options.router;
@@ -92,8 +100,31 @@ export class Hub implements ChannelHub {
       return;
     }
     conversation.send(this.sessionsOutput());
+    for (const channel of this.#unavailable) {
+      conversation.send(unavailableNotice(channel));
+    }
     for (const pending of this.#approvals.values()) {
       this.#showApproval(conversation, pending);
+    }
+  }
+
+  // A channel that is down shows a notice in every live conversation, now and on connect.
+  channelStatus(channel: string, available: boolean): void {
+    if (this.#unavailable.has(channel) === !available) {
+      return;
+    }
+    if (available) {
+      this.#unavailable.delete(channel);
+    } else {
+      this.#unavailable.add(channel);
+    }
+    const output: Output = available
+      ? { type: "notice", text: `${channel} is connected again.` }
+      : unavailableNotice(channel);
+    for (const conversation of this.#conversations.values()) {
+      if (conversation.capabilities.live) {
+        conversation.send(output);
+      }
     }
   }
 

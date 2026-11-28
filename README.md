@@ -179,6 +179,8 @@ bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5 --discord-owner
 
 Write to the bot in a direct message: it answers there. To use a server channel too, list its id (**Copy Channel ID**) in `PI_LOT_DISCORD_CHANNEL_IDS`; replies and approvals show to everyone who can read that channel. The bot ignores everyone else, and you in any other channel, without a reply. Session notices and approvals go to the channel you last wrote in; an approval raised while you were elsewhere shows when you next write there. An approval shows the command with a button per answer; a command too long for a Discord message is answered in the web interface.
 
+If Discord cannot be reached when the hub starts, the hub keeps running and retries with a growing delay; the web interface shows a notice while Discord is down.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
