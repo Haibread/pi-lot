@@ -248,6 +248,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         socket.close(CLOSE_SIGNED_OUT, "signed out");
       }
     }
+    // A removed passkey takes its tokens with it, and a recovery all of them.
+    for (const socket of terminalSockets) {
+      if (socket.data.kind === "terminal" && !terminals.known(socket.data.terminal)) {
+        socket.close(CLOSE_REVOKED, "revoked");
+      }
+    }
   });
 
   // A revoked token's terminal is disconnected at once, not at its next connection.
@@ -430,16 +436,26 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             : signedOut(),
         // A token outlives the session that creates it, so creating one takes a fresh passkey
         // confirmation, as adding a passkey does.
+        // One confirmation creates one token: the route spends it.
         POST: post(async (request) => {
-          const refused = auth.unconfirmed(request.headers.get("cookie"));
-          if (refused) {
-            return changed(request, refused);
+          const cookie = request.headers.get("cookie");
+          const session = auth.sessionId(cookie);
+          const passkey = auth.sessionPasskey(cookie);
+          if (session === null || passkey === null) {
+            return signedOut();
           }
           const body = await readJson(request, TerminalBody);
           if (!body) {
             return badRequest();
           }
-          const created = terminals.create(body.name);
+          const refused = terminals.refusal(body.name);
+          if (refused !== null) {
+            return Response.json({ error: refused }, { status: 400 });
+          }
+          if (!auth.takeConfirmation(session)) {
+            return Response.json({ error: "Confirm with a passkey first." }, { status: 403 });
+          }
+          const created = terminals.create(body.name, passkey);
           if (!created.ok) {
             return Response.json({ error: created.error }, { status: 400 });
           }
@@ -511,7 +527,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       }
       if (pathname === "/terminal") {
         // The token travels in a header, never in the URL, which proxies and logs keep. A
-        // browser cannot set that header on a WebSocket, so no page can open this endpoint.
+        // browser cannot set that header on a WebSocket, and its requests carry an Origin: one
+        // that does is refused, so no page can open this endpoint.
+        if (request.headers.has("origin")) {
+          log.warning("terminal.rejected", { reason: "browser origin" });
+          return forbidden();
+        }
         const terminal = terminals.authenticate(request.headers.get("authorization"));
         if (terminal === null) {
           log.warning("terminal.rejected", { reason: "unknown token" });
@@ -536,6 +557,11 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           return;
         }
         if (socket.data.kind === "terminal") {
+          // A revocation between the upgrade and now found no socket to close.
+          if (!terminals.known(socket.data.terminal)) {
+            socket.close(CLOSE_REVOKED, "revoked");
+            return;
+          }
           const conversation = terminalConversation(socket.data.id, (output: TerminalOutput) =>
             socket.send(JSON.stringify(output)),
           );

@@ -142,7 +142,8 @@ const MIGRATIONS = [
      name TEXT NOT NULL,
      token_hash TEXT NOT NULL UNIQUE,
      created_at INTEGER NOT NULL,
-     last_used_at INTEGER
+     last_used_at INTEGER,
+     passkey_id TEXT NOT NULL
    );`,
 ];
 
@@ -503,6 +504,7 @@ export class Store
         return "last" as const;
       }
       this.#db.query("DELETE FROM web_sessions WHERE passkey_id = ?").run(id);
+      this.#db.query("DELETE FROM terminal_tokens WHERE passkey_id = ?").run(id);
       this.#db.query("DELETE FROM passkeys WHERE id = ?").run(id);
       return "removed" as const;
     })();
@@ -547,10 +549,22 @@ export class Store
       }));
   }
 
-  addTerminal(terminal: { id: string; name: string; tokenHash: string; createdAt: number }): void {
+  addTerminal(terminal: {
+    id: string;
+    name: string;
+    tokenHash: string;
+    createdAt: number;
+    passkeyId: string;
+  }): void {
     this.#db
-      .query("INSERT INTO terminal_tokens (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
-      .run(terminal.id, terminal.name, terminal.tokenHash, terminal.createdAt);
+      .query(
+        "INSERT INTO terminal_tokens (id, name, token_hash, created_at, passkey_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(terminal.id, terminal.name, terminal.tokenHash, terminal.createdAt, terminal.passkeyId);
+  }
+
+  removeTerminals(): void {
+    this.#db.run("DELETE FROM terminal_tokens");
   }
 
   // The terminal a token hash belongs to, marked used at `at`.

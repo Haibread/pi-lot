@@ -9,7 +9,7 @@ At a workstation, the owner wants to follow a session from a terminal pane and s
 
 ## Decision
 
-A terminal client (`packages/terminal`) connects to a third WebSocket endpoint, `/terminal`, on the hub's public URL, with a bearer token in the `Authorization` header. The owner creates a named token under **Machines** after a fresh passkey confirmation; the hub shows it once, stores its SHA-256 hash, lists it with when it was last used, and revokes it on request, closing its connection at once.
+A terminal client (`packages/terminal`) connects to a third WebSocket endpoint, `/terminal`, on the hub's public URL, with a bearer token in the `Authorization` header. The owner creates a named token under **Machines** after a fresh passkey confirmation, which it spends; the hub shows it once, stores its SHA-256 hash bound to that passkey, lists it with when it was last used, and revokes it on request, when its passkey is removed, or on a recovery, closing its connection at once.
 
 The hub's server accepts two inputs from a terminal, following a session and sending it a message, through a terminal channel adapter (`channels/terminal.ts`). Every other input is refused by code. The hub marks the session turn a terminal's message starts or steers.
 

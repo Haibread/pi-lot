@@ -177,7 +177,13 @@ describe("waiting requests", () => {
 describe("terminal tokens", () => {
   test("keep a hash, record their use, and are gone once removed", () => {
     const store = new Store(":memory:");
-    store.addTerminal({ id: "t-1", name: "laptop", tokenHash: "h-1", createdAt: 10 });
+    store.addTerminal({
+      id: "t-1",
+      name: "laptop",
+      tokenHash: "h-1",
+      createdAt: 10,
+      passkeyId: "a",
+    });
     expect(store.terminals()).toEqual([
       { id: "t-1", name: "laptop", createdAt: 10, lastUsedAt: null },
     ]);
@@ -192,6 +198,25 @@ describe("terminal tokens", () => {
     expect(store.removeTerminal("t-1")).toBe(true);
     expect(store.removeTerminal("t-1")).toBe(false);
     expect(store.useTerminal("h-1", 30)).toBeNull();
+    store.close();
+  });
+
+  test("go with the passkey that created them, and all at once on request", () => {
+    const store = new Store(":memory:");
+    const passkey = (id: string) => ({
+      id,
+      publicKey: new Uint8Array(1),
+      counter: 0,
+      transports: [],
+    });
+    store.addPasskey(passkey("a"));
+    store.addPasskey(passkey("b"));
+    store.addTerminal({ id: "t-a", name: "a", tokenHash: "h-a", createdAt: 1, passkeyId: "a" });
+    store.addTerminal({ id: "t-b", name: "b", tokenHash: "h-b", createdAt: 2, passkeyId: "b" });
+    expect(store.removePasskey("a")).toBe("removed");
+    expect(store.terminals().map((t) => t.id)).toEqual(["t-b"]);
+    store.removeTerminals();
+    expect(store.terminals()).toEqual([]);
     store.close();
   });
 });

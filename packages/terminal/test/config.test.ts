@@ -35,6 +35,17 @@ describe("terminal config", () => {
     expect(loadTerminalConfig(["list", "--token", "x"], {}).kind).toBe("error");
   });
 
+  test("sends a token over plain http to this machine only", () => {
+    const at = (url: string) => loadTerminalConfig(["list"], { PI_LOT_PUBLIC_URL: url }).kind;
+    expect(at("http://pilot.example.com")).toBe("error");
+    expect(at("http://192.168.1.10:8484")).toBe("error");
+    expect(at("http://localhost.example.com")).toBe("error");
+    expect(at("http://localhost:8484")).toBe("config");
+    expect(at("http://127.0.0.1:8484")).toBe("config");
+    expect(at("http://[::1]:8484")).toBe("config");
+    expect(at("https://pilot.example.com")).toBe("config");
+  });
+
   test("reaches the terminal endpoint on the web interface's origin", () => {
     expect(terminalUrl("https://pilot.example.com")).toBe("wss://pilot.example.com/terminal");
     expect(terminalUrl("http://localhost:8484/")).toBe("ws://localhost:8484/terminal");

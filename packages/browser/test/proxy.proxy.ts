@@ -185,7 +185,7 @@ describe("the hub behind Caddy over https", () => {
   }, 30_000);
 
   test("the terminal client reaches /terminal through wss://, its token in a header", async () => {
-    const created = terminals.create("behind-caddy");
+    const created = terminals.create("behind-caddy", "proxy-passkey");
     if (!created.ok) {
       throw new Error(created.error);
     }

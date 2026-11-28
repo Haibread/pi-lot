@@ -12,7 +12,7 @@ function setup() {
 describe("terminal tokens", () => {
   test("a created token authenticates its terminal, and only its hash is kept", () => {
     const { store, terminals, tick } = setup();
-    const created = terminals.create("  laptop ");
+    const created = terminals.create("  laptop ", "pk-1");
     if (!created.ok) {
       throw new Error(created.error);
     }
@@ -31,18 +31,19 @@ describe("terminal tokens", () => {
 
   test("refuses an empty, multi-line or overlong name, and more than the limit", () => {
     const { terminals } = setup();
-    expect(terminals.create(" ")).toMatchObject({ ok: false });
-    expect(terminals.create("a\nb")).toMatchObject({ ok: false });
-    expect(terminals.create("x".repeat(65))).toMatchObject({ ok: false });
+    expect(terminals.create(" ", "pk-1")).toMatchObject({ ok: false });
+    expect(terminals.create("a\nb", "pk-1")).toMatchObject({ ok: false });
+    expect(terminals.create("x".repeat(65), "pk-1")).toMatchObject({ ok: false });
     for (let i = 0; i < MAX_TERMINALS; i++) {
-      expect(terminals.create(`t${i}`).ok).toBe(true);
+      expect(terminals.create(`t${i}`, "pk-1").ok).toBe(true);
     }
-    expect(terminals.create("one more")).toMatchObject({ ok: false });
+    expect(terminals.create("one more", "pk-1")).toMatchObject({ ok: false });
+    expect(terminals.refusal("one more")).toContain("At most");
   });
 
   test("a revoked token stops authenticating, and its listeners hear of it once", () => {
     const { terminals } = setup();
-    const created = terminals.create("laptop");
+    const created = terminals.create("laptop", "pk-1");
     if (!created.ok) {
       throw new Error(created.error);
     }
@@ -53,6 +54,7 @@ describe("terminal tokens", () => {
     expect(revoked).toEqual([created.terminal.id]);
     expect(terminals.authenticate(`Bearer ${created.token}`)).toBeNull();
     expect(terminals.list()).toEqual([]);
+    expect(terminals.known(created.terminal.id)).toBe(false);
   });
 
   test("reads a bearer token and nothing else", () => {

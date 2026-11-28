@@ -41,22 +41,32 @@ export class Terminals {
     return this.#store.terminals();
   }
 
-  create(name: string): CreateResult {
+  // Why a terminal named so cannot be created now, or null.
+  refusal(name: string): string | null {
     const parsed = TerminalName.safeParse(name);
     if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues[0]?.message ?? "Unreadable name." };
+      return parsed.error.issues[0]?.message ?? "Unreadable name.";
     }
-    if (this.#store.terminals().length >= MAX_TERMINALS) {
-      return { ok: false, error: `At most ${MAX_TERMINALS} terminals: revoke one first.` };
+    return this.#store.terminals().length >= MAX_TERMINALS
+      ? `At most ${MAX_TERMINALS} terminals: revoke one first.`
+      : null;
+  }
+
+  // The token is bound to the passkey that confirmed its creation: removing that passkey
+  // revokes it.
+  create(name: string, passkeyId: string): CreateResult {
+    const refused = this.refusal(name);
+    if (refused !== null) {
+      return { ok: false, error: refused };
     }
     const token = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     const terminal: TerminalRecord = {
       id: crypto.randomUUID(),
-      name: parsed.data,
+      name: name.trim(),
       createdAt: this.#now(),
       lastUsedAt: null,
     };
-    this.#store.addTerminal({ ...terminal, tokenHash: hash(token) });
+    this.#store.addTerminal({ ...terminal, tokenHash: hash(token), passkeyId });
     log.info("terminal.created", { terminal: terminal.id, name: terminal.name });
     return { ok: true, terminal, token };
   }
@@ -68,6 +78,10 @@ export class Terminals {
       return null;
     }
     return this.#store.useTerminal(hash(token), this.#now());
+  }
+
+  known(id: string): boolean {
+    return this.#store.terminals().some((terminal) => terminal.id === id);
   }
 
   revoke(id: string): boolean {

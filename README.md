@@ -96,7 +96,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 | Variable                     | Flag           | Required | Default                                  | Description                                                                    |
 | ---------------------------- | -------------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
-| `PI_LOT_PUBLIC_URL`          | `--public-url` | yes      | —                                        | The hub's address as the browser opens it                                      |
+| `PI_LOT_PUBLIC_URL`          | `--public-url` | yes      | —                                        | The hub's address as the browser opens it; `http://` for localhost only        |
 | `PI_LOT_TERMINAL_TOKEN_FILE` | `--token-file` | no       | `$XDG_CONFIG_HOME/pi-lot/terminal-token` | File holding the terminal token; refused when others can read it               |
 | `PI_LOT_TERMINAL_TOKEN`      | —              | no       | —                                        | The terminal token itself; environment only. Used instead of the file when set |
 | —                            | `--follow-up`  | no       | off                                      | Deliver each line when the session settles, not after its current tool calls   |
@@ -166,7 +166,7 @@ prints the workstations (state, active sessions, queue sizes), the sessions, the
 bun packages/hub/src/main.ts recover
 ```
 
-asks the running hub, through the same `hub.sock`, for a one-time link valid fifteen minutes, and prints it. Open it and register a new passkey: every browser is signed out, the other passkeys stay registered, and you remove the lost one under **Machines**. Only an account that can open the socket on the hub's machine gets such a link.
+asks the running hub, through the same `hub.sock`, for a one-time link valid fifteen minutes, and prints it. Open it and register a new passkey: every browser is signed out, every terminal token is revoked, the other passkeys stay registered, and you remove the lost one under **Machines**. Only an account that can open the socket on the hub's machine gets such a link.
 
 **Archive**
 
@@ -299,7 +299,7 @@ Start a worker on a workstation:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in, and the last one cannot be removed. When none is left, see [recovering access](#recovering-access).
+On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in and revokes the terminal tokens created with it, and the last one cannot be removed. When none is left, see [recovering access](#recovering-access).
 
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
@@ -352,7 +352,7 @@ Mistral receives the audio of your voice messages and the text of the replies it
 
 At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot answer approvals, enrol workstations, or change passkeys, terminal tokens, grants or the policy.
 
-1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey. The token is shown once.
+1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once, and is bound to that passkey: removing the passkey revokes it.
 2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
 
 ```sh

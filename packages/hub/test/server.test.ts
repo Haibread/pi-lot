@@ -1080,6 +1080,12 @@ const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K 
   "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
   "session.abort": { type: "session.abort", sessionId: "s-1" },
   feedback: { type: "feedback", id: 1, rating: "up" },
+  "policy.approve": {
+    type: "policy.approve",
+    workstation: "dev-1",
+    from: "0".repeat(64),
+    to: "1".repeat(64),
+  },
   "session.follow": { type: "session.follow", sessionId: "s-1" },
   "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
 };
@@ -1120,6 +1126,75 @@ describe("terminal", () => {
     ]);
     expect(JSON.stringify(listed)).not.toContain(body.token);
     expect((await hub.post("/auth/terminals", { name: " " }, { Cookie: cookie })).status).toBe(400);
+    // The confirmation went into the first token: a second one needs a passkey again.
+    expect((await hub.post("/auth/terminals", { name: "desk" }, { Cookie: cookie })).status).toBe(
+      403,
+    );
+  });
+
+  test("a request that carries an Origin, as a browser's does, is refused even with a token", async () => {
+    const hub = await startHub();
+    const { body } = await createTerminal(hub, await hub.signIn());
+    const socket = new WebSocket(`ws://127.0.0.1:${hub.port}/terminal`, {
+      headers: { Authorization: `Bearer ${body.token}`, Origin: hub.origin },
+    });
+    expect(
+      await new Promise<boolean>((resolve) => {
+        socket.addEventListener("open", () => resolve(true));
+        socket.addEventListener("close", () => resolve(false));
+      }),
+    ).toBe(false);
+  });
+
+  test("removing the passkey that created a token revokes it; a recovery revokes them all", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const first = hub.passkeys[0] as SoftPasskey;
+    const asOwner = { Cookie: cookie };
+    const confirm = async (session: string, passkey: SoftPasskey) => {
+      const options = await ceremony(hub.post("/auth/confirm/options", {}, { Cookie: session }));
+      await hub.post(
+        "/auth/confirm",
+        { response: passkey.authenticate(options) },
+        { Cookie: session },
+      );
+    };
+    await confirm(cookie, first);
+    const addOptions = await ceremony(hub.post("/auth/passkeys/options", {}, asOwner));
+    const second = new SoftPasskey(hub.origin);
+    await hub.post("/auth/passkeys", { response: second.register(addOptions) }, asOwner);
+    const loginOptions = await ceremony(hub.post("/auth/login/options", {}));
+    const login = await hub.post("/auth/login", { response: second.authenticate(loginOptions) });
+    const phone = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    await confirm(phone, second);
+    const byPhone = (await (
+      await hub.post("/auth/terminals", { name: "phone" }, { Cookie: phone })
+    ).json()) as { token: string };
+    const { body: byLaptop } = await createTerminal(hub, cookie, "laptop");
+    const phoneTerminal = openTerminal(hub.port, byPhone.token);
+    const laptopTerminal = openTerminal(hub.port, byLaptop.token);
+    await Promise.all([phoneTerminal.opened, laptopTerminal.opened]);
+
+    await confirm(cookie, first);
+    const removed = await fetch(new URL(`/auth/passkeys/${second.id}`, hub.server.url), {
+      method: "DELETE",
+      headers: { Origin: hub.origin, Cookie: cookie },
+    });
+    expect(removed.status).toBe(204);
+    expect(await phoneTerminal.closed).toBe(CLOSE_REVOKED);
+    expect(hub.terminals.list().map((t) => t.name)).toEqual(["laptop"]);
+
+    hub.auth.issueRecoveryToken();
+    const setupToken = hub.auth.setupToken ?? "";
+    const options = await ceremony(hub.post("/auth/register/options", { setupToken }));
+    const recovered = await hub.post("/auth/register", {
+      setupToken,
+      response: new SoftPasskey(hub.origin).register(options),
+    });
+    expect(recovered.status).toBe(204);
+    expect(await laptopTerminal.closed).toBe(CLOSE_REVOKED);
+    expect(hub.terminals.list()).toEqual([]);
   });
 
   test("a terminal connects with its token in a header only, and never signs in a browser", async () => {
@@ -1167,6 +1242,7 @@ describe("terminal", () => {
     hub.hub.revokeGrant = () => calls.push("revokeGrant");
     hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
     hub.hub.rate = () => calls.push("rate");
+    hub.hub.approvePolicy = () => calls.push("approvePolicy");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");
     hub.registry.abortSession = () => {

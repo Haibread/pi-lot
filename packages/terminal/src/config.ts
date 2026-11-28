@@ -3,8 +3,18 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
+// Plain http would send the token in clear: only a hub on this machine may be reached so.
+export function loopback(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
 export const TerminalConfig = z.object({
-  publicUrl: z.url({ protocol: /^https?$/ }),
+  publicUrl: z
+    .url({ protocol: /^https?$/ })
+    .refine((url) => url.startsWith("https:") || loopback(new URL(url).hostname), {
+      message: "use https: plain http is allowed for localhost only",
+    }),
   tokenFile: z.string().min(1),
   delivery: z.enum(["steer", "followUp"]),
 });
