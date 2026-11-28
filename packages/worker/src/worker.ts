@@ -46,6 +46,7 @@ export class Worker {
           allowedDirs: config.allowedDirs,
           piVersion: version,
           sessions: this.sessions.list(),
+          approvals: this.approvals.pending(),
           lastReceived,
         },
       }),

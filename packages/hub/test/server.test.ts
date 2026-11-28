@@ -32,7 +32,7 @@ function freePort(): number {
 async function startHub() {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
-  const hub = new Hub({ registry, agent: scripted.agent });
+  let hub = new Hub({ registry, agent: scripted.agent });
   const port = freePort();
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
@@ -55,6 +55,10 @@ async function startHub() {
   });
   const stopServer = () => server.stop(true);
   const restartServer = () => {
+    server = serve();
+  };
+  const restartHub = () => {
+    hub = new Hub({ registry, agent: scripted.agent });
     server = serve();
   };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -128,6 +132,7 @@ async function startHub() {
     startWorker,
     stopServer,
     restartServer,
+    restartHub,
     ...scripted,
   };
 }
@@ -368,6 +373,68 @@ describe("hub server", () => {
       outcome: "approved",
     });
   });
+
+  test("an approval pending while the hub restarts is shown again and can be answered", async () => {
+    const { registry, script, signIn, connect, startWorker, stopServer, restartHub } =
+      await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    await startWorker(repo);
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: repo,
+          prompt: "bash: git push origin fix:main",
+        }),
+      ),
+      fauxAssistantMessage("Started s-1."),
+    ]);
+    const cookie = await signIn();
+    const open = async () => {
+      const received: ClientOutput[] = [];
+      const client = connect(cookie);
+      cleanups.push(() => client.close());
+      client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
+      await new Promise((resolve) => client.addEventListener("open", resolve));
+      return { client, received };
+    };
+    const first = await open();
+    first.client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
+    await until(() => first.received.some((o) => o.type === "approval"));
+
+    stopServer();
+    await until(() => registry.workers.get("dev-1")?.online === false);
+    restartHub();
+    await until(() => registry.workers.get("dev-1")?.online === true, 15_000);
+
+    const second = await open();
+    await until(() => second.received.some((o) => o.type === "approval"));
+    await Bun.sleep(200);
+    const approvals = second.received.filter((o) => o.type === "approval");
+    expect(approvals).toHaveLength(1);
+    const approval = approvals[0];
+    if (approval?.type !== "approval") {
+      throw new Error("no approval received");
+    }
+    expect(approval.approval).toMatchObject({ sessionId: "s-1", workstation: "dev-1" });
+
+    second.client.send(
+      JSON.stringify({
+        type: "approval.answer",
+        requestId: approval.approval.requestId,
+        commandHash: approval.approval.commandHash,
+        decision: "approve",
+        scope: "once",
+      }),
+    );
+    await until(() => second.received.some((o) => o.type === "approval.resolved"));
+    expect(second.received).toContainEqual({
+      type: "approval.resolved",
+      requestId: approval.approval.requestId,
+      outcome: "approved",
+    });
+  }, 30_000);
 
   test("an event a workstation sends while the hub is down arrives once the hub is back", async () => {
     const { hub, registry, startWorker, stopServer, restartServer } = await startHub();
