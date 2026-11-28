@@ -182,7 +182,7 @@ export class Approvals {
     }
     const scopes: ApprovalScope[] = rule.sensitive ? ["once"] : ["once", "session", "always"];
     const request: ApprovalRequest = {
-      requestId: this.#options.newRequestId?.() ?? `apr-${randomBytes(2).toString("hex")}`,
+      requestId: this.#options.newRequestId?.() ?? `apr-${randomBytes(8).toString("hex")}`,
       sessionId: gate.sessionId,
       tool: call.toolName,
       command: verdict.command,

@@ -50,3 +50,49 @@ describe("loadHubConfig", () => {
     ).toMatchObject({ config: { configFile: "/srv/hub.yaml" } });
   });
 });
+
+describe("loadHubConfig, Discord", () => {
+  const token = "fake-discord-token-value";
+  const owner = "100000000000000001";
+
+  test("is off unless both the token and the owner are set", () => {
+    expect(loadHubConfig([], env)).toMatchObject({ kind: "config", config: { discord: null } });
+    expect(
+      loadHubConfig(["--discord-owner-id", owner], { ...env, PI_LOT_DISCORD_TOKEN: token }),
+    ).toMatchObject({ kind: "config", config: { discord: { token, ownerId: owner } } });
+  });
+
+  test("refuses one without the other, and never prints the token", () => {
+    const result = loadHubConfig([], { ...env, PI_LOT_DISCORD_TOKEN: token });
+    expect(result.kind).toBe("error");
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(loadHubConfig(["--discord-owner-id", owner], env).kind).toBe("error");
+  });
+
+  test("answers in direct messages only, unless server channels are listed", () => {
+    const discordEnv = { ...env, PI_LOT_DISCORD_TOKEN: token, PI_LOT_DISCORD_OWNER_ID: owner };
+    expect(loadHubConfig([], discordEnv)).toMatchObject({
+      config: { discord: { channelIds: [] } },
+    });
+    const channels = "200000000000000001, 200000000000000002";
+    expect(
+      loadHubConfig([], { ...discordEnv, PI_LOT_DISCORD_CHANNEL_IDS: channels }),
+    ).toMatchObject({
+      config: { discord: { channelIds: ["200000000000000001", "200000000000000002"] } },
+    });
+    expect(loadHubConfig(["--discord-channel-ids", "general"], discordEnv).kind).toBe("error");
+    expect(
+      loadHubConfig([], { ...env, PI_LOT_DISCORD_CHANNEL_IDS: "200000000000000001" }).kind,
+    ).toBe("error");
+  });
+
+  test("refuses an owner that is not a Discord user id", () => {
+    const result = loadHubConfig([], {
+      ...env,
+      PI_LOT_DISCORD_TOKEN: token,
+      PI_LOT_DISCORD_OWNER_ID: "me",
+    });
+    expect(result.kind).toBe("error");
+    expect(JSON.stringify(result)).not.toContain(token);
+  });
+});
