@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Conversation, Output } from "../src/channel.ts";
 import {
@@ -11,11 +14,14 @@ import {
   type DiscordMessage,
   type DiscordOutgoing,
   escapeMarkdown,
+  proposalMessage,
 } from "../src/channels/discord.ts";
 import { messageOptions } from "../src/channels/discord-js.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub, proposalNotice } from "../src/hub.ts";
 import { RULE_MAX_CHARS } from "../src/memory.ts";
+import { Proposals } from "../src/proposals.ts";
+import { Router } from "../src/routing.ts";
 import { Store } from "../src/store.ts";
 import type { Voice } from "../src/voice.ts";
 import {
@@ -425,6 +431,108 @@ describe("DiscordChannel, rule proposals", () => {
       memory.proposals().map((p) => escapeMarkdown(proposalNotice(p.id, p.text))),
     );
     expect(listed).toHaveLength(worstCases.length);
+  });
+});
+
+describe("DiscordChannel, change proposals", () => {
+  async function proposing() {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-discord-proposals-"));
+    const configFile = join(dir, "hub.yaml");
+    writeFileSync(configFile, "budget: # a day\n  daily: 3\ntimezone: Europe/Paris\n");
+    const registry = new Registry({ newId: sequentialIds() });
+    const router = new Router(registry);
+    const proposals = new Proposals({
+      configFile,
+      memoryDir: dir,
+      registry,
+      waiting: router.waiting,
+    });
+    const scripted = await scriptedAgent(registry, router, dir, undefined, undefined, proposals);
+    const hub = new Hub({ ...scripted, configFile, proposals });
+    const gateway = new FakeGateway();
+    const discord = new DiscordChannel({
+      hub,
+      gateway,
+      ownerId: OWNER,
+      channelIds: [ALLOWED],
+      publicUrl: "https://hub.example",
+    });
+    await discord.start();
+    const turn = async () => {
+      await settle();
+      await hub.idle();
+      await settle();
+    };
+    scripted.script([
+      fauxAssistantMessage(
+        fauxToolCall("propose_change", {
+          change: { kind: "config", section: "budget", value: { daily: 6 } },
+        }),
+      ),
+      fauxAssistantMessage("Proposed."),
+    ]);
+    gateway.message(OWNER, "raise the budget to 6");
+    await turn();
+    const shown = gateway.sent.find((sent) =>
+      sent.message.content.startsWith("**Proposed change**"),
+    );
+    if (!shown) {
+      throw new Error("no proposal message");
+    }
+    return { hub, gateway, configFile, shown, turn, proposals };
+  }
+
+  test("the owner's click on Apply applies the diff shown, and the message shows the outcome", async () => {
+    const { gateway, configFile, shown, turn } = await proposing();
+    expect(shown.message.content).toContain(
+      "```diff\n@@ -1,3 +1,3 @@\n budget: # a day\n-  daily: 3\n+  daily: 6",
+    );
+    expect(shown.message.buttons.map((b) => [b.label, b.style])).toEqual([["Apply", "danger"]]);
+    expect(readFileSync(configFile, "utf8")).toContain("daily: 3");
+
+    const click = gateway.click(OWNER, button(shown.message, "Apply"));
+    await turn();
+    expect(click.acknowledged).toBe(true);
+    expect(readFileSync(configFile, "utf8")).toBe(
+      "budget: # a day\n  daily: 6\ntimezone: Europe/Paris\n",
+    );
+    expect(gateway.edits.at(-1)).toMatchObject({
+      messageId: shown.id,
+      message: { content: `${shown.message.content}\n**Applied**`, buttons: [] },
+    });
+  });
+
+  test("a stranger's click on Apply does nothing", async () => {
+    const { gateway, configFile, shown, turn, proposals } = await proposing();
+    const sentBefore = gateway.sent.length;
+    const click = gateway.click(STRANGER, button(shown.message, "Apply"));
+    await turn();
+    expect(click.acknowledged).toBe(false);
+    expect(readFileSync(configFile, "utf8")).toContain("daily: 3");
+    expect(proposals.list()).toHaveLength(1);
+    expect(gateway.sent).toHaveLength(sentBefore);
+  });
+
+  test("a passkey proposal links to the web and has no Apply; a diff too long has no button", async () => {
+    const { proposals } = await proposing();
+    const [click] = proposals.list();
+    if (!click) {
+      throw new Error("no proposal");
+    }
+    const passkey = { ...click, class: "passkey" as const, widens: ["a looser policy"] };
+    const message = proposalMessage(passkey, "https://hub.example");
+    expect(message.content).toContain("Confirm it with your passkey in the web interface.");
+    expect(message.buttons).toEqual([
+      {
+        id: "",
+        label: "Open in the web interface",
+        style: "secondary",
+        url: `https://hub.example/#proposal/${click.id}`,
+      },
+    ]);
+    const long = proposalMessage({ ...click, diff: "+x\n".repeat(1000) }, "https://hub.example");
+    expect(long.content).toContain("too long to show here");
+    expect(long.buttons.map((b) => b.label)).toEqual(["Open in the web interface"]);
   });
 });
 

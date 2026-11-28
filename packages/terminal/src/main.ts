@@ -23,6 +23,7 @@ const code = await run({
   token: token.token,
   command,
   delivery: config.delivery,
+  publicUrl: config.publicUrl,
   input: console,
   write: (line) => process.stdout.write(`${line}\n`),
 });

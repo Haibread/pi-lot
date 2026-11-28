@@ -13,7 +13,7 @@ import {
   type WaitingSnapshot,
 } from "@pi-lot/protocol";
 import { policyHash } from "@pi-lot/protocol/policy-hash";
-import { createTwoFilesPatch } from "diff";
+import { applyPatch, createTwoFilesPatch, structuredPatch } from "diff";
 import { type Document, isMap, isSeq, parseDocument } from "yaml";
 import { z } from "zod";
 import { log } from "./log.ts";
@@ -95,7 +95,32 @@ function assign(doc: Document, path: Array<string | number>, value: Json): void 
     }
     return;
   }
+  if (Array.isArray(value) && isSeq(node)) {
+    const seq = doc.createNode(value);
+    seq.flow = node.flow === true;
+    doc.setIn(path, seq);
+    return;
+  }
   doc.setIn(path, value);
+}
+
+const LAYOUT = { flowCollectionPadding: false };
+
+// The yaml library prints some comments elsewhere than the owner wrote them (one after a key
+// whose value is a block moves below it). Only what the edit changed is patched into the
+// owner's text; a patch that does not read back as the edited document falls back to it.
+function keepLayout(original: string, edited: string): string {
+  const reprinted = parseDocument(original).toString(LAYOUT);
+  if (reprinted === original) {
+    return edited;
+  }
+  const patched = applyPatch(
+    original,
+    structuredPatch("", "", reprinted, edited, "", "", { context: 0 }),
+  );
+  return patched !== false && Bun.deepEquals(Bun.YAML.parse(patched), Bun.YAML.parse(edited))
+    ? patched
+    : edited;
 }
 
 function edit(
@@ -111,7 +136,7 @@ function edit(
   if (problem !== null) {
     return { ok: false, error: problem };
   }
-  return { ok: true, value: doc.toString() };
+  return { ok: true, value: keepLayout(before ?? "", doc.toString(LAYOUT)) };
 }
 
 function unifiedDiff(name: string, before: string | null, after: string): string {

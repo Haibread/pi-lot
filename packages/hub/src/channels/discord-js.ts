@@ -28,10 +28,15 @@ export function messageOptions(message: DiscordOutgoing) {
         message.buttons
           .slice(start, start + 5)
           .map((button) =>
-            new ButtonBuilder()
-              .setCustomId(button.id)
-              .setLabel(button.label)
-              .setStyle(STYLES[button.style]),
+            button.url === undefined
+              ? new ButtonBuilder()
+                  .setCustomId(button.id)
+                  .setLabel(button.label)
+                  .setStyle(STYLES[button.style])
+              : new ButtonBuilder()
+                  .setURL(button.url)
+                  .setLabel(button.label)
+                  .setStyle(ButtonStyle.Link),
           ),
       ),
     );

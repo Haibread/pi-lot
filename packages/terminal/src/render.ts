@@ -1,4 +1,10 @@
-import type { ClientActivity, ClientSession, ClientTurn, StreamEvent } from "@pi-lot/protocol";
+import type {
+  ClientActivity,
+  ClientSession,
+  ClientTurn,
+  Proposal,
+  StreamEvent,
+} from "@pi-lot/protocol";
 
 // Session output is untrusted: a control character could move the cursor, rewrite earlier lines
 // or set the terminal's title, so every one but the newline shows as its code instead.
@@ -76,6 +82,26 @@ export function activityLines(
   }
   if (next.turn && next.turn.endedAt !== null && (update.reset || !sameTurn)) {
     lines.push(turnLine(next.turn));
+  }
+  return lines;
+}
+
+// A proposal as the hub's code wrote it, its diff indented; one that takes a passkey points to
+// the web page that confirms it.
+export function proposalLines(proposal: Proposal, publicUrl: string | undefined): string[] {
+  const where = proposal.file === null ? "" : ` (${proposal.file})`;
+  const lines = [
+    `${proposal.id}  ${printable(proposal.summary)}${where}`,
+    ...printable(proposal.diff)
+      .split("\n")
+      .map((line) => `    ${line}`),
+  ];
+  if (proposal.class === "passkey") {
+    const url = publicUrl === undefined ? "" : `: ${publicUrl}/#proposal/${proposal.id}`;
+    lines.push(
+      ...proposal.widens.map((line) => `  widens: ${printable(line)}`),
+      `  confirm it with your passkey in the web interface${url}`,
+    );
   }
   return lines;
 }

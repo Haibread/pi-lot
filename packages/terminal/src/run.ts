@@ -5,7 +5,7 @@ import {
   TerminalOutput,
 } from "@pi-lot/protocol";
 import type { Command } from "./config.ts";
-import { activityLines, printable, sessionLines } from "./render.ts";
+import { activityLines, printable, proposalLines, sessionLines } from "./render.ts";
 
 export const CLOSE_REVOKED = 4403;
 
@@ -14,7 +14,9 @@ export interface RunOptions {
   token: string;
   command: Command;
   delivery: Delivery;
-  // The lines the owner types, sent to the followed session.
+  // The web interface's address, which a proposal that takes a passkey points to.
+  publicUrl?: string;
+  // The lines the owner types: sent to the followed session, or the answer to `apply`.
   input: AsyncIterable<string>;
   write: (line: string) => void;
 }
@@ -29,6 +31,9 @@ export function run(options: RunOptions): Promise<number> {
   let opened = false;
   let leaving = false;
   let shown: ClientActivity | null = null;
+  // `apply` asks once, on the first list of proposals, then waits for the one it sent to go.
+  let asked = false;
+  let applying = false;
   const send = (input: unknown) => socket.send(JSON.stringify(input));
   const leave = () => {
     leaving = true;
@@ -74,6 +79,58 @@ export function run(options: RunOptions): Promise<number> {
       const output = parsed.data;
       if (output.type === "notice" || output.type === "error") {
         write(`${output.type}: ${printable(output.text)}`);
+        if (output.type === "error" && applying) {
+          code = 1;
+          leave();
+        }
+      } else if (output.type === "proposals") {
+        if (command.kind === "proposals") {
+          if (output.proposals.length === 0) {
+            write("No proposal.");
+          }
+          for (const proposal of output.proposals) {
+            write("");
+            for (const line of proposalLines(proposal, options.publicUrl)) {
+              write(line);
+            }
+          }
+          leave();
+        } else if (command.kind === "apply" && !asked) {
+          asked = true;
+          const proposal = output.proposals.find((p) => p.id === command.id);
+          if (!proposal) {
+            write(`error: no proposal ${printable(command.id)} is pending.`);
+            code = 1;
+            leave();
+            return;
+          }
+          for (const line of proposalLines(proposal, options.publicUrl)) {
+            write(line);
+          }
+          if (proposal.class === "passkey") {
+            code = 1;
+            leave();
+            return;
+          }
+          write("Type yes to apply exactly this change:");
+          void (async () => {
+            for await (const line of options.input) {
+              if (line.trim() === "yes" && socket.readyState === WebSocket.OPEN) {
+                applying = true;
+                send({ type: "proposal.apply", id: proposal.id, hash: proposal.hash });
+              } else {
+                write("Not applied.");
+                leave();
+              }
+              return;
+            }
+            leave();
+          })();
+        } else if (command.kind === "apply" && applying) {
+          if (!output.proposals.some((p) => p.id === command.id)) {
+            leave();
+          }
+        }
       } else if (output.type === "sessions") {
         if (command.kind === "list") {
           for (const line of sessionLines(output.sessions)) {
@@ -81,6 +138,7 @@ export function run(options: RunOptions): Promise<number> {
           }
           leave();
         } else if (
+          command.kind === "follow" &&
           shown === null &&
           !output.sessions.some((session) => session.sessionId === command.sessionId)
         ) {

@@ -20,13 +20,20 @@ export const TerminalConfig = z.object({
 });
 export type TerminalConfig = z.infer<typeof TerminalConfig>;
 
-export type Command = { kind: "list" } | { kind: "follow"; sessionId: string };
+export type Command =
+  | { kind: "list" }
+  | { kind: "follow"; sessionId: string }
+  | { kind: "proposals" }
+  | { kind: "apply"; id: string };
 
 export const USAGE = `Usage: pi-lot-terminal list [options]
        pi-lot-terminal follow <session> [options]
+       pi-lot-terminal proposals [options]
+       pi-lot-terminal apply <proposal> [options]
 
 list prints the hub's sessions. follow shows what a session does as it runs, and sends it each
-line you type.
+line you type. proposals prints the changes the hub proposes, with their diff. apply shows one
+and applies it once you type yes; a change that takes a passkey is applied in the web interface.
 
 Options (each one also reads the environment variable in brackets):
   --public-url <url>      The hub's address, as the browser opens it [PI_LOT_PUBLIC_URL]
@@ -72,8 +79,15 @@ export function loadTerminalConfig(
     command = { kind: "list" };
   } else if (name === "follow" && sessionId !== undefined && rest.length === 0) {
     command = { kind: "follow", sessionId };
+  } else if (name === "proposals" && sessionId === undefined) {
+    command = { kind: "proposals" };
+  } else if (name === "apply" && sessionId !== undefined && rest.length === 0) {
+    command = { kind: "apply", id: sessionId };
   } else {
-    return { kind: "error", message: "Expected `list` or `follow <session>`." };
+    return {
+      kind: "error",
+      message: "Expected `list`, `follow <session>`, `proposals` or `apply <proposal>`.",
+    };
   }
   const config = TerminalConfig.safeParse({
     publicUrl: values["public-url"] ?? env.PI_LOT_PUBLIC_URL,

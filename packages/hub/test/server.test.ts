@@ -1281,6 +1281,66 @@ describe("terminal", () => {
     expect(calls).toEqual(["sendToSession", "follow", "applyProposal"]);
   });
 
+  test("a proposal applies on the hash it showed, from the web and from a terminal", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const waitFor = (id: string) => {
+      const added = hub.hub.waiting.add({
+        workstations: ["dev-9"],
+        project: null,
+        cwd: "/srv/repos/app",
+        prompt: `later ${id}`,
+        label: id,
+        readOnly: false,
+        conversation: null,
+      });
+      if (!added.ok) {
+        throw new Error(added.error);
+      }
+      const proposal = hub.hub.proposals.propose({ kind: "waiting.cancel", id: added.value.id });
+      if (!proposal.ok) {
+        throw new Error(proposal.error);
+      }
+      return proposal.value;
+    };
+    const received: ClientOutput[] = [];
+    const client = hub.connect(cookie);
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await until(() => received.some((output) => output.type === "proposals"));
+    const fromWeb = waitFor("web");
+    await until(() =>
+      received.some((o) => o.type === "proposals" && o.proposals.some((p) => p.id === fromWeb.id)),
+    );
+    client.send(JSON.stringify({ type: "proposal.apply", id: fromWeb.id, hash: "0".repeat(64) }));
+    await until(() => received.some((o) => o.type === "error"));
+    expect(hub.hub.waiting.list()).toHaveLength(1);
+    client.send(JSON.stringify({ type: "proposal.apply", id: fromWeb.id, hash: fromWeb.hash }));
+    await until(() => hub.hub.waiting.list().length === 0);
+
+    const { body } = await createTerminal(hub, cookie);
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    const fromTerminal = waitFor("terminal");
+    await until(() =>
+      terminal.received.some(
+        (o) => o.type === "proposals" && o.proposals.some((p) => p.id === fromTerminal.id),
+      ),
+    );
+    terminal.socket.send(
+      JSON.stringify({ type: "proposal.apply", id: fromTerminal.id, hash: fromTerminal.hash }),
+    );
+    await until(() => hub.hub.waiting.list().length === 0);
+    await until(() => terminal.received.some((o) => o.type === "notice"));
+    expect(terminal.received.findLast((o) => o.type === "notice")).toEqual({
+      type: "notice",
+      text: `Applied proposal ${fromTerminal.id}: Cancel the waiting request "terminal" (${fromTerminal.change.kind === "waiting.cancel" ? fromTerminal.change.id : ""}).`,
+    });
+  });
+
   test("a terminal follows a session, and its message marks the turn it starts", async () => {
     const hub = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-terminal-repo-"));

@@ -231,6 +231,14 @@ Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
 
 `/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
 
+**Changing the configuration by asking the hub**
+
+Ask the hub to change a section of `hub.yaml` (`budget`, `sessions`, `quietHours`, `archive`, `rotation`, `waiting`, `timezone`, `backup`), to add, change or remove a project, to change an entry of `policy.yaml`, to revoke a grant, or to cancel a waiting request. Its LLM only proposes the change: the hub's code checks it, then shows you the exact diff with an id. On Discord the proposal is a message with the diff and an **Apply** button; in a terminal, `apply <id>` shows it and applies it once you type `yes` (see [Terminal](#terminal)). Nothing changes until you click, and the click names the hash of the diff it showed: a button from a proposal that is no longer pending does nothing, and when the file changed since the proposal (you edited it by hand), the click is refused and the hub proposes again if you ask.
+
+On the click, the hub rewrites the file, keeping your comments and layout outside the lines it changes, commits it in the memory directory when the file lives there, then reloads as `/reload` does. A file that would not load is put back as it was. Every change applied is kept in the hub's database with when it was applied, from which channel, and its diff. "Undo the last change" makes the hub propose the change that reverses it, to apply the same way; a revoked grant has no undo, it comes back when you allow that rule again. At most five proposals wait at once, a sixth drops the oldest, and the ones waiting are lost when the hub restarts.
+
+A change that widens what sessions can do is refused: a policy that asks less (a branch no longer protected, a rule removed or no longer sensitive, a project moved away from a directory its stricter entry covered), another backup recipient, or accepting a workstation. Make those yourself, in the file or in the web interface.
+
 To check that a change to `RULES.md` or to the model did not make the routing worse, replay the cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) against the hub's agent. Each case holds a message, the workstations, projects and sessions the hub shows, and the first decision expected: the tool (`create_session`, `send_to_session`, `abort_session`, or `none` when the hub should answer or ask) and the arguments that must match. The run uses the real model, so it costs tokens, and fake workstations, so none of yours is touched:
 
 ```sh
@@ -350,7 +358,7 @@ Mistral receives the audio of your voice messages and the text of the replies it
 
 ### Terminal
 
-At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot answer approvals, enrol workstations, or change passkeys, terminal tokens, grants or the policy.
+At a workstation, the terminal client follows a session and sends it messages, and applies the changes the hub proposes, without a browser. It cannot answer approvals, enrol workstations, change passkeys or terminal tokens, or apply a change that widens what sessions can do.
 
 1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once, and is bound to that passkey: removing the passkey revokes it.
 2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
@@ -374,6 +382,12 @@ PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts fo
 ```
 
 `follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. An approval shows as a line pointing to the web interface or Discord. Session output is printed with its control characters as codes, under a `│` margin.
+
+`proposals` prints the changes the hub proposes, each with its id and diff. `apply <id>` prints one and applies it once you type `yes`; anything else leaves it waiting:
+
+```sh
+PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts apply <proposal>
+```
 
 **Machines → Terminals** lists each token with when it was created and last used, and whether its terminal is connected. **Revoke…** disconnects it at once and refuses the token from then on; create a new one to connect again. The client does not reconnect after the hub restarts: run it again.
 

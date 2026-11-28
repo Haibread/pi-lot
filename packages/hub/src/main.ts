@@ -184,6 +184,7 @@ const discord = config.discord
       ownerId: config.discord.ownerId,
       channelIds: config.discord.channelIds,
       threadStore: store,
+      publicUrl: config.publicUrl,
       onStatus: (available) => hub.channelStatus("Discord", available),
     })
   : null;

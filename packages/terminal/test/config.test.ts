@@ -26,6 +26,17 @@ describe("terminal config", () => {
     });
   });
 
+  test("reads the proposal commands", () => {
+    const env = { PI_LOT_PUBLIC_URL: "https://a.example" };
+    expect(loadTerminalConfig(["proposals"], env)).toMatchObject({
+      command: { kind: "proposals" },
+    });
+    expect(loadTerminalConfig(["apply", "0a1b2c"], env)).toMatchObject({
+      command: { kind: "apply", id: "0a1b2c" },
+    });
+    expect(loadTerminalConfig(["apply"], env).kind).toBe("error");
+  });
+
   test("refuses a missing command, a missing URL and a token flag", () => {
     expect(loadTerminalConfig([], { PI_LOT_PUBLIC_URL: "https://a.example" }).kind).toBe("error");
     expect(loadTerminalConfig(["follow"], { PI_LOT_PUBLIC_URL: "https://a.example" }).kind).toBe(

@@ -22,15 +22,15 @@ task setup
 
 The code is TypeScript, run by Bun directly: there is no build step. Each package under [`packages/`](packages) exports its `src/index.ts`:
 
-| Package                           | Holds                                                                  |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| [`protocol`](packages/protocol)   | message schemas shared by the hub, the worker and the web client       |
-| [`hub`](packages/hub)             | the hub process                                                        |
-| [`worker`](packages/worker)       | the workstation service                                                |
-| [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
-| [`terminal`](packages/terminal)   | the terminal client that follows a session and sends it messages       |
-| [`web`](packages/web)             | the web interface the hub serves                                       |
-| [`browser`](packages/browser)     | the Chromium tests of the web interface                                |
+| Package                           | Holds                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| [`protocol`](packages/protocol)   | message schemas shared by the hub, the worker and the web client                    |
+| [`hub`](packages/hub)             | the hub process                                                                     |
+| [`worker`](packages/worker)       | the workstation service                                                             |
+| [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker              |
+| [`terminal`](packages/terminal)   | the terminal client that follows a session, sends it messages and applies proposals |
+| [`web`](packages/web)             | the web interface the hub serves                                                    |
+| [`browser`](packages/browser)     | the Chromium tests of the web interface                                             |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together.
 
@@ -62,7 +62,8 @@ Tests live in each package's `test/` directory and use `bun:test`. None needs a 
 - the Discord adapter's tests drive it through a fake gateway in place of discord.js ([`discord.test.ts`](packages/hub/test/discord.test.ts)), so no test reaches Discord or needs a bot token;
 - voice messages are heard and spoken by a fake speech API that answers from memory, and the Mistral client's requests go to a recording `fetch` ([`voice.test.ts`](packages/hub/test/voice.test.ts)), so no test reaches Mistral or needs its key;
 - the worker tests that start the `pi` mise installs are skipped when no `pi` is on the `PATH`: one talks RPC to it, the others give it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer, and that a `pi -p` the session runs from `bash` loads it through the wrapper and asks as that session ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts));
-- the terminal client's tests run it against a stand-in for the hub's `/terminal` endpoint ([`run.test.ts`](packages/terminal/test/run.test.ts)), and the hub's server tests send a terminal every input a browser may send, to check only following and messaging a session go through ([`server.test.ts`](packages/hub/test/server.test.ts));
+- the terminal client's tests run it against a stand-in for the hub's `/terminal` endpoint ([`run.test.ts`](packages/terminal/test/run.test.ts)), and the hub's server tests send a terminal every input a browser may send, to check only following and messaging a session, and applying a proposal, go through ([`server.test.ts`](packages/hub/test/server.test.ts));
+- the change proposals' tests write a `hub.yaml` and a `policy.yaml` with comments in a throwaway directory and check what a click writes there byte for byte ([`proposals.test.ts`](packages/hub/test/proposals.test.ts));
 - the worker's session tests and the hub's memory tests create throwaway git repositories, so `git` must be installed.
 
 The pages are also driven in a real browser, which `task test` does not run:

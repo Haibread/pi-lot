@@ -1,5 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ApprovalAnswer, ApprovalOutcome, ClientApproval } from "@pi-lot/protocol";
+import type {
+  ApprovalAnswer,
+  ApprovalOutcome,
+  ClientApproval,
+  Proposal,
+  ProposalAnswer,
+  ProposalOutcome,
+} from "@pi-lot/protocol";
 import {
   type Attachment,
   approvalChoices,
@@ -30,6 +37,8 @@ export interface DiscordButton {
   id: string;
   label: string;
   style: "primary" | "secondary" | "danger";
+  // A link button opens this address; Discord sends no click for it.
+  url?: string;
 }
 
 export interface DiscordOutgoing {
@@ -91,11 +100,25 @@ const OUTCOMES: Record<ApprovalOutcome, string> = {
   superseded: "Asked again",
 };
 
-const outcomeLine = (outcome: ApprovalOutcome) => `\n**${OUTCOMES[outcome]}**`;
+const PROPOSAL_OUTCOMES: Record<ProposalOutcome, string> = {
+  applied: "Applied",
+  failed: "Not applied",
+  stale: "No longer applies: the hub proposes it again if asked",
+  superseded: "Dropped for newer proposals",
+};
 
-// The edit that shows the outcome appends a line: an approval message keeps room for it.
+const outcomeLine = (outcome: ApprovalOutcome) => `\n**${OUTCOMES[outcome]}**`;
+const proposalOutcomeLine = (outcome: ProposalOutcome) => `\n**${PROPOSAL_OUTCOMES[outcome]}**`;
+
+// The edit that shows the outcome appends a line: an approval message keeps room for it, and
+// so does a proposal's.
 const OUTCOME_ROOM = Math.max(
   ...Object.keys(OUTCOMES).map((outcome) => outcomeLine(outcome as ApprovalOutcome).length),
+);
+const PROPOSAL_OUTCOME_ROOM = Math.max(
+  ...Object.keys(PROPOSAL_OUTCOMES).map(
+    (outcome) => proposalOutcomeLine(outcome as ProposalOutcome).length,
+  ),
 );
 
 // Button ids carry the command hash, so a button only ever answers the command it showed.
@@ -123,6 +146,16 @@ function parseApprovalButtonId(customId: string): ApprovalAnswer | null {
     return null;
   }
   return { requestId: match[1], decision, scope, commandHash: match[4] };
+}
+
+// A proposal's button carries its hash, so a click only ever applies the diff it showed.
+export function proposalButtonId(answer: ProposalAnswer): string {
+  return `p:${answer.id}:${answer.hash}`;
+}
+
+function parseProposalButtonId(customId: string): ProposalAnswer | null {
+  const match = /^p:([0-9a-f]{6}):([0-9a-f]{64})$/.exec(customId);
+  return match?.[1] && match[2] ? { id: match[1], hash: match[2] } : null;
 }
 
 // Text that did not come from the hub's own code is shown as written: no formatting, no
@@ -208,6 +241,52 @@ export function approvalMessage(approval: ClientApproval): DiscordOutgoing {
   return { content, buttons, files: [] };
 }
 
+// The diff whole, or no button: what a click applies is never cut from view. A proposal of
+// class `passkey` gets a link to the web, where the passkey confirms it, and no Apply.
+export function proposalMessage(proposal: Proposal, publicUrl?: string): DiscordOutgoing {
+  const header = `**Proposed change** · ${proposal.id}`;
+  const summary = escapeMarkdown(proposal.summary);
+  const web = publicUrl === undefined ? undefined : `${publicUrl}/#proposal/${proposal.id}`;
+  const link: DiscordButton[] =
+    web === undefined
+      ? []
+      : [{ id: "", label: "Open in the web interface", style: "secondary", url: web }];
+  const passkey = proposal.class === "passkey";
+  const content = [
+    header,
+    proposal.file === null ? summary : `${summary} (${escapeMarkdown(proposal.file)})`,
+    "```diff",
+    proposal.diff,
+    "```",
+    ...(passkey
+      ? [
+          "This widens what agents can do:",
+          ...proposal.widens.map((line) => `- ${escapeMarkdown(line)}`),
+          "Confirm it with your passkey in the web interface.",
+        ]
+      : ["**Apply** makes exactly this change."]),
+  ].join("\n");
+  if (
+    content.length + PROPOSAL_OUTCOME_ROOM > DISCORD_CAPABILITIES.maxLength ||
+    proposal.diff.includes("```")
+  ) {
+    return {
+      ...text(
+        `${header}\n${summary}\nIts diff is too long to show here: apply it in the web interface.`,
+      ),
+      buttons: link,
+    };
+  }
+  if (passkey) {
+    return { content, buttons: link, files: [] };
+  }
+  return {
+    content,
+    buttons: [{ id: proposalButtonId(proposal), label: "Apply", style: "danger" }],
+    files: [],
+  };
+}
+
 const THREAD_NAME_MAX = 100;
 
 function threadName(session: StartedSession): string {
@@ -236,6 +315,8 @@ export class DiscordChannel {
   #channelIds: ReadonlySet<string>;
   #conversations = new Map<string, Conversation>();
   #approvals = new Map<string, ShownApproval[]>();
+  #proposals = new Map<string, ShownApproval[]>();
+  #publicUrl: string | undefined;
   #order = new Map<string, Promise<unknown>>();
   // The sessions that have a thread of their own, by thread id.
   #sessionThreads = new Map<string, { sessionId: string; conversation: Conversation }>();
@@ -252,7 +333,10 @@ export class DiscordChannel {
     threadStore?: ThreadStore;
     onStatus?: (available: boolean) => void;
     retry?: { initialMs: number; maxMs: number };
+    // Where a proposal that takes a passkey is confirmed.
+    publicUrl?: string;
   }) {
+    this.#publicUrl = options.publicUrl;
     this.#hub = options.hub;
     this.#gateway = options.gateway;
     this.#ownerId = options.ownerId;
@@ -379,6 +463,11 @@ export class DiscordChannel {
       });
       return;
     }
+    const proposal = parseProposalButtonId(click.customId);
+    if (proposal) {
+      this.#hub.applyProposal(conversation, proposal);
+      return;
+    }
     const answer = parseApprovalButtonId(click.customId);
     if (!answer) {
       log.warning("discord.click.unknown", { customId: click.customId });
@@ -456,7 +545,25 @@ export class DiscordChannel {
         break;
       }
       case "approval.resolved":
-        this.#resolved(channelId, output.requestId, output.outcome);
+        this.#resolved(this.#approvals, channelId, output.requestId, outcomeLine(output.outcome));
+        break;
+      case "proposals":
+        for (const proposal of output.proposals) {
+          const shown = this.#proposals.get(proposal.id) ?? [];
+          if (shown.some((message) => message.channelId === channelId)) {
+            continue;
+          }
+          const message = proposalMessage(proposal, this.#publicUrl);
+          shown.push({
+            channelId,
+            content: message.content,
+            messageId: this.#post(channelId, message),
+          });
+          this.#proposals.set(proposal.id, shown);
+        }
+        break;
+      case "proposal.resolved":
+        this.#resolved(this.#proposals, channelId, output.id, proposalOutcomeLine(output.outcome));
         break;
       case "sessions":
       case "budget":
@@ -468,21 +575,26 @@ export class DiscordChannel {
     }
   }
 
-  #resolved(channelId: string, requestId: string, outcome: ApprovalOutcome): void {
-    const shown = this.#approvals.get(requestId) ?? [];
+  #resolved(
+    messages: Map<string, ShownApproval[]>,
+    channelId: string,
+    id: string,
+    line: string,
+  ): void {
+    const shown = messages.get(id) ?? [];
     const here = shown.filter((message) => message.channelId === channelId);
     const rest = shown.filter((message) => message.channelId !== channelId);
     if (rest.length > 0) {
-      this.#approvals.set(requestId, rest);
+      messages.set(id, rest);
     } else {
-      this.#approvals.delete(requestId);
+      messages.delete(id);
     }
     for (const message of here) {
       this.#inOrder(channelId, async () => {
         const messageId = await message.messageId;
         if (messageId) {
           await this.#gateway.edit(channelId, messageId, {
-            content: `${message.content}${outcomeLine(outcome)}`,
+            content: `${message.content}${line}`,
             buttons: [],
             files: [],
           });
