@@ -35,10 +35,10 @@ if (!model) {
 
 // The hub session reads no files: it runs in an empty directory of its own.
 const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
-const registry = new Registry();
+const store = new Store(join(config.stateDir, "hub.db"));
+const registry = new Registry({ persistence: store });
 const agent = await createHubAgent({ registry, cwd, modelRuntime, model });
 const hub = new Hub({ registry, agent });
-const store = new Store(join(config.stateDir, "hub.db"));
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const server = startServer({
@@ -48,6 +48,7 @@ const server = startServer({
   port: config.port,
   publicOrigin,
   workstations: new Workstations(store),
+  link: store.link,
 });
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {

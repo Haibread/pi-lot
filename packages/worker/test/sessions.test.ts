@@ -6,6 +6,7 @@ import type { WorkerEvent } from "@pi-lot/protocol";
 import { Approvals } from "../src/approvals.ts";
 import { DEV_DEFAULT_POLICY } from "../src/policy.ts";
 import { isWithin, READ_ONLY_TOOLS, Sessions } from "../src/sessions.ts";
+import { WorkerStore } from "../src/store.ts";
 import { EXTENSION_PATH } from "../src/worker.ts";
 import { currentBranch } from "../src/worktrees.ts";
 
@@ -45,7 +46,7 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function harness() {
+function harness(store = new WorkerStore(":memory:")) {
   const events: WorkerEvent[] = [];
   let notify = () => {};
   const emit = (event: WorkerEvent) => {
@@ -60,6 +61,7 @@ function harness() {
     worktreeRoot: join(root, "worktrees"),
     extensionPath: EXTENSION_PATH,
     approvals,
+    store,
     emit,
   });
   cleanups.push(async () => {
@@ -181,15 +183,14 @@ describe("Sessions", () => {
     expect(events[0]?.type).toBe("session.error");
   });
 
-  test("refuses a second session with the same id", async () => {
+  test("ignores a second create for a session it already has, as a resent command", async () => {
     const { sessions, events, waitFor } = harness();
     await sessions.create({ sessionId: "s1", cwd: allowed, prompt: "one", readOnly: true });
     await waitFor("session.finished");
+    const before = events.length;
     await sessions.create({ sessionId: "s1", cwd: allowed, prompt: "two", readOnly: true });
-    expect(events.at(-1)).toEqual({
-      type: "session.error",
-      body: { sessionId: "s1", message: "a session with this id already exists" },
-    });
+    expect(events.length).toBe(before);
+    expect(sessions.list()).toHaveLength(1);
   });
 
   test("reports a message sent to an unknown session", async () => {
@@ -201,5 +202,51 @@ describe("Sessions", () => {
         body: { sessionId: "nope", message: "no running session with this id" },
       },
     ]);
+  });
+});
+
+describe("Sessions across a worker restart", () => {
+  test("a session comes back dormant and resumes its Pi session on the next message", async () => {
+    const store = new WorkerStore(join(root, "worker.db"));
+    const first = harness(store);
+    await first.sessions.create({ sessionId: "s7", cwd: repo, prompt: "one", readOnly: true });
+    await first.waitFor("session.finished");
+    await first.sessions.stopAll();
+
+    const second = harness(store);
+    expect(second.sessions.list()).toEqual([{ sessionId: "s7", cwd: repo, status: "idle" }]);
+    await second.sessions.send({ sessionId: "s7", text: "two" });
+    const { excerpt } = (await second.waitFor("session.finished")).body;
+    expect(excerpt).toContain("echo: two");
+    expect(excerpt).toContain("--session-id s7");
+  });
+
+  test("a session that was mid-turn is reported interrupted", () => {
+    const store = new WorkerStore(":memory:");
+    store.addSession({
+      sessionId: "s8",
+      cwd: repo,
+      label: null,
+      readOnly: true,
+      status: "running",
+    });
+    const { events, sessions } = harness(store);
+    expect(events).toEqual([
+      {
+        type: "session.interrupted",
+        body: { sessionId: "s8", reason: "the worker restarted during a turn" },
+      },
+    ]);
+    expect(sessions.list()[0]?.status).toBe("idle");
+  });
+
+  test("while draining, new work is refused", async () => {
+    const { sessions, events } = harness();
+    await sessions.drain(0);
+    await sessions.create({ sessionId: "s9", cwd: repo, prompt: "hi", readOnly: true });
+    expect(events.at(-1)).toMatchObject({
+      type: "session.error",
+      body: { sessionId: "s9", message: expect.stringContaining("restarting") },
+    });
   });
 });

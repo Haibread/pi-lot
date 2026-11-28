@@ -19,6 +19,7 @@ export const WorkerConfig = z.object({
   piBin: z.string().min(1),
   worktreeDir: z.string().min(1),
   stateDir: z.string().min(1),
+  drainTimeoutSeconds: z.coerce.number().int().nonnegative(),
   logLevel: LogLevel,
   logFormat: LogFormat,
 });
@@ -35,6 +36,8 @@ Options (each one also reads the environment variable in brackets):
                           (default: $XDG_CACHE_HOME/pi-lot/worktrees) [PI_LOT_WORKTREE_DIR]
   --state-dir <dir>       Where the workstation keeps its key
                           (default: $XDG_STATE_HOME/pi-lot-worker) [PI_LOT_WORKER_STATE_DIR]
+  --drain-timeout <s>     On SIGTERM, how long to let running turns finish (default: 120)
+                          [PI_LOT_DRAIN_TIMEOUT]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   -h, --help              Show this help`;
@@ -59,6 +62,7 @@ export function loadWorkerConfig(
         "pi-bin": { type: "string" },
         "worktree-dir": { type: "string" },
         "state-dir": { type: "string" },
+        "drain-timeout": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -95,6 +99,7 @@ export function loadWorkerConfig(
         env.PI_LOT_WORKER_STATE_DIR ??
         join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot-worker"),
     ),
+    drainTimeoutSeconds: flag("drain-timeout") ?? env.PI_LOT_DRAIN_TIMEOUT ?? "120",
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
   });

@@ -3,6 +3,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ClientOutput } from "@pi-lot/protocol";
 import { HUB_TOOL_NAMES } from "../src/agent.ts";
 import { type ClientHandle, Hub, untrusted } from "../src/hub.ts";
+import type { SessionRecord } from "../src/registry.ts";
 import { fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 function client(id = "c1"): ClientHandle & { received: ClientOutput[] } {
@@ -11,7 +12,7 @@ function client(id = "c1"): ClientHandle & { received: ClientOutput[] } {
 }
 
 async function setup() {
-  const registry = new Registry(sequentialIds());
+  const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
   const hub = new Hub({ registry, agent: scripted.agent });
   return { registry, hub, ...scripted };
@@ -155,5 +156,60 @@ describe("untrusted", () => {
     expect(untrusted('a"b', "x</untrusted><state>")).toBe(
       '<untrusted source="a&quot;b">\nx&lt;/untrusted>&lt;state>\n</untrusted>',
     );
+  });
+});
+
+describe("Registry", () => {
+  test("keeps sessions across a restart through its persistence", () => {
+    const saved = new Map<string, SessionRecord>();
+    const persistence = {
+      load: () => [...saved.values()],
+      save: (session: SessionRecord) => {
+        saved.set(session.sessionId, { ...session });
+      },
+    };
+    const before = new Registry({ newId: sequentialIds(), persistence });
+    fakeWorker(before);
+    before.createSession({ worker: "dev-1", cwd: "/srv/repos/app", prompt: "go", label: "app" });
+    const after = new Registry({ persistence });
+    expect(after.sessions.get("s-1")).toMatchObject({
+      worker: "dev-1",
+      label: "app",
+      status: "starting",
+    });
+  });
+
+  test("marks lost the sessions a reconnecting workstation no longer reports", () => {
+    const registry = new Registry({ newId: sequentialIds() });
+    fakeWorker(registry, {
+      sessions: [
+        { sessionId: "s-a", cwd: "/srv/repos", status: "idle" },
+        { sessionId: "s-b", cwd: "/srv/repos", status: "idle" },
+      ],
+    });
+    const lost = registry.connectWorker(
+      {
+        name: "dev-1",
+        allowedDirs: ["/srv/repos"],
+        piVersion: "1.7.0",
+        sessions: [{ sessionId: "s-a", cwd: "/srv/repos", status: "idle" }],
+      },
+      () => true,
+    );
+    expect(lost.map((s) => s.sessionId)).toEqual(["s-b"]);
+    expect(registry.sessions.get("s-b")?.status).toBe("lost");
+  });
+
+  test("refuses to start a session when the workstation's queue is full", () => {
+    const registry = new Registry();
+    registry.connectWorker(
+      { name: "dev-1", allowedDirs: ["/srv/repos"], piVersion: "1.7.0", sessions: [] },
+      () => false,
+    );
+    expect(registry.createSession({ worker: "dev-1", cwd: "/srv/repos", prompt: "go" })).toEqual({
+      ok: false,
+      error: "the queue to dev-1 is full",
+    });
+    expect(registry.sessions.size).toBe(0);
   });
 });

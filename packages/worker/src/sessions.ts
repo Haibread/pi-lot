@@ -12,6 +12,7 @@ import {
 import type { Approvals } from "./approvals.ts";
 import { log } from "./log.ts";
 import { PiRpc, type PiRpcOptions } from "./rpc.ts";
+import type { WorkerStore } from "./store.ts";
 import { createWorktree } from "./worktrees.ts";
 
 export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
@@ -22,13 +23,18 @@ export interface SessionsOptions {
   worktreeRoot: string;
   extensionPath: string;
   approvals: Approvals;
+  store: WorkerStore;
   emit: (event: WorkerEvent) => void;
   startPi?: (options: PiRpcOptions) => PiRpc;
 }
 
 interface Session {
-  rpc: PiRpc;
+  sessionId: string;
+  // Null while the session is dormant: known, with its Pi transcript on disk, but no process.
+  rpc: PiRpc | null;
   cwd: string;
+  label: string | null;
+  readOnly: boolean;
   status: SessionStatus;
 }
 
@@ -49,21 +55,54 @@ function failure(response: RpcResponse): string | null {
   return response.success ? null : `${response.command}: ${response.error}`;
 }
 
+const DRAINING = "the workstation is restarting; send this again in a moment";
+
 export class Sessions {
   #options: SessionsOptions;
   #roots: string[];
   #sessions = new Map<string, Session>();
   #stopping = false;
+  #draining = false;
 
+  // Sessions recorded by a previous run come back dormant; one that was mid-turn is reported
+  // interrupted, since its turn died with the old process.
   constructor(options: SessionsOptions) {
     this.#options = options;
     this.#roots = options.allowedDirs
       .map((dir) => realpathOrNull(dir))
       .filter((dir): dir is string => dir !== null);
+    for (const stored of options.store.sessions()) {
+      if (stored.status === "exited") {
+        continue;
+      }
+      this.#sessions.set(stored.sessionId, {
+        sessionId: stored.sessionId,
+        rpc: null,
+        cwd: stored.cwd,
+        label: stored.label,
+        readOnly: stored.readOnly,
+        status: "idle",
+      });
+      if (stored.status === "running") {
+        options.store.setStatus(stored.sessionId, "idle");
+        options.emit({
+          type: "session.interrupted",
+          body: { sessionId: stored.sessionId, reason: "the worker restarted during a turn" },
+        });
+      }
+    }
   }
 
   list(): SessionSummary[] {
-    return [...this.#sessions].map(([sessionId, { cwd, status }]) => ({ sessionId, cwd, status }));
+    return [...this.#sessions.values()].map(({ sessionId, cwd, status }) => ({
+      sessionId,
+      cwd,
+      status,
+    }));
+  }
+
+  running(): number {
+    return [...this.#sessions.values()].filter((session) => session.status === "running").length;
   }
 
   resolveCwd(cwd: string): string | null {
@@ -76,8 +115,12 @@ export class Sessions {
 
   async create(body: HubCommand<"session.create">["body"]) {
     const { sessionId } = body;
+    if (this.#draining) {
+      this.#error(sessionId, DRAINING);
+      return;
+    }
     if (this.#sessions.has(sessionId)) {
-      this.#error(sessionId, "a session with this id already exists");
+      log.debug("session.create.duplicate", { sessionId });
       return;
     }
     const requested = this.resolveCwd(body.cwd);
@@ -87,10 +130,7 @@ export class Sessions {
       return;
     }
     let cwd = requested;
-    const args: string[] = [];
-    if (body.readOnly) {
-      args.push("--tools", READ_ONLY_TOOLS.join(","));
-    } else {
+    if (!body.readOnly) {
       try {
         const worktree = await createWorktree({
           cwd: requested,
@@ -104,66 +144,125 @@ export class Sessions {
         return;
       }
     }
-    args.push("-e", this.#options.extensionPath, "--no-approve");
-    if (body.label) {
-      args.push("--name", body.label);
-    }
-    const gate = this.#options.approvals.register(sessionId, cwd);
-    const start = this.#options.startPi ?? PiRpc.start;
-    const rpc = start({
-      bin: this.#options.piBin,
+    const session: Session = {
+      sessionId,
+      rpc: null,
       cwd,
-      args,
-      env: { PI_LOT_APPROVAL_URL: gate.url, PI_LOT_APPROVAL_TOKEN: gate.token },
-    });
-    const session: Session = { rpc, cwd, status: "idle" };
+      label: body.label ?? null,
+      readOnly: body.readOnly === true,
+      status: "idle",
+    };
     this.#sessions.set(sessionId, session);
-    rpc.onEvent((event) => {
-      if (event.type === "agent_start") {
-        session.status = "running";
-      } else if (event.type === "agent_settled") {
-        session.status = "idle";
-        void this.#reportFinished(sessionId, rpc);
-      }
-    });
-    void rpc.exited.then((code) => {
-      session.status = "exited";
-      this.#options.approvals.unregister(sessionId);
-      if (!this.#stopping) {
-        log.warning("session.exited", { sessionId, code });
-        this.#error(sessionId, `pi exited with code ${code}`);
-      }
-    });
-    log.info("session.started", { sessionId, cwd, readOnly: body.readOnly === true, pid: rpc.pid });
+    this.#options.store.addSession({ ...session, status: "idle" });
+    this.#spawn(session);
+    log.info("session.started", { sessionId, cwd, readOnly: session.readOnly });
     this.#options.emit({ type: "session.started", body: { sessionId, cwd } });
-    await this.#prompt(sessionId, session, body.prompt);
+    await this.#prompt(session, body.prompt);
   }
 
   async send(body: HubCommand<"session.send">["body"]) {
-    const session = this.#running(body.sessionId);
-    if (session) {
-      await this.#prompt(body.sessionId, session, body.text, body.delivery);
+    const session = this.#live(body.sessionId);
+    if (!session) {
+      return;
     }
+    if (this.#draining) {
+      this.#error(body.sessionId, DRAINING);
+      return;
+    }
+    if (session.rpc === null) {
+      log.info("session.resumed", { sessionId: session.sessionId });
+      this.#spawn(session);
+    }
+    await this.#prompt(session, body.text, body.delivery);
   }
 
   async abort(body: HubCommand<"session.abort">["body"]) {
-    const session = this.#running(body.sessionId);
+    const session = this.#live(body.sessionId);
     if (!session) {
       return;
     }
     this.#options.approvals.cancelSession(body.sessionId);
+    if (session.rpc === null) {
+      return;
+    }
     const response = await session.rpc.command({ type: "abort" });
     if (!response.success) {
       this.#error(body.sessionId, failure(response) ?? "unexpected response");
     }
   }
 
-  async stopAll(): Promise<void> {
-    this.#stopping = true;
-    await Promise.all([...this.#sessions.values()].map(({ rpc }) => rpc.stop()));
+  // Refuses new work, then waits up to `timeoutMs` for every running turn to settle.
+  async drain(timeoutMs: number): Promise<void> {
+    this.#draining = true;
+    const deadline = Date.now() + timeoutMs;
+    while (this.running() > 0 && Date.now() < deadline) {
+      await Bun.sleep(100);
+    }
+    log.info("sessions.drained", { stillRunning: this.running() });
   }
 
-  #running(sessionId: string): Session | null {
+  async stopAll(): Promise<void> {
+    this.#stopping = true;
+    const stops: Promise<void>[] = [];
+    for (const session of this.#sessions.values()) {
+      if (session.status === "running") {
+        this.#options.emit({
+          type: "session.interrupted",
+          body: { sessionId: session.sessionId, reason: "the worker stopped during a turn" },
+        });
+        this.#options.store.setStatus(session.sessionId, "idle");
+      }
+      if (session.rpc) {
+        stops.push(session.rpc.stop());
+      }
+    }
+    await Promise.all(stops);
+  }
+
+  #spawn(session: Session): void {
+    const args = ["--session-id", session.sessionId];
+    if (session.readOnly) {
+      args.push("--tools", READ_ONLY_TOOLS.join(","));
+    }
+    args.push("-e", this.#options.extensionPath, "--no-approve");
+    if (session.label) {
+      args.push("--name", session.label);
+    }
+    const gate = this.#options.approvals.register(session.sessionId, session.cwd);
+    const start = this.#options.startPi ?? PiRpc.start;
+    const rpc = start({
+      bin: this.#options.piBin,
+      cwd: session.cwd,
+      args,
+      env: { PI_LOT_APPROVAL_URL: gate.url, PI_LOT_APPROVAL_TOKEN: gate.token },
+    });
+    session.rpc = rpc;
+    rpc.onEvent((event) => {
+      if (event.type === "agent_start") {
+        this.#setStatus(session, "running");
+      } else if (event.type === "agent_settled") {
+        this.#setStatus(session, "idle");
+        void this.#reportFinished(session, rpc);
+      }
+    });
+    void rpc.exited.then((code) => {
+      this.#options.approvals.unregister(session.sessionId);
+      if (this.#stopping) {
+        return;
+      }
+      session.rpc = null;
+      this.#setStatus(session, "exited");
+      log.warning("session.exited", { sessionId: session.sessionId, code });
+      this.#error(session.sessionId, `pi exited with code ${code}`);
+    });
+  }
+
+  #setStatus(session: Session, status: SessionStatus): void {
+    session.status = status;
+    this.#options.store.setStatus(session.sessionId, status);
+  }
+
+  #live(sessionId: string): Session | null {
     const session = this.#sessions.get(sessionId);
     if (!session || session.status === "exited") {
       this.#error(sessionId, "no running session with this id");
@@ -172,37 +271,42 @@ export class Sessions {
     return session;
   }
 
-  async #prompt(
-    sessionId: string,
-    session: Session,
-    message: string,
-    delivery?: Delivery | undefined,
-  ) {
+  async #prompt(session: Session, message: string, delivery?: Delivery | undefined) {
+    const rpc = session.rpc;
+    if (rpc === null) {
+      return;
+    }
     const streamingBehavior =
       session.status === "running" && delivery === undefined ? "followUp" : delivery;
-    const response = await session.rpc.command(
+    const response = await rpc.command(
       streamingBehavior === undefined
         ? { type: "prompt", message }
         : { type: "prompt", message, streamingBehavior },
     );
     if (response.success && response.command === "prompt") {
       if (response.data.disposition !== "handled") {
-        session.status = "running";
+        this.#setStatus(session, "running");
       }
       return;
     }
-    this.#error(sessionId, failure(response) ?? "unexpected response");
+    this.#error(session.sessionId, failure(response) ?? "unexpected response");
   }
 
-  async #reportFinished(sessionId: string, rpc: PiRpc) {
+  async #reportFinished(session: Session, rpc: PiRpc) {
     const response = await rpc.command({ type: "get_last_assistant_text" });
     if (!response.success || response.command !== "get_last_assistant_text") {
-      this.#error(sessionId, failure(response) ?? "unexpected response");
+      this.#error(session.sessionId, failure(response) ?? "unexpected response");
       return;
     }
+    const stats = await rpc.command({ type: "get_session_stats" });
+    const cost =
+      stats.success && stats.command === "get_session_stats" ? stats.data.cost : undefined;
     const excerpt = truncateExcerpt(response.data.text ?? "");
-    log.info("session.finished", { sessionId, chars: excerpt.length });
-    this.#options.emit({ type: "session.finished", body: { sessionId, excerpt } });
+    log.info("session.finished", { sessionId: session.sessionId, chars: excerpt.length, cost });
+    this.#options.emit({
+      type: "session.finished",
+      body: { sessionId: session.sessionId, excerpt, ...(cost === undefined ? {} : { cost }) },
+    });
   }
 
   #error(sessionId: string, message: string) {
