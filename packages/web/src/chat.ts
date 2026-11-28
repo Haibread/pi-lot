@@ -12,6 +12,7 @@ import {
   type Feedback,
   type HistoryEntry,
   type Proposal,
+  type ProposalOutcome,
 } from "@pi-lot/protocol";
 
 export type Entry =
@@ -25,6 +26,11 @@ export type Entry =
     }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string };
+
+export interface ResolvedProposal {
+  proposal: Proposal;
+  outcome: ProposalOutcome;
+}
 
 export interface ResolvedApproval {
   approval: ClientApproval;
@@ -43,6 +49,8 @@ export interface ChatState {
   policies: ClientPolicyChange[];
   // Changes the hub's agent proposed, waiting for the owner's click.
   proposals: Proposal[];
+  // What became of the proposals the page saw leave, newest first.
+  resolvedProposals: ResolvedProposal[];
   budget: ClientBudget | null;
   // The followed session's activity, as the hub relays it.
   activity: ClientActivity | null;
@@ -68,6 +76,7 @@ export const initialChat: ChatState = {
   waitingRequests: [],
   policies: [],
   proposals: [],
+  resolvedProposals: [],
   budget: null,
   activity: null,
   waiting: 0,
@@ -165,8 +174,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, policies: output.changes };
         case "proposals":
           return { ...state, proposals: output.proposals };
-        case "proposal.resolved":
-          return state;
+        case "proposal.resolved": {
+          const proposal = state.proposals.find((p) => p.id === output.id);
+          if (!proposal) {
+            return state;
+          }
+          return {
+            ...state,
+            proposals: state.proposals.filter((p) => p.id !== output.id),
+            resolvedProposals: [{ proposal, outcome: output.outcome }, ...state.resolvedProposals],
+          };
+        }
         case "budget":
           return { ...state, budget: output.budget };
         case "activity":

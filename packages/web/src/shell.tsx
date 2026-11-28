@@ -5,6 +5,7 @@ import {
   type ClientWorkstation,
   FEEDBACK_COMMENT_MAX,
   type Feedback,
+  type Proposal,
 } from "@pi-lot/protocol";
 import {
   Activity,
@@ -197,16 +198,18 @@ export function Rail({
   approvals,
   workstations,
   policies,
+  proposals,
   sessions,
 }: {
   route: Route;
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
   policies: ClientPolicyChange[];
+  proposals: Proposal[];
   sessions: ClientSession[];
 }) {
   const pending = pendingEnrolments(workstations);
-  const needs = approvals.length + pending.length + policies.length;
+  const needs = approvals.length + pending.length + policies.length + proposals.length;
   const machines = enrolled(workstations);
   const online = machines.filter((w) => w.online).length;
   const at = (view: Route["view"], id: string) => route.view === view && route.id === id;
@@ -237,6 +240,16 @@ export function Rail({
               name={policyTitle(change)}
               meta={change.version ?? "policy.yaml"}
               active={at("policy", change.workstation)}
+            />
+          ))}
+          {proposals.map((proposal) => (
+            <RailItem
+              key={proposal.id}
+              to={href("proposal", proposal.id)}
+              status={NEEDS_APPROVAL}
+              name={proposal.summary}
+              meta={proposal.id}
+              active={at("proposal", proposal.id)}
             />
           ))}
           {pending.map((w) => (

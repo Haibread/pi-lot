@@ -1,4 +1,12 @@
-export type View = "overview" | "live" | "approval" | "workstations" | "enrol" | "policy" | "reply";
+export type View =
+  | "overview"
+  | "live"
+  | "approval"
+  | "workstations"
+  | "enrol"
+  | "policy"
+  | "proposal"
+  | "reply";
 export type Tab = "overview" | "live" | "approval" | "workstations";
 
 export interface Route {
@@ -13,6 +21,7 @@ const VIEWS: ReadonlySet<string> = new Set([
   "workstations",
   "enrol",
   "policy",
+  "proposal",
   "reply",
 ]);
 
@@ -24,6 +33,7 @@ export const TAB_OF: Record<View, Tab> = {
   workstations: "workstations",
   enrol: "workstations",
   policy: "workstations",
+  proposal: "overview",
 };
 
 export function parseRoute(hash: string): Route {

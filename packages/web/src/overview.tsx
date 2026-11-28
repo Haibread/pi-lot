@@ -5,6 +5,7 @@ import type {
   ClientSession,
   ClientWaiting,
   ClientWorkstation,
+  Proposal,
 } from "@pi-lot/protocol";
 import { ArrowLeft, ChevronRight, FileText } from "lucide-react";
 import { useState } from "react";
@@ -28,6 +29,7 @@ import {
   workstationStatus,
 } from "./model.ts";
 import { policyMeta, policyTitle } from "./policy.tsx";
+import { proposalMeta } from "./proposal.tsx";
 import { href } from "./route.ts";
 import { ContextMeter, Elapsed, Empty, SectionHead, StatusGlyph } from "./ui.tsx";
 
@@ -35,13 +37,15 @@ export function NeedsYou({
   approvals,
   workstations,
   policies,
+  proposals,
 }: {
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
   policies: ClientPolicyChange[];
+  proposals: Proposal[];
 }) {
   const pending = pendingEnrolments(workstations);
-  const total = approvals.length + pending.length + policies.length;
+  const total = approvals.length + pending.length + policies.length + proposals.length;
   return (
     <section className="sec" aria-labelledby="h-needs">
       <SectionHead id="h-needs" title="Needs you" count={total} />
@@ -65,6 +69,15 @@ export function NeedsYou({
               <StatusGlyph status={NEEDS_APPROVAL} className="c-g" />
               <span className="cell c-t">{policyTitle(change)}</span>
               <span className="cell c-s">{policyMeta(change)}</span>
+              <span className="btn btn-primary act">Review</span>
+              <ChevronRight className="icon chev" aria-hidden="true" />
+            </a>
+          ))}
+          {proposals.map((proposal) => (
+            <a className="row" key={proposal.id} href={href("proposal", proposal.id)}>
+              <StatusGlyph status={NEEDS_APPROVAL} className="c-g" />
+              <span className="cell c-t">{proposal.summary}</span>
+              <span className="cell c-s">{proposalMeta(proposal)}</span>
               <span className="btn btn-primary act">Review</span>
               <ChevronRight className="icon chev" aria-hidden="true" />
             </a>
@@ -226,6 +239,7 @@ export function OverviewView({
   approvals,
   workstations,
   policies,
+  proposals,
   sessions,
   budget,
   replies,
@@ -235,6 +249,7 @@ export function OverviewView({
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
   policies: ClientPolicyChange[];
+  proposals: Proposal[];
   sessions: ClientSession[];
   budget: ClientBudget | null;
   replies: string[];
@@ -250,7 +265,12 @@ export function OverviewView({
         <div className="phead">
           <h1 id="h-ov">Overview</h1>
         </div>
-        <NeedsYou approvals={approvals} workstations={workstations} policies={policies} />
+        <NeedsYou
+          approvals={approvals}
+          workstations={workstations}
+          policies={policies}
+          proposals={proposals}
+        />
         <ActiveSessions sessions={sessions} approvals={approvals} />
         <WaitingSection waiting={waiting} cancel={cancelWaiting} />
         <div className="summary">

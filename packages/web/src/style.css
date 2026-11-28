@@ -1280,6 +1280,19 @@ a.row:focus-visible {
   overflow-y: auto;
 }
 
+.cmd pre.diff {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.cmd pre.diff > span {
+  display: block;
+}
+
+.cmd pre.diff .ctx {
+  color: var(--fg-muted);
+}
+
 .sens {
   display: flex;
   align-items: center;

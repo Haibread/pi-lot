@@ -23,6 +23,7 @@ import { LiveView } from "./live.tsx";
 import { followed } from "./model.ts";
 import { OverviewView, ReplyView } from "./overview.tsx";
 import { type ApprovePolicy, PolicyView } from "./policy.tsx";
+import { type ApplyProposal, ProposalView } from "./proposal.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
 import { type Decide, EnrolView, MachinesView, type RevokeGrant } from "./workstations.tsx";
@@ -128,6 +129,13 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   };
   const approvePolicy: ApprovePolicy = ({ workstation, from, to }) =>
     confirmThenSend(() => send({ type: "policy.approve", workstation, from, to }));
+  const applyProposal: ApplyProposal = async ({ id, hash, class: kind }) => {
+    const apply = () => send({ type: "proposal.apply", id, hash });
+    if (kind === "passkey") {
+      return confirmThenSend(apply);
+    }
+    return apply() ? null : "The hub is not connected. Try again.";
+  };
   const sendToSession = (sessionId: string, text: string, delivery: Delivery) => {
     send({ type: "session.send", sessionId, text, delivery });
   };
@@ -161,6 +169,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           approvals={state.approvals}
           workstations={state.workstations}
           policies={state.policies}
+          proposals={state.proposals}
           sessions={state.sessions}
           budget={state.budget}
           replies={replies}
@@ -210,6 +219,16 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
     case "policy":
       view = <PolicyView workstation={route.id} changes={state.policies} approve={approvePolicy} />;
       break;
+    case "proposal":
+      view = (
+        <ProposalView
+          id={route.id}
+          proposals={state.proposals}
+          resolved={state.resolvedProposals}
+          apply={applyProposal}
+        />
+      );
+      break;
     case "enrol":
       view = (
         <EnrolView
@@ -240,6 +259,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           approvals={state.approvals}
           workstations={state.workstations}
           policies={state.policies}
+          proposals={state.proposals}
           sessions={state.sessions}
         />
         <main className="main">{view}</main>
