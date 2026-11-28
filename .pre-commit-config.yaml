@@ -5,6 +5,9 @@ default_install_hook_types:
 default_stages:
   - pre-commit
 
+# Lockfiles mise generates for the npm tools it installs.
+exclude: ^\.mise/locks/
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
@@ -62,9 +65,18 @@ repos:
           - javascript
           - json
           - yaml
+          - markdown
       - id: typecheck
         name: tsc --noEmit
         entry: bun x --no-install tsc --noEmit -p tsconfig.json
+        language: system
+        types_or:
+          - ts
+          - tsx
+        pass_filenames: false
+      - id: typecheck-web
+        name: tsc --noEmit (web)
+        entry: bun x --no-install tsc --noEmit -p packages/web/tsconfig.json
         language: system
         types_or:
           - ts

@@ -1,0 +1,65 @@
+import type { HubCommand } from "@pi-lot/protocol";
+import type { WorkerConfig } from "./config.ts";
+import { HubConnection } from "./connection.ts";
+import { log } from "./log.ts";
+import { Sessions } from "./sessions.ts";
+
+export async function piVersion(bin: string): Promise<string> {
+  const proc = Bun.spawn([bin, "--version"], { stdout: "pipe", stderr: "ignore" });
+  const out = (await new Response(proc.stdout).text()).trim();
+  if ((await proc.exited) !== 0 || out.length === 0) {
+    throw new Error(`${bin} --version failed`);
+  }
+  return out;
+}
+
+export class Worker {
+  readonly sessions: Sessions;
+  readonly connection: HubConnection;
+
+  constructor(config: WorkerConfig, version: string) {
+    this.sessions = new Sessions({
+      piBin: config.piBin,
+      allowedDirs: config.allowedDirs,
+      emit: (event) => this.connection.send(event),
+    });
+    this.connection = new HubConnection({
+      url: config.hubUrl,
+      token: config.token,
+      hello: () => ({
+        type: "worker.hello",
+        body: {
+          name: config.name,
+          allowedDirs: config.allowedDirs,
+          piVersion: version,
+          sessions: this.sessions.list(),
+        },
+      }),
+      onCommand: (command) => void this.#handle(command),
+    });
+  }
+
+  start(): void {
+    this.connection.start();
+  }
+
+  async stop(): Promise<void> {
+    this.connection.stop();
+    await this.sessions.stopAll();
+  }
+
+  async #handle(command: HubCommand): Promise<void> {
+    try {
+      switch (command.type) {
+        case "session.create":
+          await this.sessions.create(command.body);
+          break;
+        case "session.send":
+          await this.sessions.send(command.body);
+          break;
+      }
+    } catch (error) {
+      log.error("command.failed", { type: command.type, error });
+    }
+  }
+}

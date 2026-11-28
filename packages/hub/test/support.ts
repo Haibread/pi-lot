@@ -1,0 +1,64 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { HubCommand, WorkerEvent } from "@pi-lot/protocol";
+import { type Agent, createHubAgent } from "../src/agent.ts";
+import { Registry } from "../src/registry.ts";
+
+export interface ScriptedAgent {
+  agent: Agent;
+  prompts: string[];
+  script: (steps: FauxResponseStep[]) => void;
+}
+
+export async function scriptedAgent(registry: Registry): Promise<ScriptedAgent> {
+  const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
+  const faux = fauxProvider();
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(dir, "auth.json"),
+    modelsPath: join(dir, "models.json"),
+  });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const agent = await createHubAgent({ registry, cwd: dir, modelRuntime, model: faux.getModel() });
+  const prompts: string[] = [];
+  return {
+    prompts,
+    script: (steps) =>
+      faux.setResponses(
+        steps.map((step) => (context, options, state, model) => {
+          const last = context.messages.at(-1);
+          if (last?.role === "user") {
+            const content = last.content;
+            prompts.push(
+              typeof content === "string"
+                ? content
+                : content.map((part) => ("text" in part ? part.text : "")).join(""),
+            );
+          }
+          return typeof step === "function" ? step(context, options, state, model) : step;
+        }),
+      ),
+    agent,
+  };
+}
+
+export function fakeWorker(
+  registry: Registry,
+  hello: Partial<WorkerEvent<"worker.hello">["body"]> = {},
+): HubCommand[] {
+  const sent: HubCommand[] = [];
+  registry.connectWorker(
+    { name: "dev-1", allowedDirs: ["/srv/repos"], piVersion: "1.7.0", sessions: [], ...hello },
+    (command) => sent.push(command),
+  );
+  return sent;
+}
+
+export function sequentialIds(): () => string {
+  let n = 0;
+  return () => `s-${++n}`;
+}
+
+export { Registry };
