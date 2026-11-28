@@ -300,7 +300,7 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
         },
         []
       >(
-        "SELECT id, public_key, counter, transports, created_at, last_used_at FROM passkeys ORDER BY created_at, id",
+        "SELECT id, public_key, counter, transports, created_at, last_used_at FROM passkeys ORDER BY created_at, rowid",
       )
       .all()
       .map((row) => ({
