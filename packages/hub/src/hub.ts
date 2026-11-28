@@ -12,6 +12,15 @@ import type { Agent } from "./agent.ts";
 import type { Archive, ResultKind } from "./archive.ts";
 import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
+import {
+  DEFAULT_ROTATION,
+  describeReason,
+  EXCHANGES_LIMIT,
+  handOver,
+  NEW_COMMAND,
+  type Rotation,
+  type RotationReason,
+} from "./handover.ts";
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
@@ -38,6 +47,8 @@ interface HeldNotice {
 
 // What a newly connected live conversation is shown of the earlier exchange.
 export const HISTORY_ON_CONNECT = 200;
+
+const HOUR_MS = 3_600_000;
 
 // The conversation the hub keeps: the owner's messages, the hub's replies and its notices, each
 // with the channel it came from (null for a notice the hub raised itself).
@@ -128,6 +139,12 @@ export class Hub implements ChannelHub {
   // running: a session started in that turn is given a place by it.
   #sessionConversations = new Map<string, Conversation>();
   #turnConversation: Conversation | null = null;
+  #rotation: Rotation;
+  #rotateFor: RotationReason | null = null;
+  #handOver: string | null = null;
+  #now: () => number;
+  // Only the owner's messages count as activity, never a workstation's events.
+  #lastMessageAt: number;
 
   constructor(options: {
     router: Router;
@@ -137,7 +154,12 @@ export class Hub implements ChannelHub {
     history?: ConversationHistory;
     sessionsEveryMs?: number;
     archive?: Archive;
+    rotation?: Rotation;
+    now?: () => number;
   }) {
+    this.#now = options.now ?? Date.now;
+    this.#lastMessageAt = this.#now();
+    this.#rotation = options.rotation ?? DEFAULT_ROTATION;
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
     options.router.started = (session) => this.#sessionStarted(session);
     this.#history = options.history;
@@ -148,6 +170,11 @@ export class Hub implements ChannelHub {
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
+    // A restart starts a new session too: it gets the last exchanges the archive kept.
+    const kept = this.#history?.recent(1) ?? [];
+    if (kept.length > 0) {
+      this.#handOver = this.#buildHandOver({ kind: "restart" }, null);
+    }
     this.registry.onSpend((delta) => this.budget.record(delta));
     // Notes and proposals come from a turn the owner started: they show with its reply, quiet
     // hours or not.
@@ -268,6 +295,7 @@ export class Hub implements ChannelHub {
     if (message.text.trim() === "") {
       return;
     }
+    this.#lastMessageAt = this.#now();
     this.#record("user", message.channel, message.text);
     this.#queue.push({ conversation, text: message.text });
     if (this.#busy) {
@@ -303,6 +331,22 @@ export class Hub implements ChannelHub {
 
   idle(): Promise<void> {
     return this.#idle;
+  }
+
+  // Called on a timer: a session that has answered and then heard nothing from the owner for
+  // the configured time is replaced, between turns.
+  rotateIfIdle(): void {
+    const hours = this.#rotation.idleHours;
+    if (
+      this.#busy ||
+      this.#rotateFor !== null ||
+      this.#agent.turns() === 0 ||
+      this.#now() - this.#lastMessageAt < hours * HOUR_MS
+    ) {
+      return;
+    }
+    this.#rotateFor = { kind: "idle", hours };
+    void this.#drain();
   }
 
   // Approval answers go from the channel straight to the workstation: the hub's LLM never
@@ -574,7 +618,7 @@ export class Hub implements ChannelHub {
   }
 
   #record(kind: HistoryEntry["kind"], channel: string | null, text: string): void {
-    this.#history?.append({ at: Date.now(), kind, channel, text });
+    this.#history?.append({ at: this.#now(), kind, channel, text });
   }
 
   #notify(text: string, session?: { sessionId: string; result?: string }): void {
@@ -648,6 +692,10 @@ export class Hub implements ChannelHub {
       `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
     ];
     const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
+    if (this.#handOver !== null) {
+      parts.push(this.#handOver);
+      this.#handOver = null;
+    }
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
@@ -661,21 +709,75 @@ export class Hub implements ChannelHub {
       this.#markIdle = resolve;
     });
     try {
-      let turn = this.#queue.shift();
-      while (turn) {
-        const rule = RULE_COMMAND.exec(turn.text.trim());
-        if (turn.text.trim() === RELOAD_COMMAND) {
+      for (;;) {
+        if (this.#rotateFor !== null) {
+          await this.#rotate(this.#rotateFor);
+        }
+        const turn = this.#queue.shift();
+        if (!turn) {
+          break;
+        }
+        const text = turn.text.trim();
+        const rule = RULE_COMMAND.exec(text);
+        if (text === RELOAD_COMMAND) {
           await this.#reload(turn.conversation);
+        } else if (text === NEW_COMMAND) {
+          await this.#rotate({ kind: "request" }, turn.conversation);
         } else if (rule) {
           await this.#answerRule(turn.conversation, rule[1]?.toLowerCase(), rule[2]?.toLowerCase());
         } else {
           await this.#turn(turn);
+          this.#checkContext();
         }
-        turn = this.#queue.shift();
       }
     } finally {
       this.#busy = false;
       this.#markIdle();
+    }
+  }
+
+  #checkContext(): void {
+    const percent = this.#agent.contextPercent();
+    if (percent !== null && percent >= this.#rotation.contextPercent) {
+      this.#rotateFor = { kind: "context", percent };
+    }
+  }
+
+  #buildHandOver(reason: RotationReason, summary: string | null): string {
+    return handOver(reason, summary, this.#history?.recent(EXCHANGES_LIMIT) ?? []);
+  }
+
+  // Runs in the queue, so a session is never replaced during a turn. The owner is told in the
+  // conversation that asked, or like any notice.
+  async #rotate(reason: RotationReason, conversation?: Conversation): Promise<void> {
+    this.#rotateFor = null;
+    // Renewing a session that has not answered yet would drop the hand-over it still holds.
+    if (this.#agent.turns() === 0) {
+      conversation?.send({ type: "notice", text: "The hub session is already a new one." });
+      return;
+    }
+    let summary: string | null;
+    try {
+      summary = await this.#agent.renew();
+    } catch (error) {
+      log.error("agent.renew.failed", { reason: reason.kind, error });
+      const text = "The hub could not start a new session; the current one stays.";
+      if (conversation) {
+        conversation.send({ type: "error", text });
+      } else {
+        this.#notify(text);
+      }
+      return;
+    }
+    this.#handOver = this.#buildHandOver(reason, summary);
+    log.info("agent.rotated", { reason: reason.kind, summary: summary !== null });
+    const carried = summary === null ? "the last exchanges" : "a summary and the last exchanges";
+    const text = `New hub session, ${describeReason(reason)}: it starts from the state, the notes, ${carried}.`;
+    if (conversation) {
+      this.#record("notice", null, text);
+      conversation.send({ type: "notice", text });
+    } else {
+      this.#notify(text);
     }
   }
 
@@ -697,7 +799,8 @@ export class Hub implements ChannelHub {
       });
       return;
     }
-    const { projects, limits, retentionDays, rules, rulesFile } = result.settings;
+    const { projects, limits, retentionDays, rotation, rules, rulesFile } = result.settings;
+    this.#rotation = rotation;
     this.router.setProjects(projects);
     this.budget.configure(limits);
     this.#archive?.configure(retentionDays);

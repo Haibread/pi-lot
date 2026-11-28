@@ -49,7 +49,8 @@ Options (each one also reads the environment variable in brackets):
                           (default: http://localhost:<port>) [PI_LOT_PUBLIC_URL]
   --state-dir <dir>       Where the hub keeps its database
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
-  --config-file <file>    The hub's projects, daily budget, quiet hours and archive retention
+  --config-file <file>    The hub's projects, daily budget, quiet hours, archive retention and
+                          session rotation
                           (default: $XDG_CONFIG_HOME/pi-lot/hub.yaml) [PI_LOT_CONFIG_FILE]
   --memory-dir <dir>      Git repository of the hub's RULES.md and notes, created if missing
                           (default: the directory of the config file) [PI_LOT_MEMORY_DIR]
