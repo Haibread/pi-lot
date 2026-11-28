@@ -88,6 +88,7 @@ export const WorkerEvents = {
     allowedDirs: z.array(z.string().min(1)),
     piVersion: z.string().min(1),
     sessions: z.array(SessionSummary),
+    approvals: z.array(ApprovalRequest),
     lastReceived: z.number().int().nonnegative(),
   }),
   "link.ack": z.object({

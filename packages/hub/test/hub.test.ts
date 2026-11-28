@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ClientOutput } from "@pi-lot/protocol";
+import type { ApprovalRequest, ClientOutput } from "@pi-lot/protocol";
 import { HUB_TOOL_NAMES } from "../src/agent.ts";
 import { type ClientHandle, Hub, untrusted } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
@@ -17,6 +17,19 @@ async function setup() {
   const hub = new Hub({ registry, agent: scripted.agent });
   return { registry, hub, ...scripted };
 }
+
+const REQUEST: ApprovalRequest = {
+  requestId: "apr-1",
+  sessionId: "s-1",
+  tool: "bash",
+  command: "git push origin fix:main",
+  cwd: "/srv/repos/app",
+  rule: { id: "git-push-protected", description: "push to a protected branch" },
+  sensitive: true,
+  scopes: ["once"],
+  commandHash: "a".repeat(64),
+  requestedAt: "2026-01-01T00:00:00.000Z",
+};
 
 describe("Hub", () => {
   test("starts a session on a workstation through its tool and replies", async () => {
@@ -211,5 +224,40 @@ describe("Registry", () => {
       error: "the queue to dev-1 is full",
     });
     expect(registry.sessions.size).toBe(0);
+  });
+
+  describe("syncApprovals", () => {
+    test("shows a request the hub lost, once, to every browser", async () => {
+      const { hub } = await setup();
+      const c = client();
+      hub.addClient(c);
+      hub.syncApprovals("dev-1", [REQUEST]);
+      hub.syncApprovals("dev-1", [REQUEST]);
+      hub.workerEvent("dev-1", { type: "approval.requested", body: REQUEST });
+      expect(c.received.filter((o) => o.type === "approval")).toEqual([
+        { type: "approval", approval: { ...REQUEST, workstation: "dev-1" } },
+      ]);
+      const late = client("c2");
+      hub.addClient(late);
+      expect(late.received).toHaveLength(1);
+    });
+
+    test("drops the requests its worker no longer holds, and only that worker's", async () => {
+      const { hub } = await setup();
+      const c = client();
+      hub.addClient(c);
+      hub.syncApprovals("dev-1", [REQUEST]);
+      hub.syncApprovals("dev-2", [{ ...REQUEST, requestId: "apr-2" }]);
+      c.received.length = 0;
+      hub.syncApprovals("dev-1", []);
+      expect(c.received).toEqual([
+        { type: "approval.resolved", requestId: "apr-1", outcome: "interrupted" },
+      ]);
+      const late = client("c2");
+      hub.addClient(late);
+      expect(late.received.map((o) => o.type === "approval" && o.approval.requestId)).toEqual([
+        "apr-2",
+      ]);
+    });
   });
 });

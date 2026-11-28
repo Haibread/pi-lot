@@ -115,6 +115,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       { ...hello, name },
       reliableSender(name, hello.publicKey),
     );
+    hub.syncApprovals(name, hello.approvals);
     control(socket, { type: "hub.welcome", body: { name, lastReceived: queue.lastReceived() } });
     const resend = queue.unacknowledged();
     for (const envelope of resend) {
