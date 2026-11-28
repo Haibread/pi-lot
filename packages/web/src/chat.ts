@@ -1,4 +1,9 @@
-import type { ApprovalOutcome, ClientApproval, ClientOutput } from "@pi-lot/protocol";
+import type {
+  ApprovalOutcome,
+  ClientApproval,
+  ClientOutput,
+  ClientWorkstation,
+} from "@pi-lot/protocol";
 
 export type Entry =
   | { kind: "user"; text: string }
@@ -9,6 +14,7 @@ export type Entry =
 export interface ChatState {
   entries: Entry[];
   approvals: ClientApproval[];
+  workstations: ClientWorkstation[];
   waiting: number;
   connected: boolean;
 }
@@ -18,7 +24,13 @@ export type ChatAction =
   | { type: "received"; output: ClientOutput }
   | { type: "connection"; connected: boolean };
 
-export const initialChat: ChatState = { entries: [], approvals: [], waiting: 0, connected: false };
+export const initialChat: ChatState = {
+  entries: [],
+  approvals: [],
+  workstations: [],
+  waiting: 0,
+  connected: false,
+};
 
 const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   approved: "approved",
@@ -59,6 +71,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, entries: [...state.entries, { kind: "notice", text: output.text }] };
         case "queued":
           return state;
+        case "workstations":
+          return { ...state, workstations: output.workstations };
         case "approval":
           return {
             ...state,

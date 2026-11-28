@@ -3,6 +3,7 @@ import type { HubCommand } from "@pi-lot/protocol";
 import { Approvals } from "./approvals.ts";
 import type { WorkerConfig } from "./config.ts";
 import { HubConnection } from "./connection.ts";
+import type { Identity } from "./identity.ts";
 import { log } from "./log.ts";
 import { DEV_DEFAULT_POLICY } from "./policy.ts";
 import { Sessions } from "./sessions.ts";
@@ -24,7 +25,7 @@ export class Worker {
   readonly sessions: Sessions;
   readonly connection: HubConnection;
 
-  constructor(config: WorkerConfig, version: string) {
+  constructor(config: WorkerConfig, version: string, identity: Identity) {
     this.approvals = new Approvals({
       policy: DEV_DEFAULT_POLICY,
       currentBranch,
@@ -40,11 +41,13 @@ export class Worker {
     });
     this.connection = new HubConnection({
       url: config.hubUrl,
-      token: config.token,
-      hello: () => ({
+      code: identity.code,
+      hello: (nonce) => ({
         type: "worker.hello",
         body: {
           name: config.name,
+          publicKey: identity.publicKey,
+          signature: identity.signHello(nonce, config.name),
           allowedDirs: config.allowedDirs,
           piVersion: version,
           sessions: this.sessions.list(),

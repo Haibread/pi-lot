@@ -2,6 +2,17 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
+export type WorkstationStatus = "pending" | "approved" | "revoked";
+
+export interface StoredWorkstation {
+  publicKey: string;
+  name: string;
+  code: string;
+  role: "dev" | null;
+  status: WorkstationStatus;
+  createdAt: number;
+}
+
 export interface StoredPasskey {
   id: string;
   publicKey: Uint8Array<ArrayBuffer>;
@@ -20,6 +31,15 @@ const MIGRATIONS = [
    CREATE TABLE web_sessions (
      token_hash TEXT PRIMARY KEY,
      expires_at INTEGER NOT NULL
+   );`,
+  `CREATE TABLE workstations (
+     public_key TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     code TEXT NOT NULL,
+     role TEXT,
+     status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'revoked')),
+     created_at INTEGER NOT NULL,
+     decided_at INTEGER
    );`,
 ];
 
@@ -101,5 +121,53 @@ export class Store {
 
   removeWebSession(tokenHash: string): void {
     this.#db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  workstations(): StoredWorkstation[] {
+    return this.#db
+      .query<
+        {
+          public_key: string;
+          name: string;
+          code: string;
+          role: "dev" | null;
+          status: WorkstationStatus;
+          created_at: number;
+        },
+        []
+      >(
+        "SELECT public_key, name, code, role, status, created_at FROM workstations ORDER BY created_at",
+      )
+      .all()
+      .map((row) => ({
+        publicKey: row.public_key,
+        name: row.name,
+        code: row.code,
+        role: row.role,
+        status: row.status,
+        createdAt: row.created_at,
+      }));
+  }
+
+  workstation(publicKey: string): StoredWorkstation | null {
+    return this.workstations().find((w) => w.publicKey === publicKey) ?? null;
+  }
+
+  addPendingWorkstation(workstation: { publicKey: string; name: string; code: string }): void {
+    this.#db
+      .query(
+        "INSERT INTO workstations (public_key, name, code, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+      )
+      .run(workstation.publicKey, workstation.name, workstation.code, Date.now());
+  }
+
+  decideWorkstation(publicKey: string, status: WorkstationStatus, role: "dev" | null): void {
+    this.#db
+      .query("UPDATE workstations SET status = ?, role = ?, decided_at = ? WHERE public_key = ?")
+      .run(status, role, Date.now(), publicKey);
+  }
+
+  removeWorkstation(publicKey: string): void {
+    this.#db.query("DELETE FROM workstations WHERE public_key = ?").run(publicKey);
   }
 }

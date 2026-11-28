@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { loadWorkerConfig, USAGE } from "./config.ts";
+import { loadIdentity } from "./identity.ts";
 import { configureLogging, log } from "./log.ts";
 import { piVersion, Worker } from "./worker.ts";
 
@@ -16,12 +17,14 @@ const { config } = result;
 await configureLogging(config.logLevel, config.logFormat);
 
 const version = await piVersion(config.piBin);
+const identity = loadIdentity(config.stateDir);
 log.info("worker.starting", {
   name: config.name,
   piVersion: version,
   allowedDirs: config.allowedDirs,
 });
-const worker = new Worker(config, version);
+log.info("worker.identity", { code: identity.code });
+const worker = new Worker(config, version, identity);
 worker.start();
 
 let stopping = false;

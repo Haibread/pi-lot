@@ -45,6 +45,15 @@ export const ApprovalAnswer = z.object({
 export type ApprovalAnswer = z.infer<typeof ApprovalAnswer>;
 
 export const HubCommands = {
+  "hub.challenge": z.object({
+    nonce: z.string().min(32),
+  }),
+  "hub.pending": z.object({
+    code: z.string().min(1),
+  }),
+  "hub.welcome": z.object({
+    name: z.string().min(1),
+  }),
   "session.create": z.object({
     sessionId: z.string().min(1),
     cwd: z.string().min(1),
@@ -65,7 +74,13 @@ export const HubCommands = {
 
 export const WorkerEvents = {
   "worker.hello": z.object({
-    name: z.string().min(1),
+    name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+    publicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
     allowedDirs: z.array(z.string().min(1)),
     piVersion: z.string().min(1),
     sessions: z.array(SessionSummary),

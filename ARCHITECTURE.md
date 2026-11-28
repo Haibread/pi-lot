@@ -22,7 +22,7 @@ flowchart LR
   server --> hub
   hub -->|"prompt with state"| agent
   agent -->|"create_session, send_to_session, abort_session"| registry
-  worker -->|"WebSocket /worker, outbound, bearer token"| server
+  worker -->|"WebSocket /worker, outbound, signed challenge"| server
   registry -->|"session.create, .send, .abort"| worker
   hub -->|"approval.answer, from the browser only"| worker
   worker -->|"JSONL over stdin/stdout"| pi
@@ -35,24 +35,26 @@ flowchart LR
 
 The messages exchanged between hub and worker, and between the web client and the hub, as zod schemas. Every hub ↔ worker message is an envelope carrying the protocol version, an id and a per-connection sequence number. A message with another version, an unknown type or a body that fails its schema is rejected at parse time, on both sides.
 
-Hub → worker commands: `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `session.started`, `session.finished`, `session.error`, `approval.requested`, `approval.resolved`.
+Hub → worker commands: `hub.challenge`, `hub.pending`, `hub.welcome`, `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `session.started`, `session.finished`, `session.error`, `approval.requested`, `approval.resolved`.
 
 ### `packages/hub`
 
 One process, holding everything the hub knows in memory.
 
-- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` accepts a connection only with the shared worker token; `/client` accepts one only from the hub's public origin and with a signed-in session cookie. Every `POST` must come from the public origin too. A second worker connection under a name already connected replaces the first.
+- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` sends each new connection a random challenge and admits it as the workstation its key was approved as (see `workstations.ts`); `/client` accepts one only from the hub's public origin and with a signed-in session cookie. Every `POST` must come from the public origin too. A second worker connection under a name already connected replaces the first.
 - [`auth.ts`](packages/hub/src/auth.ts) signs the owner in with a passkey (WebAuthn, through SimpleWebAuthn). While no passkey is registered, the hub holds a one-time setup token and prints a link carrying it in the URL fragment; that link registers the first passkey, and the token is gone after it. Every sign-in after that is a passkey assertion with user verification, against a challenge that is used once and lives five minutes. A sign-in opens a session: a random token in an `HttpOnly`, `SameSite=Strict` cookie, `Secure` when the public URL is `https`, stored hashed with a 30-day expiry.
-- [`store.ts`](packages/hub/src/store.ts) is the hub's SQLite file in its state directory: the passkeys (public key, signature counter) and the web sessions.
+- [`workstations.ts`](packages/hub/src/workstations.ts) decides which keys may connect. A worker answers the challenge with its Ed25519 public key and a signature over the challenge and its name. A valid signature from an unknown key becomes a pending request, shown in the browser with an eight-character code derived from the key, and its connection is held open; approving it lets that connection in at once, under the name and role stored with the key. A rejected or revoked key is refused at every later connection. At most ten requests wait at once.
+- [`store.ts`](packages/hub/src/store.ts) is the hub's SQLite file in its state directory: the passkeys (public key, signature counter), the web sessions, and the workstations (public key, name, code, role, status).
 - [`registry.ts`](packages/hub/src/registry.ts) holds the connected workstations, the directories each allows, and the sessions with their status. It is the only code that sends commands to workers, and it refuses a session on an unknown or offline workstation, or in a directory the workstation does not allow.
 - [`agent.ts`](packages/hub/src/agent.ts) is the hub's LLM: a Pi SDK session kept in memory, with an empty resource loader (no extensions, skills, prompt templates or context files) and three tools of its own, `create_session`, `send_to_session` and `abort_session`, all answered by the registry. It has no tool that reads files, runs commands, fetches pages or answers an approval.
 - [`hub.ts`](packages/hub/src/hub.ts) runs one turn at a time. Each turn's prompt is built by code: the registry's state, the pending approvals (id, session, rule, never the command), the session results received since the last turn, then the user's message. It also holds the pending approvals, shows them to every browser, and relays a browser's answer to the workstation after checking it names a pending request and its command hash.
 
 ### `packages/worker`
 
-A service on each workstation. It connects to the hub, announces itself with `worker.hello` (name, allowed directories, Pi version, its sessions), and runs each session as its own `pi --mode rpc` subprocess.
+A service on each workstation. It connects to the hub, answers its challenge with `worker.hello` (name, public key, signature, allowed directories, Pi version, its sessions), and runs each session as its own `pi --mode rpc` subprocess.
 
-- [`connection.ts`](packages/worker/src/connection.ts) keeps the WebSocket to the hub open, reconnecting with exponential backoff.
+- [`identity.ts`](packages/worker/src/identity.ts) holds the workstation's Ed25519 private key, created on first start in its state directory with mode 0600; it refuses a key file others can read. The signature payload and the code derivation are shared with the hub through `@pi-lot/protocol/identity`, kept out of the package index so the browser bundle never pulls `node:crypto`.
+- [`connection.ts`](packages/worker/src/connection.ts) keeps the WebSocket to the hub open, reconnecting with exponential backoff. It acts on hub commands only after `hub.welcome`, and logs its code while the hub holds it pending.
 - [`sessions.ts`](packages/worker/src/sessions.ts) checks every requested directory itself against its allowed directories, symlinks resolved, and launches Pi with project-local Pi files ignored and the interception extension loaded. A read-only session runs in place with the read tools (`read`, `grep`, `find`, `ls`); any other session in a git repository runs in a worktree of its own ([`worktrees.ts`](packages/worker/src/worktrees.ts)), on a branch `pi-lot/<session id>` cut from `origin/HEAD`, under the worker's worktree directory. It reports the last assistant message when Pi settles.
 - [`approvals.ts`](packages/worker/src/approvals.ts) listens on `127.0.0.1` for the extension's questions. Each session gets its own random token, passed to Pi in its environment. The endpoint evaluates the call against the policy ([`policy.ts`](packages/worker/src/policy.ts)), checks the grants already given, and otherwise emits `approval.requested` and holds the call until an `approval.answer` arrives from the hub, the session is aborted, or Pi exits. It takes questions, never answers.
 - [`rpc.ts`](packages/worker/src/rpc.ts) drives one Pi subprocess over its JSONL protocol.
@@ -120,13 +122,14 @@ When a session settles, the worker sends its last assistant message, truncated, 
 
 ## State and persistence
 
-The passkeys and web sessions are in the hub's SQLite file, under its state directory, and survive a restart. Everything else the hub holds is in memory: registry, queue, pending results, pending approvals, and the agent's conversation. A hub restart forgets every workstation and session until workers reconnect and send `worker.hello` again, which carries their sessions.
+The passkeys, web sessions and workstations are in the hub's SQLite file, under its state directory, and survive a restart. Everything else the hub holds is in memory: registry, queue, pending results, pending approvals, and the agent's conversation. A hub restart forgets every workstation and session until workers reconnect and send `worker.hello` again, which carries their sessions.
 
 Each worker keeps its sessions in memory as running subprocesses, and its pending approvals and grants in memory too: a worker restart interrupts every pending approval and forgets every grant. Pi writes each session's transcript to its own session files, as it does for any session. Worktrees stay on disk after their session ends.
 
 ## Design decisions
 
 - **A passkey, and a public URL with a host name.** The owner signs in with a passkey: nothing to remember or to leak, and phishing-resistant, since the browser binds each passkey to the hub's host name. That binding is why the hub needs `PI_LOT_PUBLIC_URL` and why it refuses an IP address there: WebAuthn takes a domain as relying party, `localhost` included. A passkey also needs a secure context, so a hub reached by any name other than `localhost` is served over `https`.
+- **A key per workstation, approved by the owner.** No secret travels or sits on the hub: the hub stores public keys only, and a stolen hub database admits nobody. The name and role come from the hub's record, so a worker cannot rename itself into another workstation's place. The code the user compares is 40 bits of the key's hash: enough that an attacker cannot grind a key matching the code of a request the user is expecting while it waits.
 - **Workers connect out.** No workstation opens a port, and the network only has to reach the hub. The cost is that the hub has no way to reach a workstation whose worker is down.
 - **Pi runs as a subprocess, not in the worker's process.** A crash takes down one session, never the worker, and the worker drives the same `pi` binary the user runs by hand. The worker speaks Pi's RPC protocol itself because the SDK's `RpcClient` starts `node` on a script path, which a compiled `pi` binary does not have.
 - **The hub's LLM has no general-purpose tools.** It routes; it never reads a file or a page. Everything it learns about work comes through a truncated excerpt marked untrusted, which keeps a prompt injected into a repository from reaching the hub with the hub's own authority.
@@ -143,11 +146,11 @@ Each worker keeps its sessions in memory as running subprocesses, and its pendin
 - A worker never starts a session outside its allowed directories, whatever the hub sends.
 - A writing session in a git repository runs in its own worktree, never in the directory the hub named.
 - Every message crossing a WebSocket is validated against its schema before it is acted on.
+- A worker connection is acted on only after its hello is signed for that connection's challenge by a key the owner approved.
 - The Pi version is the same for the hub's SDK and the workers' `pi`: Pi's RPC protocol changes between releases. Workers report theirs in `worker.hello`.
 
 ## Limitations
 
-- Workers authenticate with one shared token.
 - Messages sent while a connection is down are dropped; nothing is acknowledged or resent.
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
