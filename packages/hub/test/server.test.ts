@@ -54,6 +54,16 @@ describe("tokenMatches", () => {
 });
 
 describe("hub server", () => {
+  test("serves the chat page with its icon", async () => {
+    const { server } = await startHub();
+    const page = await (await fetch(server.url)).text();
+    const href = page.match(/<link rel="icon"[^>]*href="([^"]+)"/)?.[1];
+    expect(href).toBeDefined();
+    const icon = await fetch(new URL(href ?? "", server.url));
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toStartWith("image/svg+xml");
+  });
+
   test("rejects a worker with a wrong token and a client from another origin", async () => {
     const { server } = await startHub();
     const worker = await fetch(new URL("/worker", server.url), {

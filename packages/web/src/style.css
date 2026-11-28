@@ -21,7 +21,7 @@ main {
 
 header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
 }
@@ -29,6 +29,17 @@ header {
 h1 {
   font-size: 1.25rem;
   margin: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.brand img {
+  width: 1.75rem;
+  height: 1.75rem;
 }
 
 .status {
