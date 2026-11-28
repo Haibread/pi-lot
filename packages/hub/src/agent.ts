@@ -330,6 +330,8 @@ export interface HubAgentOptions {
   cwd: string;
   modelRuntime: ModelRuntime;
   model: Model<Api>;
+  // Called with each tool call the session starts, for evaluations.
+  onToolCall?: (name: string, args: unknown) => void;
 }
 
 async function summarize(session: AgentSession): Promise<string | null> {
@@ -357,6 +359,14 @@ export async function createHubAgent(options: HubAgentOptions): Promise<Agent> {
       modelRuntime: options.modelRuntime,
       model: options.model,
     });
+    const { onToolCall } = options;
+    if (onToolCall) {
+      session.subscribe((event) => {
+        if (event.type === "tool_execution_start") {
+          onToolCall(event.toolName, event.args);
+        }
+      });
+    }
     return session;
   };
   let session = await open();
