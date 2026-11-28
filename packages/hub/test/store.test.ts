@@ -31,10 +31,47 @@ describe("conversation history", () => {
     store.append(entry(10, "a"));
     store.append({ at: 20, kind: "notice", channel: null, text: "b" });
     store.append(entry(30, "c"));
-    expect(store.between(10, 30)).toEqual([
+    expect(store.between(10, 30)).toMatchObject([
       entry(10, "a"),
       { at: 20, kind: "notice", channel: null, text: "b" },
     ]);
+  });
+});
+
+describe("feedback", () => {
+  const reply = { at: 10, kind: "reply" as const, channel: "web", text: "Done." };
+
+  test("keeps the verdict with the reply and withdraws it on request", () => {
+    const store = new Store(":memory:");
+    const id = store.append(reply);
+    expect(store.rate(id, { rating: "down", comment: "wrong poste" }, 20)).toBe(true);
+    expect(store.recent(1)[0]).toMatchObject({
+      id,
+      feedback: { rating: "down", comment: "wrong poste" },
+    });
+    expect(store.rate(id, null, 30)).toBe(true);
+    expect(store.recent(1)[0]?.feedback).toBeUndefined();
+  });
+
+  test("rates only replies", () => {
+    const store = new Store(":memory:");
+    const id = store.append({ ...reply, kind: "user" });
+    expect(store.rate(id, { rating: "up", comment: null }, 20)).toBe(false);
+    expect(store.rate(999, { rating: "up", comment: null }, 20)).toBe(false);
+  });
+
+  test("counts the verdicts given since a time", () => {
+    const store = new Store(":memory:");
+    const [a, b, c] = [store.append(reply), store.append(reply), store.append(reply)] as [
+      number,
+      number,
+      number,
+    ];
+    store.rate(a, { rating: "up", comment: null }, 5);
+    store.rate(b, { rating: "up", comment: null }, 50);
+    store.rate(c, { rating: "down", comment: null }, 60);
+    expect(store.feedbackSince(10)).toEqual({ up: 1, down: 1 });
+    expect(new Store(":memory:").feedbackSince(0)).toEqual({ up: 0, down: 0 });
   });
 });
 
@@ -96,6 +133,8 @@ describe("archive", () => {
             ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
             DROP TABLE waiting;
+            ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
+            ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 6;`);
     db.run(
       "INSERT INTO messages (at, kind, channel, text) VALUES (10, 'user', 'web', 'kept cobalt')",
@@ -144,6 +183,8 @@ describe("passkeys", () => {
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
             DROP TABLE waiting;
+            ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
+            ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 7;`);
     db.query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)").run(
       "old",

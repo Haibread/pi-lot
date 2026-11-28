@@ -12,6 +12,8 @@ import type { Hub } from "./hub.ts";
 import { activeSessions } from "./routing.ts";
 import type { Workstations } from "./workstations.ts";
 
+const WEEK_MS = 7 * 24 * 3_600_000;
+
 export const statusSocketPath = (stateDir: string): string => join(stateDir, "hub.sock");
 
 export interface StatusReport {
@@ -38,6 +40,8 @@ export interface StatusReport {
   budget: { spent: number; daily: number | null };
   // ISO time of the last successful backup; null when none ran yet or backups are off.
   backup: { enabled: boolean; lastSuccess: string | null };
+  // The verdicts on the hub's replies over the last seven days.
+  feedback: { up: number; down: number };
 }
 
 export interface StatusSources {
@@ -86,6 +90,7 @@ export function buildStatus({
       lastSuccess:
         hub.backup?.lastSuccess == null ? null : new Date(hub.backup.lastSuccess).toISOString(),
     },
+    feedback: hub.feedbackSince(Date.now() - WEEK_MS),
   };
 }
 
@@ -181,6 +186,7 @@ export function formatStatus(report: StatusReport): string {
   lines.push(
     `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
     `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
+    `Feedback this week: ${report.feedback.up} up, ${report.feedback.down} down`,
   );
   lines.push(
     !report.backup.enabled

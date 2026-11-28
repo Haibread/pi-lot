@@ -1,4 +1,10 @@
-import type { ClientApproval, ClientSession, ClientWorkstation } from "@pi-lot/protocol";
+import {
+  type ClientApproval,
+  type ClientSession,
+  type ClientWorkstation,
+  FEEDBACK_COMMENT_MAX,
+  type Feedback,
+} from "@pi-lot/protocol";
 import {
   Activity,
   Contrast,
@@ -8,6 +14,8 @@ import {
   Send,
   Server,
   ShieldCheck,
+  ThumbsDown,
+  ThumbsUp,
   X,
 } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -281,7 +289,66 @@ export function Rail({
   );
 }
 
-function EntryView({ entry }: { entry: Entry }) {
+type Rate = (id: number, feedback: Feedback | null) => void;
+
+function Rating({ id, feedback, onRate }: { id: number; feedback: Feedback | null; onRate: Rate }) {
+  const [comment, setComment] = useState(feedback?.comment ?? "");
+  const choose = (rating: Feedback["rating"]) =>
+    onRate(id, feedback?.rating === rating ? null : { rating, comment: feedback?.comment ?? null });
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (feedback) {
+      onRate(id, {
+        rating: feedback.rating,
+        comment: comment.trim() === "" ? null : comment.trim(),
+      });
+    }
+  };
+  return (
+    <div className="rating">
+      <div className="rating-btns">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label="Good reply"
+          aria-pressed={feedback?.rating === "up"}
+          onClick={() => choose("up")}
+        >
+          <ThumbsUp className="icon" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label="Bad reply"
+          aria-pressed={feedback?.rating === "down"}
+          onClick={() => choose("down")}
+        >
+          <ThumbsDown className="icon" aria-hidden="true" />
+        </button>
+      </div>
+      {feedback ? (
+        <form className="rating-comment" onSubmit={save}>
+          <label className="sr" htmlFor={`comment-${id}`}>
+            Comment on this reply
+          </label>
+          <input
+            id={`comment-${id}`}
+            type="text"
+            maxLength={FEEDBACK_COMMENT_MAX}
+            placeholder="Comment (optional)"
+            value={comment}
+            onChange={(event) => setComment(event.target.value)}
+          />
+          <button type="submit" className="btn btn-secondary">
+            Save
+          </button>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+function EntryView({ entry, onRate }: { entry: Entry; onRate: Rate }) {
   if (entry.kind === "notice" || entry.kind === "error") {
     return <li className={`notice notice-${entry.kind}`}>{entry.text}</li>;
   }
@@ -292,6 +359,9 @@ function EntryView({ entry }: { entry: Entry }) {
         {entry.channel && entry.channel !== "web" ? ` · ${entry.channel}` : ""}
       </span>
       <p className="tx">{entry.text}</p>
+      {entry.kind === "hub" && entry.id !== undefined ? (
+        <Rating id={entry.id} feedback={entry.feedback ?? null} onRate={onRate} />
+      ) : null}
     </li>
   );
 }
@@ -300,10 +370,12 @@ export function ChatDrawer({
   state,
   onClose,
   onSend,
+  onRate,
 }: {
   state: ChatState;
   onClose: () => void;
   onSend: (text: string) => boolean;
+  onRate: Rate;
 }) {
   const [draft, setDraft] = useState("");
   const log = useRef<HTMLOListElement>(null);
@@ -351,7 +423,7 @@ export function ChatDrawer({
         ) : null}
         {state.entries.map((entry, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only, so the index is stable
-          <EntryView key={index} entry={entry} />
+          <EntryView key={index} entry={entry} onRate={onRate} />
         ))}
         {state.waiting > 0 ? <li className="notice">Thinking…</li> : null}
       </ol>

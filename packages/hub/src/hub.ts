@@ -3,6 +3,7 @@ import type {
   ApprovalOutcome,
   ApprovalRequest,
   ApprovalRevoke,
+  Feedback,
   HistoryEntry,
   WorkerEvent,
 } from "@pi-lot/protocol";
@@ -55,7 +56,9 @@ const HOUR_MS = 3_600_000;
 // The conversation the hub keeps: the owner's messages, the hub's replies and its notices, each
 // with the channel it came from (null for a notice the hub raised itself).
 export interface ConversationHistory {
-  append(entry: HistoryEntry): void;
+  append(entry: HistoryEntry): number;
+  rate(id: number, feedback: Feedback | null, at: number): boolean;
+  feedbackSince(since: number): { up: number; down: number };
   recent(limit: number): HistoryEntry[];
   between(from: number, to: number): HistoryEntry[];
 }
@@ -726,8 +729,21 @@ export class Hub implements ChannelHub {
     this.#deliver({ text, to: "all" });
   }
 
-  #record(kind: HistoryEntry["kind"], channel: string | null, text: string): void {
-    this.#history?.append({ at: this.#now(), kind, channel, text });
+  #record(kind: HistoryEntry["kind"], channel: string | null, text: string): number | undefined {
+    return this.#history?.append({ at: this.#now(), kind, channel, text });
+  }
+
+  // The owner's verdict on the reply `id`, or none to withdraw it.
+  rate(conversation: Conversation, id: number, feedback: Feedback | null): void {
+    if (!this.#history?.rate(id, feedback, this.#now())) {
+      conversation.send({ type: "error", text: "No such reply to rate." });
+      return;
+    }
+    log.info("feedback", { id, rating: feedback?.rating ?? null });
+  }
+
+  feedbackSince(since: number): { up: number; down: number } {
+    return this.#history?.feedbackSince(since) ?? { up: 0, down: 0 };
   }
 
   #notify(text: string, session?: { sessionId: string; result?: string }): void {
@@ -1000,8 +1016,8 @@ export class Hub implements ChannelHub {
     this.#turnConversation = turn.conversation;
     try {
       const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
-      this.#record("reply", turn.conversation.channel, reply);
-      turn.conversation.send({ type: "reply", text: reply });
+      const id = this.#record("reply", turn.conversation.channel, reply);
+      turn.conversation.send({ type: "reply", text: reply, ...(id === undefined ? {} : { id }) });
       log.info("turn.done", {
         conversation: turn.conversation.id,
         designated: designation?.workstation,
