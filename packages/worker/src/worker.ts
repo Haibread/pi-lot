@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HubCommand } from "@pi-lot/protocol";
+import type { QueueChange } from "@pi-lot/protocol/link";
 import { Approvals } from "./approvals.ts";
 import type { WorkerConfig } from "./config.ts";
 import { HubConnection } from "./connection.ts";
@@ -22,6 +23,17 @@ export async function piVersion(bin: string): Promise<string> {
   return out;
 }
 
+export function logQueueChange({ level, size, limit }: QueueChange): void {
+  const fields = { size, limit };
+  if (level === "full") {
+    log.error("hub.queue.full", fields);
+  } else if (level === "high") {
+    log.warning("hub.queue.high", fields);
+  } else {
+    log.info("hub.queue.recovered", fields);
+  }
+}
+
 export class Worker {
   readonly store: WorkerStore;
   readonly approvals: Approvals;
@@ -33,6 +45,7 @@ export class Worker {
   constructor(config: WorkerConfig, version: string, identity: Identity) {
     this.#drainTimeoutMs = config.drainTimeoutSeconds * 1000;
     this.store = new WorkerStore(join(config.stateDir, "worker.db"));
+    this.store.link.onQueueChange = logQueueChange;
     this.connection = new HubConnection({
       url: config.hubUrl,
       code: identity.code,
