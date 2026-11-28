@@ -44,16 +44,44 @@ export class Hub {
   #approvals = new Map<string, PendingApproval>();
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
+  #sessionsDirty = false;
 
   constructor(options: { router: Router; agent: Agent; configFile?: string }) {
     this.router = options.router;
     this.registry = options.router.registry;
     this.#agent = options.agent;
     this.#configFile = options.configFile;
+    // A worker's hello saves every session it reports: one list per tick, not one per session.
+    this.registry.onChange(() => {
+      if (this.#sessionsDirty) {
+        return;
+      }
+      this.#sessionsDirty = true;
+      queueMicrotask(() => {
+        this.#sessionsDirty = false;
+        this.broadcast(this.sessionsOutput());
+      });
+    });
+  }
+
+  sessionsOutput(): ClientOutput {
+    return {
+      type: "sessions",
+      sessions: [...this.registry.sessions.values()].map((s) => ({
+        sessionId: s.sessionId,
+        workstation: s.worker,
+        cwd: s.cwd,
+        label: s.label ?? null,
+        status: s.status,
+        cost: s.cost,
+        result: s.result ?? null,
+      })),
+    };
   }
 
   addClient(client: ClientHandle): void {
     this.#clients.set(client.id, client);
+    client.send(this.sessionsOutput());
     for (const { request, worker } of this.#approvals.values()) {
       client.send({ type: "approval", approval: { ...request, workstation: worker } });
     }

@@ -52,6 +52,7 @@ const MIGRATIONS = [
      cost REAL NOT NULL,
      updated_at INTEGER NOT NULL
    );`,
+  "ALTER TABLE sessions ADD COLUMN result TEXT;",
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -79,9 +80,12 @@ export class Store implements SessionPersistence {
           label: string | null;
           status: SessionRecord["status"];
           cost: number;
+          result: string | null;
         },
         []
-      >("SELECT session_id, worker, cwd, label, status, cost FROM sessions ORDER BY updated_at")
+      >(
+        "SELECT session_id, worker, cwd, label, status, cost, result FROM sessions ORDER BY updated_at",
+      )
       .all()
       .map((row) => ({
         sessionId: row.session_id,
@@ -90,17 +94,19 @@ export class Store implements SessionPersistence {
         label: row.label ?? undefined,
         status: row.status,
         cost: row.cost,
+        result: row.result ?? undefined,
       }));
   }
 
   save(session: SessionRecord): void {
     this.#db
       .query(
-        `INSERT INTO sessions (session_id, worker, cwd, label, status, cost, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (session_id, worker, cwd, label, status, cost, result, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (session_id) DO UPDATE SET
            worker = excluded.worker, cwd = excluded.cwd, label = excluded.label,
-           status = excluded.status, cost = excluded.cost, updated_at = excluded.updated_at`,
+           status = excluded.status, cost = excluded.cost, result = excluded.result,
+           updated_at = excluded.updated_at`,
       )
       .run(
         session.sessionId,
@@ -109,6 +115,7 @@ export class Store implements SessionPersistence {
         session.label ?? null,
         session.status,
         session.cost,
+        session.result ?? null,
         Date.now(),
       );
   }

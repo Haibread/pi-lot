@@ -2,6 +2,7 @@ import type {
   ApprovalOutcome,
   ClientApproval,
   ClientOutput,
+  ClientSession,
   ClientWorkstation,
 } from "@pi-lot/protocol";
 
@@ -11,42 +12,69 @@ export type Entry =
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string };
 
+export interface ResolvedApproval {
+  approval: ClientApproval;
+  outcome: ApprovalOutcome;
+}
+
 export interface ChatState {
   entries: Entry[];
   approvals: ClientApproval[];
+  resolved: ResolvedApproval[];
   workstations: ClientWorkstation[];
+  sessions: ClientSession[];
   waiting: number;
   connected: boolean;
+  chatOpen: boolean;
+  unread: number;
 }
 
 export type ChatAction =
   | { type: "sent"; text: string }
   | { type: "received"; output: ClientOutput }
-  | { type: "connection"; connected: boolean };
+  | { type: "connection"; connected: boolean }
+  | { type: "chat"; open: boolean };
 
 export const initialChat: ChatState = {
   entries: [],
   approvals: [],
+  resolved: [],
   workstations: [],
+  sessions: [],
   waiting: 0,
   connected: false,
+  chatOpen: false,
+  unread: 0,
 };
 
-const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
+export const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   approved: "approved",
   denied: "denied",
   cancelled: "cancelled by the session",
   interrupted: "interrupted",
 };
 
+function withEntry(state: ChatState, entry: Entry): ChatState {
+  return {
+    ...state,
+    entries: [...state.entries, entry],
+    unread: state.chatOpen || entry.kind === "user" ? state.unread : state.unread + 1,
+  };
+}
+
+export function hubReplies(state: ChatState): string[] {
+  return state.entries.flatMap((entry) => (entry.kind === "hub" ? [entry.text] : []));
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "sent":
       return {
-        ...state,
-        entries: [...state.entries, { kind: "user", text: action.text }],
+        ...withEntry(state, { kind: "user", text: action.text }),
         waiting: state.waiting + 1,
       };
+    case "chat":
+      return { ...state, chatOpen: action.open, unread: action.open ? 0 : state.unread };
     case "connection":
       // The hub resends every pending approval when the client reconnects.
       return action.connected
@@ -57,22 +85,22 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       switch (output.type) {
         case "reply":
           return {
-            ...state,
-            entries: [...state.entries, { kind: "hub", text: output.text }],
+            ...withEntry(state, { kind: "hub", text: output.text }),
             waiting: Math.max(0, state.waiting - 1),
           };
         case "error":
           return {
-            ...state,
-            entries: [...state.entries, { kind: "error", text: output.text }],
+            ...withEntry(state, { kind: "error", text: output.text }),
             waiting: Math.max(0, state.waiting - 1),
           };
         case "notice":
-          return { ...state, entries: [...state.entries, { kind: "notice", text: output.text }] };
+          return withEntry(state, { kind: "notice", text: output.text });
         case "queued":
           return state;
         case "workstations":
           return { ...state, workstations: output.workstations };
+        case "sessions":
+          return { ...state, sessions: output.sessions };
         case "approval":
           return {
             ...state,
@@ -82,19 +110,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             ],
           };
         case "approval.resolved": {
-          if (!state.approvals.some((a) => a.requestId === output.requestId)) {
+          const approval = state.approvals.find((a) => a.requestId === output.requestId);
+          if (!approval) {
             return state;
           }
           return {
-            ...state,
+            ...withEntry(state, {
+              kind: "notice",
+              text: `Approval ${output.requestId} ${OUTCOME_WORDS[output.outcome]}.`,
+            }),
             approvals: state.approvals.filter((a) => a.requestId !== output.requestId),
-            entries: [
-              ...state.entries,
-              {
-                kind: "notice",
-                text: `Approval ${output.requestId} ${OUTCOME_WORDS[output.outcome]}.`,
-              },
-            ],
+            resolved: [{ approval, outcome: output.outcome }, ...state.resolved],
           };
         }
       }
