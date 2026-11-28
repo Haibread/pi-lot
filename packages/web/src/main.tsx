@@ -15,7 +15,7 @@ import { followed } from "./model.ts";
 import { OverviewView, ReplyView } from "./overview.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
-import { type Decide, EnrolView, MachinesView } from "./workstations.tsx";
+import { type Decide, EnrolView, MachinesView, type RevokeGrant } from "./workstations.tsx";
 
 const RECONNECT_MS = 2000;
 const THEME_KEY = "pi-lot-theme";
@@ -110,6 +110,9 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const decide: Decide = (publicKey, decision) => {
     send({ type: "workstation.decide", publicKey, decision });
   };
+  const revoke: RevokeGrant = (publicKey, grant) => {
+    send({ type: "approval.revoke", publicKey, ruleId: grant.rule.id, sessionId: grant.sessionId });
+  };
   const answer = (reply: ApprovalAnswer) => {
     send({ type: "approval.answer", ...reply });
   };
@@ -176,6 +179,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           sessions={state.sessions}
           approvals={state.approvals}
           decide={decide}
+          revoke={revoke}
         />
       );
       break;

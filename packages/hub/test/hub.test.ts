@@ -469,6 +469,49 @@ describe("Hub conversations", () => {
     });
   });
 
+  test("a revocation goes to the workstation only for a grant it reports", async () => {
+    const { registry, hub } = await setup();
+    const sent = fakeWorker(registry);
+    const chat = client("chat", notLive);
+    hub.connect(chat);
+    const grant = {
+      rule: { id: "docker-run", description: "run a docker container" },
+      sessionId: null,
+      grantedAt: "2026-11-28T10:00:00.000Z",
+    };
+    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: null });
+    expect(chat.received.at(-1)).toEqual({ type: "error", text: "dev-1 holds no such grant." });
+    hub.workerEvent("dev-1", { type: "approval.grants", body: { grants: [grant] } });
+    expect(registry.workers.get("dev-1")?.grants).toEqual([grant]);
+    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: "s-1" });
+    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: null });
+    expect(sent).toEqual([
+      { type: "approval.revoke", body: { ruleId: "docker-run", sessionId: null } },
+    ]);
+  });
+
+  test("a revocation for an offline workstation waits in its queue", async () => {
+    const { registry, hub } = await setup();
+    const sent = fakeWorker(registry, {
+      grants: [
+        {
+          rule: { id: "docker-run", description: "run a docker container" },
+          sessionId: "s-1",
+          grantedAt: "2026-11-28T10:00:00.000Z",
+        },
+      ],
+    });
+    registry.disconnectWorker("dev-1");
+    const chat = client("chat", notLive);
+    hub.connect(chat);
+    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: "s-1" });
+    expect(sent).toHaveLength(1);
+    expect(chat.received.at(-1)).toEqual({
+      type: "notice",
+      text: "dev-1 is offline: the grant is revoked when it reconnects.",
+    });
+  });
+
   test("tells the owner attachments are not read, and starts no turn without text", async () => {
     const { hub, prompts } = await setup();
     const chat = client("chat", notLive);

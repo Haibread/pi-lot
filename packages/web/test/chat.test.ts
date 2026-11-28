@@ -145,6 +145,7 @@ describe("workstations", () => {
       piMismatch: false,
       outbound: null,
       inbound: null,
+      grants: [],
     };
     const first = chatReducer(initialChat, {
       type: "received",

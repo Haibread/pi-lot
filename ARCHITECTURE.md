@@ -28,7 +28,7 @@ flowchart LR
   agent -->|"create_session, send_to_session, abort_session"| registry
   worker -->|"WebSocket /worker, outbound, signed challenge"| server
   registry -->|"session.create, .send, .abort"| worker
-  hub -->|"approval.answer, from the owner on a channel"| worker
+  hub -->|"approval.answer, approval.revoke, from the owner on a channel"| worker
   worker -->|"JSONL over stdin/stdout"| pi
   pi -->|"every tool call, HTTP + session token"| approvals
 ```
@@ -39,15 +39,15 @@ flowchart LR
 
 The messages exchanged between hub and worker, and between the web client and the hub, as zod schemas. Every hub ↔ worker message is an envelope carrying the protocol version, an id and a per-connection sequence number. A message with another version, an unknown type or a body that fails its schema is rejected at parse time, on both sides.
 
-Hub → worker commands: `hub.challenge`, `hub.pending`, `hub.welcome`, `link.ack`, `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `link.ack`, `link.status`, `session.started`, `session.activity`, `session.finished`, `session.interrupted`, `session.error`, `approval.requested`, `approval.resolved`.
+Hub → worker commands: `hub.challenge`, `hub.pending`, `hub.welcome`, `link.ack`, `session.create`, `session.send`, `session.abort`, `approval.answer`, `approval.revoke`. Worker → hub events: `worker.hello`, `link.ack`, `link.status`, `session.started`, `session.activity`, `session.finished`, `session.interrupted`, `session.error`, `approval.requested`, `approval.resolved`, `approval.grants`.
 
-Web client → hub: `message`, `approval.answer`, `workstation.decide`, `session.send`, `session.abort`, `session.follow`. Hub → web client: `reply`, `notice`, `queued`, `error`, `approval`, `approval.resolved`, `workstations`, `sessions`, `budget`, `history`, `activity`.
+Web client → hub: `message`, `approval.answer`, `approval.revoke`, `workstation.decide`, `session.send`, `session.abort`, `session.follow`. Hub → web client: `reply`, `notice`, `queued`, `error`, `approval`, `approval.resolved`, `workstations`, `sessions`, `budget`, `history`, `activity`.
 
 ### `packages/hub`
 
 One process, holding everything the hub knows in memory.
 
-- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` sends each new connection a random challenge and admits it as the workstation its key was approved as (see `workstations.ts`); `/client` accepts one only from the hub's public origin and with a signed-in session cookie, and makes it a web conversation ([`channels/web.ts`](packages/hub/src/channels/web.ts)). Every `POST` must come from the public origin too. A browser's `session.send` (with its delivery, steer or follow-up) and `session.abort` go straight to the registry, past the LLM, as its approval answers and workstation decisions do. A second worker connection under a name already connected replaces the first.
+- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` sends each new connection a random challenge and admits it as the workstation its key was approved as (see `workstations.ts`); `/client` accepts one only from the hub's public origin and with a signed-in session cookie, and makes it a web conversation ([`channels/web.ts`](packages/hub/src/channels/web.ts)). Every `POST` must come from the public origin too. A browser's `session.send` (with its delivery, steer or follow-up) and `session.abort` go straight to the registry, past the LLM, as its approval answers, grant revocations and workstation decisions do. A second worker connection under a name already connected replaces the first.
 - [`auth.ts`](packages/hub/src/auth.ts) signs the owner in with a passkey (WebAuthn, through SimpleWebAuthn). While no passkey is registered, the hub holds a one-time setup token and prints a link carrying it in the URL fragment; that link registers the first passkey, and the token is gone after it. Every sign-in after that is a passkey assertion with user verification, against a challenge that is used once and lives five minutes. A sign-in opens a session: a random token in an `HttpOnly`, `SameSite=Strict` cookie, `Secure` when the public URL is `https`, stored hashed with a 30-day expiry.
 - [`workstations.ts`](packages/hub/src/workstations.ts) decides which keys may connect. A worker answers the challenge with its Ed25519 public key and a signature over the challenge and its name. A valid signature from an unknown key becomes a pending request, shown in the browser with an eight-character code derived from the key, and its connection is held open; approving it lets that connection in at once, under the name and role stored with the key. A rejected or revoked key is refused at every later connection. At most ten requests wait at once.
 - [`store.ts`](packages/hub/src/store.ts) is the hub's SQLite file in its state directory: the passkeys (public key, signature counter), the web sessions, the workstations (public key, name, code, role, status), the spend as dated deltas, the conversation and the sessions' results.
@@ -141,7 +141,9 @@ sequenceDiagram
 
 The approval goes to every live conversation (each open browser tab) and to the conversation the owner last wrote from, or to every conversation when there is none; a conversation the owner writes from later is shown the pending approvals it has not seen. A Discord button carries the request id, the decision, the scope and the command hash, which the adapter passes unchanged to the same hub method a browser's answer reaches.
 
-The answer is checked twice, by the hub and by the worker, against the request id and the SHA-256 of the session, tool, directory and command: an answer for a command that changed, or for a request already settled, does nothing. A request settles once. A sensitive rule only offers **Once**; otherwise **For this session** and **Always** record a grant for that rule, in the worker's memory, that later calls match before asking.
+The answer is checked twice, by the hub and by the worker, against the request id and the SHA-256 of the session, tool, directory and command: an answer for a command that changed, or for a request already settled, does nothing. A request settles once. A sensitive rule only offers **Once**; otherwise **For this session** and **Always** record a grant for that rule that later calls match before asking. A session grant lives in the worker's memory and ends with its session; an always grant is kept in the worker's SQLite file, with the rule's description and the time it was given, and covers the rule on that workstation until revoked, unless the rule has since become sensitive.
+
+The worker is the source of truth for its grants: it lists them in `worker.hello` and sends the whole list again in `approval.grants` whenever one is added, ends or is revoked. The hub keeps the last list per workstation and the browsers show it under **Machines**. A revocation takes the answer's path: from a signed-in browser to the hub, which checks the workstation reports that grant, then as `approval.revoke` through the workstation's queue, so it waits there while the workstation is offline. Revoking only hardens, so it needs no confirmation and the worker applies it at once: the rule's next match asks again.
 
 ### The link between hub and workstation
 
@@ -180,7 +182,7 @@ A browser follows the session Live shows, and nothing when it shows another scre
 
 The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost, last result), one link queue per workstation, and the conversation and the sessions' results for as long as the archive's retention; all of it survives a restart. The agent's conversation, the turn queue, the pending results, the pending approvals, the waiting rule proposals, the sessions' activity and the conversations with their channels are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status and the approval requests it still holds, which the hub shows again; requests the hub still lists that the workstation no longer holds are dropped.
 
-Each worker keeps a SQLite file in its state directory: its sessions (id, directory, label, read-only, status, the commit a worktree started from) and its link queue to the hub. A worker that restarts brings its sessions back dormant, with no process; the next message to one starts Pi again with the same `--session-id` in the same directory, which reopens its transcript. A session that was mid-turn is reported `session.interrupted`. Pending approvals and grants stay in memory: a restart interrupts the first and forgets the second. Worktrees stay on disk after their session ends.
+Each worker keeps a SQLite file in its state directory: its sessions (id, directory, label, read-only, status, the commit a worktree started from), its always grants and its link queue to the hub. A worker that restarts brings its sessions back dormant, with no process; the next message to one starts Pi again with the same `--session-id` in the same directory, which reopens its transcript. A session that was mid-turn is reported `session.interrupted`. The file also holds the always grants, which survive a restart; pending approvals and session grants stay in memory, and a restart interrupts the first and forgets the second. Worktrees stay on disk after their session ends.
 
 ## Design decisions
 
@@ -208,6 +210,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - The hub never writes `RULES.md`; `RULES.accepted.md` changes through the hub only on the owner's `/rule accept <id>`, read by code; every change the hub makes in the memory directory is a commit.
 - A message designated with `@<workstation>` starts and messages sessions on that workstation only: the router enforces it, whatever the LLM asks for.
 - An approval answer only comes from the owner through a channel adapter (a signed-in browser on `/client`, or the configured Discord user's button click), and only reaches a worker when it names a pending request with its command hash.
+- A grant is only revoked by the owner from a signed-in browser, never by the hub's LLM, and a revocation only ever removes a grant.
 - A channel adapter passes on the owner's messages and clicks only, and answers nobody else.
 - Every session the worker starts loads the interception extension, and a tool call it cannot clear with the worker is blocked.
 - A `pi` a session runs by name loads the interception extension, and its approval requests belong to that session.

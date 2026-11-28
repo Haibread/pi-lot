@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hub, Registry, startServer } from "@pi-lot/hub";
-import { loadIdentity, Worker } from "@pi-lot/worker";
+import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../../hub/src/auth.ts";
 import { Store } from "../../hub/src/store.ts";
 import { Workstations } from "../../hub/src/workstations.ts";
@@ -52,9 +52,15 @@ export async function startTestHub() {
     store.close();
   });
 
-  const startWorker = (name: string, repo: string) => {
+  // `grants` are "always" grants the worker finds in its store, as if granted before a restart.
+  const startWorker = (name: string, repo: string, grants: StoredGrant[] = []) => {
     const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-browser-worker-"));
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+    const seeded = new WorkerStore(join(stateDir, "worker.db"));
+    for (const grant of grants) {
+      seeded.addGrant(grant);
+    }
+    seeded.close();
     const identity = loadIdentity(stateDir);
     const worker = new Worker(
       {

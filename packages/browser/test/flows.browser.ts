@@ -211,4 +211,23 @@ describe("the web interface in a real browser", () => {
       .waitFor();
     await row.locator(".c-cx").getByText("21%").waitFor();
   });
+
+  test("a workstation's always grant is listed on Machines and revoked from there", async () => {
+    const { identity, worker } = hub.startWorker("dev-2", repo, [
+      {
+        ruleId: "docker-run",
+        description: "run a docker container",
+        grantedAt: "2026-11-28T10:00:00.000Z",
+      },
+    ]);
+    await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
+    hub.workstations.decide(identity.publicKey, "approve");
+    await page.evaluate(`location.hash = "workstations"`);
+    const revoke = page.getByRole("button", {
+      name: "Revoke run a docker container on dev-2, Always",
+    });
+    await revoke.click();
+    await page.getByText("No rule is allowed without asking.").waitFor();
+    expect(worker.store.grants()).toEqual([]);
+  });
 });

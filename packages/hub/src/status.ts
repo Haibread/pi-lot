@@ -4,6 +4,7 @@
 import { chmodSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { ApprovalGrant } from "@pi-lot/protocol";
 import type { LinkStore } from "@pi-lot/protocol/link";
 import { defaultStateDir } from "./config.ts";
 import type { Hub } from "./hub.ts";
@@ -21,6 +22,7 @@ export interface StatusReport {
     // Messages still queued for the workstation, and what it says it still has queued for the hub.
     outbound: number | null;
     inbound: number | null;
+    grants: ApprovalGrant[];
   }>;
   sessions: Array<{
     sessionId: string;
@@ -60,6 +62,7 @@ export function buildStatus({
         activeSessions: active.filter((s) => s.worker === w.name).length,
         outbound: w.status === "approved" ? link.queue(w.publicKey).size() : null,
         inbound: w.status === "approved" ? (inboundQueued.get(w.publicKey) ?? null) : null,
+        grants: w.status === "approved" ? (registry.workers.get(w.name)?.grants ?? []) : [],
       })),
     sessions: [...registry.sessions.values()]
       .filter((s) => s.status !== "exited" && s.status !== "failed")
@@ -130,6 +133,18 @@ export function formatStatus(report: StatusReport): string {
     lines.push(`  ${a.requestId}  ${a.sessionId} on ${a.worker}: ${a.rule}`);
   }
   if (report.approvals.length === 0) {
+    lines.push("  none");
+  }
+  lines.push("Grants");
+  for (const w of report.workstations) {
+    for (const g of w.grants) {
+      const scope = g.sessionId === null ? "always" : `session ${g.sessionId}`;
+      lines.push(
+        `  ${w.name}  ${g.rule.id}  ${scope}  since ${g.grantedAt}: ${g.rule.description}`,
+      );
+    }
+  }
+  if (report.workstations.every((w) => w.grants.length === 0)) {
     lines.push("  none");
   }
   lines.push(

@@ -2,6 +2,7 @@ import type {
   ApprovalAnswer,
   ApprovalOutcome,
   ApprovalRequest,
+  ApprovalRevoke,
   HistoryEntry,
   WorkerEvent,
 } from "@pi-lot/protocol";
@@ -308,7 +309,46 @@ export class Hub implements ChannelHub {
     });
   }
 
+  // A revocation takes the same path as an approval answer, past the LLM. It only hardens, so it
+  // needs no confirmation, and it waits in the workstation's queue while that is offline.
+  revokeGrant(conversation: Conversation, worker: string, revoke: ApprovalRevoke): void {
+    const record = this.registry.workers.get(worker);
+    const held = record?.grants.some(
+      (grant) => grant.rule.id === revoke.ruleId && grant.sessionId === revoke.sessionId,
+    );
+    if (!record || !held) {
+      conversation.send({ type: "error", text: `${worker} holds no such grant.` });
+      return;
+    }
+    if (!record.send({ type: "approval.revoke", body: revoke })) {
+      conversation.send({
+        type: "error",
+        text: `${worker}'s queue is full: the grant stays until it drains.`,
+      });
+      return;
+    }
+    log.info("approval.revoke.sent", {
+      worker,
+      rule: revoke.ruleId,
+      sessionId: revoke.sessionId,
+      channel: conversation.channel,
+    });
+    if (!record.online) {
+      conversation.send({
+        type: "notice",
+        text: `${worker} is offline: the grant is revoked when it reconnects.`,
+      });
+    }
+  }
+
   workerEvent(worker: string, event: WorkerEvent): void {
+    if (event.type === "approval.grants") {
+      const record = this.registry.workers.get(worker);
+      if (record) {
+        record.grants = event.body.grants;
+      }
+      return;
+    }
     if (event.type === "approval.requested") {
       this.#approvalRequested(worker, event.body);
       return;

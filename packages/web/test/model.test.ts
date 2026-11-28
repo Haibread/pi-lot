@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type { ClientApproval, ClientSession } from "@pi-lot/protocol";
+import type {
+  ApprovalGrant,
+  ClientApproval,
+  ClientSession,
+  ClientWorkstation,
+} from "@pi-lot/protocol";
 import {
   duration,
   elapsedMs,
   firstLine,
   followed,
+  grantKey,
+  grantRows,
+  grantScope,
   lineTotals,
   money,
   overBudget,
@@ -85,6 +93,7 @@ describe("statuses", () => {
       piMismatch: false,
       outbound: null,
       inbound: null,
+      grants: [],
     };
     expect(workstationStatus({ ...base, status: "pending", online: false }).tone).toBe("amber");
     expect(workstationStatus({ ...base, status: "approved", online: false })).toMatchObject({
@@ -165,5 +174,52 @@ describe("activity words", () => {
         total: 2,
       }),
     ).toEqual({ added: 3, removed: 1 });
+  });
+});
+
+describe("grants", () => {
+  const grant = (id: string, sessionId: string | null, grantedAt: string): ApprovalGrant => ({
+    rule: { id, description: id },
+    sessionId,
+    grantedAt,
+  });
+  const workstation = (
+    name: string,
+    status: ClientWorkstation["status"],
+    grants: ApprovalGrant[],
+  ): ClientWorkstation => ({
+    publicKey: `key-${name}`,
+    name,
+    code: "C",
+    role: null,
+    status,
+    online: true,
+    piVersion: null,
+    piMismatch: false,
+    outbound: null,
+    inbound: null,
+    grants,
+  });
+
+  test("lists enrolled workstations' grants by workstation, then oldest first", () => {
+    const rows = grantRows([
+      workstation("tower", "approved", [grant("a", null, "2026-11-02T00:00:00Z")]),
+      workstation("laptop", "approved", [
+        grant("b", "s-1", "2026-11-28T00:00:00Z"),
+        grant("c", null, "2026-11-21T00:00:00Z"),
+      ]),
+      workstation("new", "pending", [grant("d", null, "2026-11-01T00:00:00Z")]),
+    ]);
+    expect(rows.map(({ workstation, grant }) => `${workstation.name}/${grant.rule.id}`)).toEqual([
+      "laptop/c",
+      "laptop/b",
+      "tower/a",
+    ]);
+    expect(new Set(rows.map(grantKey)).size).toBe(3);
+  });
+
+  test("names the scope", () => {
+    expect(grantScope(grant("a", null, "2026-11-02T00:00:00Z"))).toBe("Always");
+    expect(grantScope(grant("a", "s-1", "2026-11-02T00:00:00Z"))).toBe("Session s-1");
   });
 });

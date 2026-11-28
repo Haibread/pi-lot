@@ -10,7 +10,7 @@ import {
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
-import { loadIdentity, Worker } from "@pi-lot/worker";
+import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
 import { CLOSE_INVALID, startServer } from "../src/server.ts";
@@ -104,10 +104,17 @@ async function startHub() {
   // Starts a real worker with its own key; approves it unless told not to.
   const startWorker = async (
     repo: string,
-    options: { approve?: boolean; name?: string; piVersion?: string } = {},
+    options: { approve?: boolean; name?: string; piVersion?: string; grants?: StoredGrant[] } = {},
   ) => {
     const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-worker-state-"));
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+    if (options.grants) {
+      const seeded = new WorkerStore(join(stateDir, "worker.db"));
+      for (const grant of options.grants) {
+        seeded.addGrant(grant);
+      }
+      seeded.close();
+    }
     const identity = loadIdentity(stateDir);
     const name = options.name ?? "dev-1";
     const launch = () => {
@@ -349,6 +356,48 @@ describe("hub server", () => {
           o.workstations.some((w) => !w.online && w.outbound === 0 && w.inbound === null),
       ),
     );
+  });
+
+  test("a workstation's grants reach the browsers, and a revocation from one reaches it", async () => {
+    const { signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const grants = () =>
+      received.findLast((o) => o.type === "workstations")?.workstations.find((w) => w.online)
+        ?.grants;
+    const stored = {
+      ruleId: "docker-run",
+      description: "run a docker container",
+      grantedAt: "2026-11-28T10:00:00.000Z",
+    };
+
+    const { worker, identity } = await startWorker(repo, { grants: [stored] });
+    await until(() => grants()?.length === 1);
+    expect(grants()).toEqual([
+      {
+        rule: { id: "docker-run", description: "run a docker container" },
+        sessionId: null,
+        grantedAt: "2026-11-28T10:00:00.000Z",
+      },
+    ]);
+
+    client.send(
+      JSON.stringify({
+        type: "approval.revoke",
+        publicKey: identity.publicKey,
+        ruleId: "docker-run",
+        sessionId: null,
+      }),
+    );
+    await until(() => grants()?.length === 0);
+    expect(worker.store.grants()).toEqual([]);
   });
 
   test("a reloaded client finds the earlier exchange", async () => {
