@@ -47,7 +47,7 @@ function CreateForm({
   );
 }
 
-function CreatedToken({
+export function CreatedToken({
   name,
   token,
   onDone,

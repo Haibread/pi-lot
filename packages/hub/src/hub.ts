@@ -8,6 +8,7 @@ import type {
   Feedback,
   HistoryEntry,
   PolicyApproval,
+  Proposal,
   ProposalAnswer,
   WorkerEvent,
 } from "@pi-lot/protocol";
@@ -41,6 +42,7 @@ import {
   type ChangeJournal,
   type PendingProposal,
   type ProposalEvent,
+  type ProposalResult,
   Proposals,
 } from "./proposals.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
@@ -394,11 +396,11 @@ export class Hub implements ChannelHub {
       }
       applied = restored.ok;
     } else {
-      conversation.send({
-        type: "error",
-        text: `A ${change.kind} is not applied from a proposal.`,
-      });
-      applied = false;
+      const done = this.#applyCredential(conversation, proposal);
+      if (!done.ok) {
+        conversation.send({ type: "error", text: `Could not apply it: ${done.error}.` });
+      }
+      applied = done.ok;
     }
     if (!applied) {
       this.proposals.failed(proposal.id);
@@ -409,6 +411,24 @@ export class Hub implements ChannelHub {
     this.#record("notice", null, text);
     conversation.send({ type: "notice", text });
     this.#pending.push(`The user applied proposal ${proposal.id}: ${proposal.summary}`);
+  }
+
+  #applyCredential(conversation: Conversation, proposal: Proposal): ProposalResult<null> {
+    const { change } = proposal;
+    const credentials = this.proposals.credentials;
+    if (credentials === null) {
+      return { ok: false, error: "this hub cannot change its credentials" };
+    }
+    switch (change.kind) {
+      case "workstation.accept":
+        return credentials.acceptWorkstation(change.code);
+      case "terminal.create":
+        return credentials.createTerminal(conversation.id, proposal.id, change.name);
+      case "passkey.remove":
+        return credentials.removePasskey(change.id);
+      default:
+        return { ok: false, error: `a ${change.kind} is not applied from a proposal` };
+    }
   }
 
   // The file is written, committed when it lives in the memory directory, then reloaded; a
@@ -432,7 +452,9 @@ export class Hub implements ChannelHub {
     await this.#memory
       .recordChange(`apply the owner's change to ${file} (proposal ${id})`)
       .catch((error: unknown) => log.error("memory.change.failed", { id, error }));
-    if (await this.#reload(conversation)) {
+    // The owner confirmed this change with a passkey: what it loosens, as shown, applies too.
+    const approved = pending.proposal.class === "passkey" ? pending.proposal.policies : [];
+    if (await this.#reload(conversation, approved)) {
       return true;
     }
     this.proposals.restore(pending);
@@ -1196,7 +1218,7 @@ export class Hub implements ChannelHub {
   }
 
   // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
-  async #reload(conversation: Conversation): Promise<boolean> {
+  async #reload(conversation: Conversation, approved: Proposal["policies"] = []): Promise<boolean> {
     if (this.#configFile === undefined) {
       conversation.send({ type: "error", text: "This hub has no configuration file to reload." });
       return false;
@@ -1225,7 +1247,7 @@ export class Hub implements ChannelHub {
     void this.backup?.runIfDue();
     this.#agent.setRules(rules);
     const policyVersion = await this.#memory.version(POLICY_FILE);
-    this.policies.configure(result.settings.policy, projects, policyVersion);
+    this.policies.configure(result.settings.policy, projects, policyVersion, approved);
     log.info("config.reloaded", { projects: projects.length, rulesFile, policyVersion });
     this.#toLive(this.#budgetOutput());
     this.releaseNotices();

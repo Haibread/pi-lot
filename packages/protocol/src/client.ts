@@ -164,6 +164,13 @@ export const ClientOutput = z.discriminatedUnion("type", [
   // Every proposal waiting for the owner, after each change.
   z.object({ type: z.literal("proposals"), proposals: z.array(Proposal) }),
   z.object({ type: z.literal("proposal.resolved"), id: ProposalId, outcome: ProposalOutcome }),
+  // Sent once, to the browser that applied the proposal that creates the token.
+  z.object({
+    type: z.literal("terminal.created"),
+    proposal: ProposalId,
+    name: z.string(),
+    token: z.string(),
+  }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
   z.object({

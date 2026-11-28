@@ -2,9 +2,10 @@ import type { Proposal, ProposalOutcome } from "@pi-lot/protocol";
 import { Lock, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ignoreEnter } from "./approval.tsx";
-import type { ResolvedProposal } from "./chat.ts";
+import type { CreatedTerminal, ResolvedProposal } from "./chat.ts";
 import { count, shortTime } from "./model.ts";
 import { href } from "./route.ts";
+import { CreatedToken } from "./terminals.tsx";
 import { Empty } from "./ui.tsx";
 
 export type ApplyProposal = (proposal: Proposal) => Promise<string | null>;
@@ -150,7 +151,15 @@ function ProposalSheet({ proposal, apply }: { proposal: Proposal; apply: ApplyPr
   );
 }
 
-function Settled({ resolved }: { resolved: ResolvedProposal }) {
+function Settled({
+  resolved,
+  created,
+  onSaved,
+}: {
+  resolved: ResolvedProposal;
+  created: CreatedTerminal | null;
+  onSaved: () => void;
+}) {
   return (
     <section className="sheet" aria-labelledby="h-proposal-settled">
       <div className="sheet-band">
@@ -163,6 +172,9 @@ function Settled({ resolved }: { resolved: ResolvedProposal }) {
         <h2 className="sheet-title" id="h-proposal-settled">
           {resolved.proposal.summary}
         </h2>
+        {created?.proposal === resolved.proposal.id ? (
+          <CreatedToken name={created.name} token={created.token} onDone={onSaved} />
+        ) : null}
         <div className="settled">
           <span>{PROPOSAL_OUTCOMES[resolved.outcome]}</span>
           <a className="btn btn-secondary" href={href("overview")}>
@@ -178,12 +190,16 @@ export function ProposalView({
   id,
   proposals,
   resolved,
+  created,
   apply,
+  onSaved,
 }: {
   id: string | null;
   proposals: Proposal[];
   resolved: ResolvedProposal[];
+  created: CreatedTerminal | null;
   apply: ApplyProposal;
+  onSaved: () => void;
 }) {
   const shown = proposals.find((p) => p.id === id) ?? null;
   const settled = shown ? null : (resolved.find((r) => r.proposal.id === id) ?? null);
@@ -209,7 +225,7 @@ export function ProposalView({
             {shown ? (
               <ProposalSheet key={`${shown.id}-${shown.hash}`} proposal={shown} apply={apply} />
             ) : settled ? (
-              <Settled resolved={settled} />
+              <Settled resolved={settled} created={created} onSaved={onSaved} />
             ) : (
               <Empty>This proposal is no longer pending. Ask the hub to propose it again.</Empty>
             )}

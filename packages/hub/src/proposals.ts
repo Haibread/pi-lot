@@ -55,6 +55,18 @@ export interface PendingProposal {
   noUndo: string | null;
 }
 
+// Who may reach the hub: the workstations, the passkeys and the terminal tokens. The server
+// holds them and provides this; without it, no change to them is proposed.
+export interface Credentials {
+  pendingWorkstation(code: string): { name: string } | null;
+  passkeys(): { id: string; createdAt: number }[];
+  terminalRefusal(name: string): string | null;
+  acceptWorkstation(code: string): ProposalResult<null>;
+  // The token goes to the browser of that conversation only, never to the hub's conversation.
+  createTerminal(conversationId: string, proposal: string, name: string): ProposalResult<null>;
+  removePasskey(id: string): ProposalResult<null>;
+}
+
 export type ProposalEvent =
   | { type: "proposed"; proposal: Proposal }
   | { type: "resolved"; id: string; outcome: ProposalOutcome };
@@ -171,6 +183,10 @@ function rawSection(text: string | null, path: string[]): Json | null {
   return (node as Json | undefined) ?? null;
 }
 
+function noFile(): Pick<Draft, "path" | "before" | "after" | "policies" | "inverse"> {
+  return { path: null, before: null, after: null, policies: [], inverse: null };
+}
+
 function snapshotLine(sign: "+" | "-", request: WaitingSnapshot): string {
   return `${sign} waiting: ${waitingTitle(request)} for ${request.workstations.join(" or ")}`;
 }
@@ -179,6 +195,7 @@ export class Proposals {
   // A change of class `passkey` is refused when proposed while this is off: no channel applies
   // one with a passkey.
   passkeyProposals = false;
+  credentials: Credentials | null = null;
   readonly #configFile: string | undefined;
   readonly #memoryDir: string;
   readonly #registry: Registry;
@@ -382,6 +399,14 @@ export class Proposals {
         return this.#waiting.get(change.id) ? null : `Request ${change.id} stopped waiting`;
       case "waiting.restore":
         return this.#waiting.get(change.request.id) ? `Request ${change.request.id} waits` : null;
+      case "workstation.accept":
+        return this.credentials?.pendingWorkstation(change.code)
+          ? null
+          : `No workstation waits with code ${change.code}`;
+      case "passkey.remove":
+        return this.credentials?.passkeys().some((p) => p.id === change.id)
+          ? null
+          : "The passkey was removed";
       default:
         return null;
     }
@@ -529,21 +554,62 @@ export class Proposals {
           },
         };
       }
-      case "workstation.accept":
+      case "workstation.accept": {
+        const workstation = this.credentials?.pendingWorkstation(change.code);
+        if (!workstation) {
+          return { ok: false, error: `no workstation waits with code ${change.code}` };
+        }
         return {
           ok: true,
           value: {
-            summary: `Accept the workstation whose code is ${change.code}.`,
-            path: null,
-            before: null,
-            after: null,
-            diff: `+ workstation ${change.code}`,
-            widens: ["a new workstation may connect and run sessions"],
-            policies: [],
-            inverse: null,
+            ...noFile(),
+            summary: `Accept the workstation ${workstation.name}, whose code is ${change.code}.`,
+            diff: `+ workstation ${workstation.name} (code ${change.code})`,
+            widens: [`${workstation.name} may connect and run sessions`],
             noUndo: "a workstation is revoked from Machines",
           },
         };
+      }
+      case "terminal.create": {
+        const refused =
+          this.credentials === null
+            ? "this hub has no terminal tokens"
+            : this.credentials.terminalRefusal(change.name);
+        if (refused !== null) {
+          return { ok: false, error: refused };
+        }
+        return {
+          ok: true,
+          value: {
+            ...noFile(),
+            summary: `Create a terminal token named ${change.name}.`,
+            diff: `+ terminal token ${change.name}`,
+            widens: ["whoever holds the token follows and messages your sessions"],
+            noUndo: "a terminal token is revoked from Machines",
+          },
+        };
+      }
+      case "passkey.remove": {
+        const passkeys = this.credentials?.passkeys() ?? [];
+        const passkey = passkeys.find((p) => p.id === change.id);
+        if (!passkey) {
+          return { ok: false, error: "no passkey has this id" };
+        }
+        if (passkeys.length === 1) {
+          return { ok: false, error: "the last passkey cannot be removed" };
+        }
+        const added = new Date(passkey.createdAt).toISOString().slice(0, 10);
+        return {
+          ok: true,
+          value: {
+            ...noFile(),
+            summary: `Remove the passkey ${change.id.slice(0, 8)}, added ${added}.`,
+            diff: `- passkey ${change.id.slice(0, 8)}, added ${added}`,
+            widens: ["it changes the passkeys that sign in to the hub"],
+            noUndo: "a passkey is added again from the browser that holds it",
+          },
+        };
+      }
     }
   }
 

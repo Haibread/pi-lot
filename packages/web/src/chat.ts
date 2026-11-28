@@ -32,6 +32,13 @@ export interface ResolvedProposal {
   outcome: ProposalOutcome;
 }
 
+// A terminal token a proposal created, held only until the owner says it is saved.
+export interface CreatedTerminal {
+  proposal: string;
+  name: string;
+  token: string;
+}
+
 export interface ResolvedApproval {
   approval: ClientApproval;
   outcome: ApprovalOutcome;
@@ -51,6 +58,7 @@ export interface ChatState {
   proposals: Proposal[];
   // What became of the proposals the page saw leave, newest first.
   resolvedProposals: ResolvedProposal[];
+  createdTerminal: CreatedTerminal | null;
   budget: ClientBudget | null;
   // The followed session's activity, as the hub relays it.
   activity: ClientActivity | null;
@@ -65,7 +73,8 @@ export type ChatAction =
   | { type: "received"; output: ClientOutput }
   | { type: "rated"; id: number; feedback: Feedback | null }
   | { type: "connection"; connected: boolean }
-  | { type: "chat"; open: boolean };
+  | { type: "chat"; open: boolean }
+  | { type: "token.saved" };
 
 export const initialChat: ChatState = {
   entries: [],
@@ -77,6 +86,7 @@ export const initialChat: ChatState = {
   policies: [],
   proposals: [],
   resolvedProposals: [],
+  createdTerminal: null,
   budget: null,
   activity: null,
   waiting: 0,
@@ -129,6 +139,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...withEntry(state, { kind: "user", text: action.text }),
         waiting: state.waiting + 1,
       };
+    case "token.saved":
+      return { ...state, createdTerminal: null };
     case "rated":
       return {
         ...state,
@@ -184,6 +196,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             proposals: state.proposals.filter((p) => p.id !== output.id),
             resolvedProposals: [{ proposal, outcome: output.outcome }, ...state.resolvedProposals],
           };
+        }
+        case "terminal.created": {
+          const { proposal, name, token } = output;
+          return { ...state, createdTerminal: { proposal, name, token } };
         }
         case "budget":
           return { ...state, budget: output.budget };

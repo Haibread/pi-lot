@@ -344,10 +344,11 @@ export class Auth {
   }
 
   removePasskey(cookieHeader: string | null, id: string): ChangeResult {
-    const refused = this.#unconfirmed(cookieHeader);
-    if (refused) {
-      return refused;
-    }
+    return this.#unconfirmed(cookieHeader) ?? this.removeConfirmedPasskey(id);
+  }
+
+  // For a change whose fresh confirmation the caller already spent (`takeConfirmation`).
+  removeConfirmedPasskey(id: string): ChangeResult {
     const outcome = this.#store.removePasskey(id);
     if (outcome === "last") {
       return { ok: false, reason: "last", error: "The last passkey cannot be removed." };
@@ -367,6 +368,14 @@ export class Auth {
   // The passkey that opened a valid session, which a terminal token it creates is bound to.
   sessionPasskey(cookieHeader: string | null): string | null {
     return this.#session(cookieHeader)?.passkeyId ?? null;
+  }
+
+  passkeyOfSession(sessionId: string): string | null {
+    return this.#store.webSession(sessionId)?.passkeyId ?? null;
+  }
+
+  passkeyList(): { id: string; createdAt: number }[] {
+    return this.#store.passkeys().map(({ id, createdAt }) => ({ id, createdAt }));
   }
 
   sessionCookie(token: string): string {

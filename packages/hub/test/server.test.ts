@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -43,7 +43,7 @@ function freePort(): number {
   return port;
 }
 
-async function startHub() {
+async function startHub(options: { configFile?: string } = {}) {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
   const store = new Store(":memory:");
@@ -52,6 +52,7 @@ async function startHub() {
     agent: scripted.agent,
     memory: scripted.memory,
     history: store,
+    ...options,
   });
   const port = freePort();
   const origin = `http://localhost:${port}`;
@@ -84,6 +85,7 @@ async function startHub() {
       agent: scripted.agent,
       memory: scripted.memory,
       history: store,
+      ...options,
     });
     server = serve();
   };
@@ -169,6 +171,7 @@ async function startHub() {
     connect,
     workstations,
     terminals,
+    db: store,
     port,
     startWorker,
     stopServer,
@@ -1470,5 +1473,210 @@ describe("proposals", () => {
     await until(() => confirms.length === 2);
     expect(confirms[1]?.()).toBe(true);
     expect(confirms[1]?.()).toBe(false);
+  });
+});
+
+describe("changes that widen what agents can do", () => {
+  // A browser signed in as the owner, with what the hub sent it.
+  async function owner(hub: Hub_) {
+    const cookie = await hub.signIn();
+    const received: ClientOutput[] = [];
+    const client = hub.connect(cookie);
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const confirm = async () => {
+      const asOwner = { Cookie: cookie };
+      const options = await ceremony(hub.post("/auth/confirm/options", {}, asOwner));
+      const passkey = hub.passkeys[0] as SoftPasskey;
+      await hub.post("/auth/confirm", { response: passkey.authenticate(options) }, asOwner);
+    };
+    const errors = () => received.filter((o) => o.type === "error").map((o) => o.text);
+    return { cookie, client, received, confirm, errors };
+  }
+
+  function proposed(hub: Hub_, change: unknown) {
+    const result = hub.hub.proposals.propose(change);
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    expect(result.value.class).toBe("passkey");
+    return result.value;
+  }
+
+  test("a widening change applies only after a fresh passkey, never from a terminal or Discord", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const proposal = proposed(hub, { kind: "terminal.create", name: "laptop" });
+    const apply = { type: "proposal.apply", id: proposal.id, hash: proposal.hash };
+    const count = () => hub.db.terminals().length;
+
+    browser.client.send(JSON.stringify(apply));
+    await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
+    expect(count()).toBe(0);
+
+    const discord: string[] = [];
+    hub.hub.applyProposal(
+      {
+        id: "discord:owner",
+        channel: "discord",
+        capabilities: { live: false },
+        send: (output) => {
+          if (output.type === "error") {
+            discord.push(output.text);
+          }
+        },
+      } as Parameters<Hub["applyProposal"]>[0],
+      { id: proposal.id, hash: proposal.hash },
+    );
+    expect(discord[0]).toStartWith("Confirm with your passkey");
+    expect(count()).toBe(0);
+
+    await browser.confirm();
+    browser.client.send(JSON.stringify(apply));
+    await until(() => browser.received.some((o) => o.type === "terminal.created"));
+    expect(count()).toBe(1);
+    const created = browser.received.find((o) => o.type === "terminal.created");
+    expect(created).toMatchObject({ proposal: proposal.id, name: "laptop" });
+    await until(() =>
+      browser.received.some(
+        (o) => o.type === "proposal.resolved" && o.id === proposal.id && o.outcome === "applied",
+      ),
+    );
+    // The token is shown to this browser once and never written to the conversation.
+    const token = created?.type === "terminal.created" ? created.token : "";
+    expect(JSON.stringify(hub.db.recent(50))).not.toContain(token);
+
+    // The token's terminal cannot apply one either, even after the owner's passkey.
+    const second = proposed(hub, { kind: "terminal.create", name: "desk" });
+    const terminal = openTerminal(hub.port, token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    await browser.confirm();
+    terminal.socket.send(
+      JSON.stringify({ type: "proposal.apply", id: second.id, hash: second.hash }),
+    );
+    await until(() =>
+      terminal.received.some(
+        (o) => o.type === "error" && o.text.startsWith("Confirm with your passkey"),
+      ),
+    );
+    expect(count()).toBe(1);
+  });
+
+  test("a confirmation is spent by one change: the next one asks for the passkey again", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const first = proposed(hub, { kind: "terminal.create", name: "one" });
+    const second = proposed(hub, { kind: "terminal.create", name: "two" });
+    await browser.confirm();
+    browser.client.send(JSON.stringify({ type: "proposal.apply", id: first.id, hash: first.hash }));
+    await until(() => hub.db.terminals().length === 1);
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: second.id, hash: second.hash }),
+    );
+    await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
+    expect(hub.db.terminals().map((t) => t.name)).toEqual(["one"]);
+    expect(hub.hub.proposals.get(second.id)).toBeDefined();
+  });
+
+  test("the link sent to the channel opens the page and applies nothing", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const proposal = proposed(hub, { kind: "terminal.create", name: "laptop" });
+    const link = new URL(`/#proposal/${proposal.id}`, hub.server.url);
+    expect((await fetch(link)).status).toBe(200);
+    expect((await fetch(link, { headers: { Cookie: browser.cookie } })).status).toBe(200);
+    expect(hub.hub.proposals.get(proposal.id)).toBeDefined();
+    expect(hub.db.terminals()).toEqual([]);
+  });
+
+  test("a workstation the agent proposes to accept connects once the passkey confirms", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { identity } = await hub.startWorker(repo, { approve: false, name: "orion" });
+    const code = hub.workstations.list().find((w) => w.publicKey === identity.publicKey)?.code;
+    const proposal = proposed(hub, { kind: "workstation.accept", code });
+    expect(proposal.summary).toContain("orion");
+
+    await browser.confirm();
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: proposal.id, hash: proposal.hash }),
+    );
+    await until(() => hub.registry.workers.get("orion")?.online === true, 10_000);
+  });
+
+  test("a passkey the agent proposes to remove goes once the passkey confirms", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const asOwner = { Cookie: browser.cookie };
+    await browser.confirm();
+    const addOptions = await ceremony(hub.post("/auth/passkeys/options", {}, asOwner));
+    const second = new SoftPasskey(hub.origin);
+    await hub.post("/auth/passkeys", { response: second.register(addOptions) }, asOwner);
+    // Adding it took a confirmation of its own, which must not carry over to the removal.
+    hub.auth.takeConfirmation(hub.auth.sessionId(browser.cookie) ?? "");
+    const removed = second.id;
+    const proposal = proposed(hub, { kind: "passkey.remove", id: removed });
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: proposal.id, hash: proposal.hash }),
+    );
+    await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
+    expect(hub.auth.passkeyList()).toHaveLength(2);
+
+    await browser.confirm();
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: proposal.id, hash: proposal.hash }),
+    );
+    await until(() => hub.auth.passkeyList().length === 1);
+    expect(hub.auth.passkeyList()[0]?.id).not.toBe(removed);
+    expect(hub.hub.proposals.propose({ kind: "passkey.remove", id: "nope" }).ok).toBe(false);
+  });
+
+  test("a loosened policy and a new backup recipient apply only with the passkey, the loosening at once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-config-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const configFile = join(dir, "hub.yaml");
+    const recipient = (c: string) => `age1${c.repeat(58)}`;
+    writeFileSync(configFile, `backup:\n  directory: ${dir}\n  recipient: ${recipient("q")}\n`);
+    const hub = await startHub({ configFile });
+    const policyFile = join(hub.memory.dir, "policy.yaml");
+    writeFileSync(
+      policyFile,
+      "base:\n  rules:\n    - id: docker\n      command: docker\n      description: run docker\n",
+    );
+    hub.hub.policies.configure(PolicyFile.parse({ base: { rules: [DOCKER_RULE] } }), [], "v1");
+    const browser = await owner(hub);
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { worker } = await hub.startWorker(repo);
+    const rules = () => worker.policy.current.policy.base.rules.map((r) => r.id);
+    await until(() => rules().length === 1);
+
+    const backup = proposed(hub, {
+      kind: "config",
+      section: "backup",
+      value: { directory: dir, recipient: recipient("z") },
+    });
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: backup.id, hash: backup.hash }),
+    );
+    await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
+    expect(readFileSync(configFile, "utf8")).toContain(recipient("q"));
+
+    const loosen = proposed(hub, { kind: "policy", scope: { kind: "base" }, value: null });
+    expect(loosen.policies.map((p) => p.workstation)).toEqual(["dev-1"]);
+    await browser.confirm();
+    browser.client.send(
+      JSON.stringify({ type: "proposal.apply", id: loosen.id, hash: loosen.hash }),
+    );
+    await until(() => rules().length === 0, 10_000);
+    expect(readFileSync(policyFile, "utf8")).not.toContain("docker");
+    expect(hub.hub.policies.pending()).toEqual([]);
+    expect(browser.errors().filter((e) => !e.startsWith("Confirm with your passkey"))).toEqual([]);
   });
 });

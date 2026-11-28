@@ -169,12 +169,19 @@ export class Policies {
     this.#listeners.push(listener);
   }
 
-  configure(file: PolicyFile, projects: readonly Project[], version: string | null): void {
+  // `approved` names the policies the owner confirmed with a passkey before this file was
+  // written: a loosening to exactly one of them is sent with its approval instead of waiting.
+  configure(
+    file: PolicyFile,
+    projects: readonly Project[],
+    version: string | null,
+    approved: readonly { workstation: string; to: string }[] = [],
+  ): void {
     this.#file = file;
     this.#projects = projects;
     this.#version = version;
     for (const name of this.#expected.keys()) {
-      this.#reconcile(name);
+      this.#reconcile(name, approved.find((a) => a.workstation === name)?.to ?? null);
     }
     this.#changed();
   }
@@ -260,7 +267,7 @@ export class Policies {
     }));
   }
 
-  #reconcile(workstation: string): void {
+  #reconcile(workstation: string, approvedTo: string | null = null): void {
     const current = this.#expected.get(workstation);
     if (!current) {
       return;
@@ -290,6 +297,15 @@ export class Policies {
       } else {
         this.#send(workstation, { policy: strictest, version: this.#version, approval: null });
         from = applied(strictest, this.#version);
+      }
+    }
+    if (approvedTo === to && found.length === 0) {
+      const approval = { workstation, from: from.hash, to };
+      if (this.#send(workstation, { policy: desired, version: this.#version, approval })) {
+        log.info("policy.approved", { worker: workstation, version: this.#version });
+        this.#pending.delete(workstation);
+        this.#refused.delete(workstation);
+        return;
       }
     }
     // Once the hardening part is applied, the next report shows only the loosening: the sheet

@@ -96,6 +96,54 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       .list()
       .filter((w) => w.status === "approved")
       .map((w) => w.name);
+  // A change to who may reach the hub is proposed by the agent and applied, after the owner's
+  // passkey, through the same checks as the routes and the inputs that make it by hand.
+  hub.proposals.credentials = {
+    pendingWorkstation: (code) => {
+      const workstation = workstations
+        .list()
+        .find((w) => w.status === "pending" && w.code === code);
+      return workstation ? { name: workstation.name } : null;
+    },
+    passkeys: () => auth.passkeyList(),
+    terminalRefusal: (name) => terminals.refusal(name),
+    acceptWorkstation: (code) => {
+      const workstation = workstations
+        .list()
+        .find((w) => w.status === "pending" && w.code === code);
+      if (!workstation) {
+        return { ok: false, error: `no workstation waits with code ${code}` };
+      }
+      const decided = workstations.decide(workstation.publicKey, "approve");
+      return decided.ok ? { ok: true, value: null } : decided;
+    },
+    createTerminal: (conversationId, proposal, name) => {
+      const socket = [...clientSockets].find(
+        (s) => s.data.kind === "client" && s.data.conversation?.id === conversationId,
+      );
+      const passkey =
+        socket?.data.kind === "client" ? auth.passkeyOfSession(socket.data.session) : null;
+      if (!socket || passkey === null) {
+        return { ok: false, error: "only a signed-in browser creates a terminal token" };
+      }
+      const created = terminals.create(name, passkey);
+      if (!created.ok) {
+        return created;
+      }
+      sendClient(socket, {
+        type: "terminal.created",
+        proposal,
+        name: created.terminal.name,
+        token: created.token,
+      });
+      return { ok: true, value: null };
+    },
+    removePasskey: (id) => {
+      const removed = auth.removeConfirmedPasskey(id);
+      return removed.ok ? { ok: true, value: null } : { ok: false, error: removed.error };
+    },
+  };
+  hub.proposals.passkeyProposals = true;
   const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
     socket.send(encodeEnvelope(command.type, command.body));
   };

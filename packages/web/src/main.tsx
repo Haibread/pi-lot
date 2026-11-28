@@ -225,7 +225,9 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           id={route.id}
           proposals={state.proposals}
           resolved={state.resolvedProposals}
+          created={state.createdTerminal}
           apply={applyProposal}
+          onSaved={() => dispatch({ type: "token.saved" })}
         />
       );
       break;

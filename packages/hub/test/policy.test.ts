@@ -187,6 +187,30 @@ describe("Policies", () => {
     expect(policies.pending()).toEqual([]);
   });
 
+  test("a loosening the owner confirmed before the file changed is sent with its approval", () => {
+    const { policies, sent, alerts } = setup();
+    policies.reported("laptop", applied(DEFAULT_POLICY, null));
+    const to = policyHash(resolvePolicy(LOOSER, [], "laptop"));
+    policies.configure(LOOSER, [], "abc1234", [{ workstation: "laptop", to }]);
+    expect(sent).toEqual([
+      {
+        policy: resolvePolicy(LOOSER, [], "laptop"),
+        version: "abc1234",
+        approval: { workstation: "laptop", from: policyHash(DEFAULT_POLICY), to },
+      },
+    ]);
+    expect(policies.pending()).toEqual([]);
+    expect(alerts).toEqual([]);
+  });
+
+  test("a confirmed loosening to another policy than the one the file gives waits", () => {
+    const { policies, sent } = setup();
+    policies.reported("laptop", applied(DEFAULT_POLICY, null));
+    policies.configure(LOOSER, [], "abc1234", [{ workstation: "laptop", to: "0".repeat(64) }]);
+    expect(sent).toEqual([]);
+    expect(policies.pending()).toHaveLength(1);
+  });
+
   test("applies the hardening part of a mixed change at once and holds the rest", () => {
     const { policies, sent } = setup();
     policies.reported("laptop", applied(DEFAULT_POLICY, null));
