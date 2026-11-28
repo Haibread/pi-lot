@@ -311,18 +311,40 @@ describe("Memory and a hostile or broken repository", () => {
     expect(log(dir)).toEqual(["pi-lot hub|write the hub's note"]);
   });
 
+  test("never signs, whatever signing program the repository names", async () => {
+    const dir = tempDir();
+    const memory = await Memory.open(dir);
+    const marker = join(tempDir(), "ran");
+    const signer = join(tempDir(), "sign.sh");
+    writeFileSync(signer, `#!/bin/sh\ntouch ${marker}\nexit 1\n`, { mode: 0o755 });
+    git(dir, "config", "commit.gpgsign", "true");
+    git(dir, "config", "gpg.program", signer);
+    git(dir, "config", "gpg.ssh.program", signer);
+    expect(await memory.writeNote(null, "note")).toMatchObject({ ok: true });
+    expect(existsSync(marker)).toBe(false);
+    expect(log(dir)).toEqual(["pi-lot hub|write the hub's note"]);
+  });
+
   test("gives up on a git that hangs, and puts the note back", async () => {
     const dir = tempDir();
     const memory = await Memory.open(dir, { gitTimeoutMs: 300 });
     await memory.writeNote(null, "before");
-    const gpg = join(tempDir(), "gpg.sh");
-    writeFileSync(gpg, "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
-    git(dir, "config", "commit.gpgsign", "true");
-    git(dir, "config", "gpg.program", gpg);
-    const started = Date.now();
-    const result = await memory.writeNote(null, "after");
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(result).toEqual({ ok: false, error: "git commit did not finish within 0.3s" });
+    const bin = tempDir();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = commit ] && exec sleep 30; done\nexec ${Bun.which("git")} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      const started = Date.now();
+      const result = await memory.writeNote(null, "after");
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(result).toEqual({ ok: false, error: "git commit did not finish within 0.3s" });
+    } finally {
+      process.env.PATH = path;
+    }
     expect(await memory.readNote(null)).toBe("before\n");
   });
 

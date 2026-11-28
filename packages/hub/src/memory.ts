@@ -23,10 +23,12 @@ const CUT = "\n… (cut: read_note has the whole note)";
 
 // The hub commits unattended, so the owner's global and system git configuration stays out:
 // a global `commit.gpgsign` would wait on a pinentry nobody answers, and a global hooks path
-// or template could run anything on each note. In the repository's own configuration, no
-// program runs either: no hook, no fsmonitor and (see `#filterOverrides`) no clean, smudge or
-// process filter. Anything else it sets still applies, under a timeout.
+// or template could run anything on each note. The repository's own configuration cannot
+// start a program either: no hook, no fsmonitor, no signing program (the hub's commits are
+// unsigned) and (see `#filterOverrides`) no clean, smudge or process filter. Anything else it
+// sets still applies, under a timeout.
 const SAFE_CONFIG: Record<string, string> = {
+  "commit.gpgsign": "false",
   "core.fsmonitor": "false",
   "core.hooksPath": "/dev/null",
 };
