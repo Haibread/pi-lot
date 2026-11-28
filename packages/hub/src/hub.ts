@@ -30,6 +30,10 @@ export const RELOAD_COMMAND = "/reload";
 interface HeldNotice {
   text: string;
   to: "last" | "live" | "all";
+  // A session's notice goes to its own conversation when it has one.
+  sessionId?: string;
+  // The session's result, shown after the notice in that conversation.
+  result?: string;
 }
 
 // What a newly connected live conversation is shown of the earlier exchange.
@@ -120,6 +124,10 @@ export class Hub implements ChannelHub {
   #activity = new ActivityLog();
   // The session each live conversation shows, by conversation id.
   #following = new Map<string, string>();
+  // The conversation each session has of its own, by session id, and the one whose turn is
+  // running: a session started in that turn is given a place by it.
+  #sessionConversations = new Map<string, Conversation>();
+  #turnConversation: Conversation | null = null;
 
   constructor(options: {
     router: Router;
@@ -131,6 +139,7 @@ export class Hub implements ChannelHub {
     archive?: Archive;
   }) {
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
+    options.router.started = (session) => this.#sessionStarted(session);
     this.#history = options.history;
     this.#archive = options.archive;
     this.router = options.router;
@@ -268,6 +277,30 @@ export class Hub implements ChannelHub {
     void this.#drain();
   }
 
+  #sessionStarted(session: SessionRecord): void {
+    const place = this.#turnConversation?.openSession?.({
+      sessionId: session.sessionId,
+      label: session.label,
+      cwd: session.cwd,
+      worker: session.worker,
+    });
+    if (place) {
+      this.#sessionConversations.set(session.sessionId, place);
+    }
+  }
+
+  sendToSession(conversation: Conversation, sessionId: string, text: string): void {
+    if (text.trim() === "") {
+      return;
+    }
+    const result = this.registry.sendToSession(sessionId, text);
+    if (!result.ok) {
+      conversation.send({ type: "error", text: result.error });
+      return;
+    }
+    log.info("session.send", { sessionId, channel: conversation.channel });
+  }
+
   idle(): Promise<void> {
     return this.#idle;
   }
@@ -369,13 +402,17 @@ export class Hub implements ChannelHub {
     switch (event.type) {
       case "session.finished":
         this.#archiveResult(session, "finished", event.body.excerpt);
-        this.#notify(`Session ${sessionName(session)} on ${worker} finished.`);
+        this.#notify(`Session ${sessionName(session)} on ${worker} finished.`, {
+          sessionId: session.sessionId,
+          result: event.body.excerpt,
+        });
         this.#pending.push(untrusted(`session ${session.sessionId} result`, event.body.excerpt));
         break;
       case "session.interrupted":
         this.#archiveResult(session, "interrupted", event.body.reason);
         this.#notify(
           `Session ${sessionName(session)} on ${worker} was interrupted: ${event.body.reason}.`,
+          { sessionId: session.sessionId },
         );
         this.#pending.push(
           untrusted(`session ${session.sessionId} interrupted`, event.body.reason),
@@ -383,7 +420,9 @@ export class Hub implements ChannelHub {
         break;
       case "session.error":
         this.#archiveResult(session, "error", event.body.message);
-        this.#notify(`Session ${sessionName(session)} on ${worker} failed: ${event.body.message}`);
+        this.#notify(`Session ${sessionName(session)} on ${worker} failed: ${event.body.message}`, {
+          sessionId: session.sessionId,
+        });
         this.#pending.push(untrusted(`session ${session.sessionId} error`, event.body.message));
         break;
       default:
@@ -538,8 +577,8 @@ export class Hub implements ChannelHub {
     this.#history?.append({ at: Date.now(), kind, channel, text });
   }
 
-  #notify(text: string): void {
-    this.#deliver({ text, to: "last" });
+  #notify(text: string, session?: { sessionId: string; result?: string }): void {
+    this.#deliver({ text, to: "last", ...session });
   }
 
   // During quiet hours a notice waits in memory for their end; approvals never come through
@@ -553,8 +592,17 @@ export class Hub implements ChannelHub {
     this.#send(notice);
   }
 
-  #send({ text, to }: HeldNotice): void {
+  #send({ text, to, sessionId, result }: HeldNotice): void {
     this.#record("notice", null, text);
+    const own = sessionId === undefined ? undefined : this.#sessionConversations.get(sessionId);
+    if (own) {
+      own.send({ type: "notice", text });
+      if (result !== undefined && result.trim() !== "") {
+        own.send({ type: "reply", text: result });
+      }
+      log.info("notice", { text, conversations: 1, sessionId });
+      return;
+    }
     const last = this.#last();
     const targets =
       to === "last" && last
@@ -730,6 +778,7 @@ export class Hub implements ChannelHub {
     }
     const started = performance.now();
     this.router.designate(designation?.workstation ?? null);
+    this.#turnConversation = turn.conversation;
     try {
       const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
       this.#record("reply", turn.conversation.channel, reply);
@@ -743,6 +792,7 @@ export class Hub implements ChannelHub {
       log.error("turn.failed", { conversation: turn.conversation.id, error });
       turn.conversation.send({ type: "error", text: "The hub could not answer this message." });
     } finally {
+      this.#turnConversation = null;
       this.router.designate(null);
     }
   }
