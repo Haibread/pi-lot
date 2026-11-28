@@ -9,6 +9,7 @@ import {
   fitReply,
   type OutboundFile,
   type Output,
+  type StartedSession,
 } from "../channel.ts";
 import { log } from "../log.ts";
 
@@ -39,6 +40,8 @@ export interface DiscordOutgoing {
 
 export interface DiscordMessage {
   channelId: string;
+  // The channel a thread was started in, null outside a thread.
+  parentId: string | null;
   direct: boolean;
   authorId: string;
   content: string;
@@ -63,6 +66,8 @@ export interface DiscordGateway {
   stop: () => Promise<void>;
   send: (channelId: string, message: DiscordOutgoing) => Promise<string>;
   edit: (channelId: string, messageId: string, message: DiscordOutgoing) => Promise<void>;
+  // Starts a thread in a server channel and returns its id.
+  createThread: (channelId: string, name: string) => Promise<string>;
 }
 
 interface ShownApproval {
@@ -195,6 +200,14 @@ export function approvalMessage(approval: ClientApproval): DiscordOutgoing {
   return { content, buttons, files: [] };
 }
 
+const THREAD_NAME_MAX = 100;
+
+function threadName(session: StartedSession): string {
+  const topic = session.label ?? session.cwd.split("/").filter(Boolean).at(-1) ?? "session";
+  const name = `${topic} · ${session.sessionId}`.replace(/\s+/g, " ");
+  return name.length > THREAD_NAME_MAX ? `${name.slice(0, THREAD_NAME_MAX - 1)}…` : name;
+}
+
 export class DiscordChannel {
   #hub: ChannelHub;
   #gateway: DiscordGateway;
@@ -203,6 +216,8 @@ export class DiscordChannel {
   #conversations = new Map<string, Conversation>();
   #approvals = new Map<string, ShownApproval[]>();
   #order = new Map<string, Promise<unknown>>();
+  // The sessions that have a thread of their own, by thread id.
+  #sessionThreads = new Map<string, { sessionId: string; conversation: Conversation }>();
   #onStatus: (available: boolean) => void;
   #retry: { initialMs: number; maxMs: number };
   #stopped = new AbortController();
@@ -256,14 +271,20 @@ export class DiscordChannel {
     await this.#gateway.stop();
   }
 
-  // The owner, in a direct message or a configured channel: anything else is ignored
-  // without a reply, so session output never shows where others can read it.
-  #accepts(userId: string, channelId: string, direct: boolean): boolean {
-    return userId === this.#ownerId && (direct || this.#channelIds.has(channelId));
+  // The owner, in a direct message or a configured channel, or in a thread of one: a thread
+  // takes its parent's authorization. Anything else is ignored without a reply, so session
+  // output never shows where others can read it.
+  #accepts(userId: string, channelId: string, parentId: string | null, direct: boolean): boolean {
+    return (
+      userId === this.#ownerId &&
+      (direct ||
+        this.#channelIds.has(channelId) ||
+        (parentId !== null && this.#channelIds.has(parentId)))
+    );
   }
 
   #message(message: DiscordMessage): void {
-    if (!this.#accepts(message.authorId, message.channelId, message.direct)) {
+    if (!this.#accepts(message.authorId, message.channelId, message.parentId, message.direct)) {
       log.debug("discord.message.ignored", { channel: message.channelId });
       return;
     }
@@ -271,7 +292,22 @@ export class DiscordChannel {
       channel: message.channelId,
       attachments: message.attachments.length,
     });
-    this.#hub.receive(this.#conversation(message.channelId), {
+    const own = this.#sessionThreads.get(message.channelId);
+    if (own) {
+      if (message.attachments.length > 0) {
+        own.conversation.send({
+          type: "notice",
+          text: "Attachments are not read: the session takes text.",
+        });
+      }
+      this.#hub.sendToSession(own.conversation, own.sessionId, message.content);
+      return;
+    }
+    const conversation = this.#conversation(
+      message.channelId,
+      !message.direct && message.parentId === null,
+    );
+    this.#hub.receive(conversation, {
       channel: "discord",
       user: message.authorId,
       text: message.content,
@@ -283,7 +319,7 @@ export class DiscordChannel {
   }
 
   async #click(click: DiscordClick): Promise<void> {
-    if (!this.#accepts(click.userId, click.channelId, click.direct)) {
+    if (!this.#accepts(click.userId, click.channelId, null, click.direct)) {
       log.debug("discord.click.ignored", { channel: click.channelId });
       return;
     }
@@ -292,7 +328,7 @@ export class DiscordChannel {
     } catch (error) {
       log.warning("discord.click.ack_failed", { channel: click.channelId, error });
     }
-    const conversation = this.#conversation(click.channelId);
+    const conversation = this.#conversation(click.channelId, false);
     if (click.customId.startsWith("choice:")) {
       this.#hub.receive(conversation, {
         channel: "discord",
@@ -310,7 +346,9 @@ export class DiscordChannel {
     this.#hub.answerApproval(conversation, answer);
   }
 
-  #conversation(channelId: string): Conversation {
+  // A server channel's conversation gives the sessions it starts a thread each; a direct
+  // message cannot hold threads, and a thread cannot hold another.
+  #conversation(channelId: string, threads: boolean): Conversation {
     let conversation = this.#conversations.get(channelId);
     if (!conversation) {
       conversation = {
@@ -318,6 +356,7 @@ export class DiscordChannel {
         channel: "discord",
         capabilities: DISCORD_CAPABILITIES,
         send: (output) => this.#send(channelId, output),
+        ...(threads ? { openSession: (session) => this.#openThread(channelId, session) } : {}),
       };
       this.#conversations.set(channelId, conversation);
       this.#hub.connect(conversation);
@@ -325,17 +364,35 @@ export class DiscordChannel {
     return conversation;
   }
 
-  #send(channelId: string, output: Output): void {
+  // The thread is started in the channel's own order of messages, so what the session
+  // sends first lands in it. Where Discord refuses the thread, the session's output goes to
+  // the channel instead.
+  #openThread(channelId: string, session: StartedSession): Conversation {
+    let threadId: string | null = null;
+    const conversation: Conversation = {
+      id: `discord:session:${session.sessionId}`,
+      channel: "discord",
+      capabilities: DISCORD_CAPABILITIES,
+      send: (output) => this.#send(channelId, output, () => threadId ?? channelId),
+    };
+    void this.#inOrder(channelId, async () => {
+      threadId = await this.#gateway.createThread(channelId, threadName(session));
+      this.#sessionThreads.set(threadId, { sessionId: session.sessionId, conversation });
+    });
+    return conversation;
+  }
+
+  #send(channelId: string, output: Output, to: () => string = () => channelId): void {
     switch (output.type) {
       case "reply":
-        void this.#post(channelId, replyMessage(output));
+        void this.#post(channelId, replyMessage(output), to);
         break;
       case "notice":
       case "error":
-        void this.#post(channelId, text(escapeMarkdown(output.text)));
+        void this.#post(channelId, text(escapeMarkdown(output.text)), to);
         break;
       case "queued":
-        void this.#post(channelId, text(`Queued, position ${output.position}.`));
+        void this.#post(channelId, text(`Queued, position ${output.position}.`), to);
         break;
       case "approval": {
         const message = approvalMessage(output.approval);
@@ -382,8 +439,12 @@ export class DiscordChannel {
     }
   }
 
-  #post(channelId: string, message: DiscordOutgoing): Promise<string | null> {
-    return this.#inOrder(channelId, () => this.#gateway.send(channelId, message));
+  #post(
+    channelId: string,
+    message: DiscordOutgoing,
+    to: () => string = () => channelId,
+  ): Promise<string | null> {
+    return this.#inOrder(channelId, () => this.#gateway.send(to(), message));
   }
 
   // Messages to one channel go out one at a time, in the order the hub produced them.

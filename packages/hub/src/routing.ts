@@ -40,6 +40,8 @@ export class Router {
   readonly budget: Budget;
   #projects: Project[];
   #designated: string | null = null;
+  // Called with each session the hub's tools start.
+  started: (session: SessionRecord) => void = () => {};
 
   constructor(registry: Registry, projects: Project[] = [], budget = new Budget()) {
     this.registry = registry;
@@ -114,7 +116,11 @@ export class Router {
       readOnly: request.readOnly === true,
       baseBranch: project?.baseBranch,
     });
-    return result.ok ? { ok: true, value: { session: result.value, skipped } } : result;
+    if (!result.ok) {
+      return result;
+    }
+    this.started(result.value);
+    return { ok: true, value: { session: result.value, skipped } };
   }
 
   // The reason a session may not start on this workstation, written for the hub's LLM to relay.

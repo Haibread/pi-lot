@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Conversation, Output } from "../src/channel.ts";
 import {
   approvalButtonId,
@@ -25,12 +25,15 @@ const OTHER = "200000000000000002";
 
 interface Where {
   channelId?: string;
+  parentId?: string;
   direct?: boolean;
 }
 
 class FakeGateway implements DiscordGateway {
   sent: { channelId: string; id: string; message: DiscordOutgoing }[] = [];
   edits: { channelId: string; messageId: string; message: DiscordOutgoing }[] = [];
+  threads: { channelId: string; name: string; id: string }[] = [];
+  failThreads = false;
   starts = 0;
   failStarts = 0;
   #handlers: Parameters<DiscordGateway["start"]>[0] | null = null;
@@ -55,9 +58,19 @@ class FakeGateway implements DiscordGateway {
     this.edits.push({ channelId, messageId, message });
   }
 
+  async createThread(channelId: string, name: string): Promise<string> {
+    if (this.failThreads) {
+      throw new Error("missing permissions");
+    }
+    const id = `thread-${this.threads.length + 1}`;
+    this.threads.push({ channelId, name, id });
+    return id;
+  }
+
   message(authorId: string, content: string, where: Where = {}): void {
     const message: DiscordMessage = {
       channelId: where.channelId ?? "dm-1",
+      parentId: where.parentId ?? null,
       direct: where.direct ?? true,
       authorId,
       content,
@@ -427,6 +440,109 @@ describe("DiscordChannel.connect", () => {
     const starts = gateway.starts;
     await Bun.sleep(15);
     expect(gateway.starts).toBe(starts);
+  });
+});
+
+describe("session threads", () => {
+  const start = async (where: Where = { channelId: ALLOWED, direct: false }) => {
+    const env = await setup();
+    env.script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: "/srv/repos/app",
+          prompt: "go",
+          label: "fix",
+        }),
+      ),
+      fauxAssistantMessage("Started."),
+    ]);
+    env.gateway.message(OWNER, "start something", where);
+    await env.turn();
+    return env;
+  };
+  const finish = (hub: Hub) =>
+    hub.workerEvent("dev-1", {
+      type: "session.finished",
+      body: { sessionId: "s-1", excerpt: "all done" },
+    });
+
+  test("opens a thread for a session started from a channel, and posts its result there", async () => {
+    const { gateway, hub } = await start();
+    expect(gateway.threads).toEqual([{ channelId: ALLOWED, id: "thread-1", name: "fix · s-1" }]);
+    finish(hub);
+    await settle();
+    const inThread = gateway.sent.filter((sent) => sent.channelId === "thread-1");
+    expect(inThread.map((sent) => sent.message.content)).toEqual([
+      expect.stringContaining("finished"),
+      "all done",
+    ]);
+    expect(gateway.sent.at(-1)?.channelId).toBe("thread-1");
+  });
+
+  test("passes the owner's message in the thread to the session, past the LLM", async () => {
+    const { gateway, workerCommands, prompts, turn } = await start();
+    const asked = prompts.length;
+    gateway.message(OWNER, "also add tests", {
+      channelId: "thread-1",
+      parentId: ALLOWED,
+      direct: false,
+    });
+    await turn();
+    expect(workerCommands.at(-1)).toEqual({
+      type: "session.send",
+      body: { sessionId: "s-1", text: "also add tests" },
+    });
+    expect(prompts.length).toBe(asked);
+  });
+
+  test("ignores a stranger in the thread, and the owner in a thread of another channel", async () => {
+    const { gateway, workerCommands, turn } = await start();
+    const commands = workerCommands.length;
+    const sent = gateway.sent.length;
+    gateway.message(STRANGER, "hi", { channelId: "thread-1", parentId: ALLOWED, direct: false });
+    gateway.message(OWNER, "hi", { channelId: "thread-9", parentId: OTHER, direct: false });
+    await turn();
+    expect(workerCommands.length).toBe(commands);
+    expect(gateway.sent.length).toBe(sent);
+  });
+
+  test("a thread the owner opened in an allowed channel is a conversation with the hub", async () => {
+    const { gateway, script, turn } = await setup();
+    script([fauxAssistantMessage("hello")]);
+    gateway.message(OWNER, "hi", { channelId: "t-own", parentId: ALLOWED, direct: false });
+    await turn();
+    expect(gateway.sent.map((sent) => [sent.channelId, sent.message.content])).toEqual([
+      ["t-own", "hello"],
+    ]);
+  });
+
+  test("a session started from a direct message gets no thread", async () => {
+    const { gateway, hub } = await start({ channelId: "dm-1", direct: true });
+    expect(gateway.threads).toEqual([]);
+    finish(hub);
+    await settle();
+    expect(gateway.sent.at(-1)?.channelId).toBe("dm-1");
+  });
+
+  test("falls back to the channel when Discord refuses the thread", async () => {
+    const env = await setup();
+    env.gateway.failThreads = true;
+    env.script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: "/srv/repos/app",
+          prompt: "go",
+        }),
+      ),
+      fauxAssistantMessage("Started."),
+    ]);
+    env.gateway.message(OWNER, "start", { channelId: ALLOWED, direct: false });
+    await env.turn();
+    finish(env.hub);
+    await settle();
+    expect(env.gateway.sent.at(-1)?.channelId).toBe(ALLOWED);
   });
 });
 
