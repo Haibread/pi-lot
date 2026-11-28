@@ -13,7 +13,7 @@ A single, always-on entry point for [Pi](https://github.com/earendil-works/pi) t
 pi-lot is a hub you talk to from any channel. It answers simple requests itself and hands the rest to `pi --mode rpc` sessions on your workstations, then reports the result back where you asked.
 
 - **One hub, many workstations.** Each workstation runs a small worker service that opens an outbound connection to the hub: no VPN, no open port on the workstation.
-- **The hub's LLM never approves anything.** Approval answers travel from the channel to the workstation without passing through a model.
+- **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages, and workstation sessions run with read-only tools.
 - **Plain Pi.** The hub embeds the Pi SDK; workstations run the `pi` binary they already have.
 
 pi-lot serves one user per instance. It is not a multi-user service.
