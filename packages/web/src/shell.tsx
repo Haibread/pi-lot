@@ -287,7 +287,10 @@ function EntryView({ entry }: { entry: Entry }) {
   }
   return (
     <li className={entry.kind === "user" ? "msg me" : "msg"}>
-      <span className="who">{entry.kind === "user" ? "You" : "Hub"}</span>
+      <span className="who">
+        {entry.kind === "user" ? "You" : "Hub"}
+        {entry.channel && entry.channel !== "web" ? ` · ${entry.channel}` : ""}
+      </span>
       <p className="tx">{entry.text}</p>
     </li>
   );

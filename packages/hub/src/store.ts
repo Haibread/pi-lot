@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { HistoryEntry } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
 import type { SpendLedger } from "./budget.ts";
+import type { ConversationHistory } from "./hub.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
 
 export type WorkstationStatus = "pending" | "approved" | "revoked";
@@ -59,10 +61,18 @@ const MIGRATIONS = [
      amount REAL NOT NULL
    );
    CREATE INDEX spend_at ON spend (at);`,
+  `CREATE TABLE messages (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     at INTEGER NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('user', 'reply', 'notice')),
+     channel TEXT,
+     text TEXT NOT NULL
+   );
+   CREATE INDEX messages_at ON messages (at);`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store implements SessionPersistence, SpendLedger {
+export class Store implements SessionPersistence, SpendLedger, ConversationHistory {
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -136,6 +146,31 @@ export class Store implements SessionPersistence, SpendLedger {
         "SELECT at, amount FROM spend WHERE at >= ? ORDER BY at",
       )
       .all(at);
+  }
+
+  append(entry: HistoryEntry): void {
+    this.#db
+      .query("INSERT INTO messages (at, kind, channel, text) VALUES (?, ?, ?, ?)")
+      .run(entry.at, entry.kind, entry.channel, entry.text);
+  }
+
+  // The last `limit` entries, oldest first.
+  recent(limit: number): HistoryEntry[] {
+    return this.#entries("SELECT at, kind, channel, text FROM messages ORDER BY id DESC LIMIT ?", [
+      limit,
+    ]).reverse();
+  }
+
+  // Entries from `from` (inclusive) to `to` (exclusive), in milliseconds since the epoch, oldest first.
+  between(from: number, to: number): HistoryEntry[] {
+    return this.#entries(
+      "SELECT at, kind, channel, text FROM messages WHERE at >= ? AND at < ? ORDER BY id",
+      [from, to],
+    );
+  }
+
+  #entries(sql: string, params: number[]): HistoryEntry[] {
+    return this.#db.query<HistoryEntry, number[]>(sql).all(...params);
   }
 
   close(): void {

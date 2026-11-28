@@ -2,6 +2,7 @@ import type {
   ApprovalAnswer,
   ApprovalOutcome,
   ApprovalRequest,
+  HistoryEntry,
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
@@ -24,6 +25,17 @@ export const RELOAD_COMMAND = "/reload";
 interface HeldNotice {
   text: string;
   to: "last" | "live" | "all";
+}
+
+// What a newly connected live conversation is shown of the earlier exchange.
+export const HISTORY_ON_CONNECT = 200;
+
+// The conversation the hub keeps: the owner's messages, the hub's replies and its notices, each
+// with the channel it came from (null for a notice the hub raised itself).
+export interface ConversationHistory {
+  append(entry: HistoryEntry): void;
+  recent(limit: number): HistoryEntry[];
+  between(from: number, to: number): HistoryEntry[];
 }
 
 interface PendingApproval {
@@ -73,8 +85,15 @@ export class Hub implements ChannelHub {
   #unavailable = new Set<string>();
   #held: HeldNotice[] = [];
   #quietShown = false;
+  #history: ConversationHistory | undefined;
 
-  constructor(options: { router: Router; agent: Agent; configFile?: string }) {
+  constructor(options: {
+    router: Router;
+    agent: Agent;
+    configFile?: string;
+    history?: ConversationHistory;
+  }) {
+    this.#history = options.history;
     this.router = options.router;
     this.registry = options.router.registry;
     this.budget = options.router.budget;
@@ -130,6 +149,9 @@ export class Hub implements ChannelHub {
     }
     conversation.send(this.sessionsOutput());
     conversation.send(this.#budgetOutput());
+    if (this.#history) {
+      conversation.send({ type: "history", entries: this.#history.recent(HISTORY_ON_CONNECT) });
+    }
     for (const channel of this.#unavailable) {
       conversation.send({ type: "notice", text: unavailableText(channel) });
     }
@@ -169,6 +191,7 @@ export class Hub implements ChannelHub {
     if (message.text.trim() === "") {
       return;
     }
+    this.#record("user", message.channel, message.text);
     this.#queue.push({ conversation, text: message.text });
     if (this.#busy) {
       conversation.send({ type: "queued", position: this.#queue.length });
@@ -269,6 +292,7 @@ export class Hub implements ChannelHub {
       }
     }
     const text = `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`;
+    this.#record("notice", null, text);
     for (const conversation of last ? [last] : this.#conversations.values()) {
       if (conversation.capabilities.live) {
         conversation.send({ type: "notice", text });
@@ -340,6 +364,10 @@ export class Hub implements ChannelHub {
     this.#deliver({ text, to: "all" });
   }
 
+  #record(kind: HistoryEntry["kind"], channel: string | null, text: string): void {
+    this.#history?.append({ at: Date.now(), kind, channel, text });
+  }
+
   #notify(text: string): void {
     this.#deliver({ text, to: "last" });
   }
@@ -356,6 +384,7 @@ export class Hub implements ChannelHub {
   }
 
   #send({ text, to }: HeldNotice): void {
+    this.#record("notice", null, text);
     const last = this.#last();
     const targets =
       to === "last" && last
@@ -474,6 +503,7 @@ export class Hub implements ChannelHub {
     this.router.designate(designation?.workstation ?? null);
     try {
       const reply = await this.#agent.ask(this.#compose(designation?.text ?? turn.text));
+      this.#record("reply", turn.conversation.channel, reply);
       turn.conversation.send({ type: "reply", text: reply });
       log.info("turn.done", {
         conversation: turn.conversation.id,

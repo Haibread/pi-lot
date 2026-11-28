@@ -25,12 +25,12 @@ export async function startTestHub() {
   const cleanups: Array<() => void | Promise<void>> = [];
   const registry = new Registry();
   const scripted = await scriptedAgent(registry);
-  const hub = new Hub({ router: scripted.router, agent: scripted.agent });
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const port = probe.port;
   probe.stop(true);
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
+  const hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
   const server = startServer({
