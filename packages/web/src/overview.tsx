@@ -153,7 +153,8 @@ function ActiveSessions({
                   {session.workstation} · {session.cwd}
                 </span>
                 <span className="cell c-pv prev" title={line}>
-                  <span className={status.tone ? `w ${status.tone}` : "w"}>{status.word}</span> ·{" "}
+                  <span className={status.tone ? `w ${status.tone}` : "w"}>{status.word}</span>
+                  {session.turn?.from === "terminal" ? " · from the terminal" : ""} ·{" "}
                   <code>{line}</code>
                 </span>
                 <ChevronRight className="icon chev" aria-hidden="true" />

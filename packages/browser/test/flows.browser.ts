@@ -309,7 +309,7 @@ describe("the web interface in a real browser", () => {
 
   test("a second passkey is added from Machines, then removed, and never the last one", async () => {
     await page.evaluate(`location.hash = "workstations"`);
-    const passkeys = page.locator(".tpk .row:not(.row-head)");
+    const passkeys = page.locator('[aria-labelledby="h-pk"] .row:not(.row-head)');
     await passkeys.first().getByText("signed in here").waitFor();
     expect(await passkeys.count()).toBe(1);
     expect(
@@ -330,6 +330,38 @@ describe("the web interface in a real browser", () => {
     await page.getByText("The last passkey cannot be removed: add another one first.").waitFor();
   });
 
+  test("a terminal token is created with a passkey, shown once, and revoking it disconnects the terminal", async () => {
+    await page.getByRole("button", { name: "Create a token" }).click();
+    await page.getByLabel("Terminal name").fill("laptop");
+    await page.getByRole("button", { name: "Create with a passkey" }).click();
+    const token = (await page.locator(".token").textContent()) ?? "";
+    expect(token).toStartWith("pilot_t_");
+    expect(hub.terminals.list().map((t) => t.name)).toEqual(["laptop"]);
+
+    const terminal = new WebSocket(`ws://127.0.0.1:${hub.port}/terminal`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const closed = new Promise<number>((resolve) =>
+      terminal.addEventListener("close", (event) => resolve(event.code)),
+    );
+    await new Promise((resolve) => terminal.addEventListener("open", resolve));
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.evaluate(`location.hash = "overview"`);
+    await page.evaluate(`location.hash = "workstations"`);
+    const rows = page.locator('[aria-labelledby="h-tm"] .row:not(.row-head)');
+    await rows.first().getByText("connected").waitFor();
+    expect(await page.locator(".token").count()).toBe(0);
+
+    await rows
+      .first()
+      .getByRole("button", { name: /Revoke the token of laptop/ })
+      .click();
+    await page.getByRole("button", { name: "Revoke token" }).click();
+    expect(await closed).toBe(4403);
+    await until(() => hub.terminals.list().length === 0);
+    await rows.first().waitFor({ state: "detached" });
+  });
+
   test("a recovery link opened elsewhere registers a new passkey and signs this browser out", async () => {
     const link = `${hub.origin}/#setup=${hub.auth.issueRecoveryToken()}`;
     await page.evaluate(`location.hash = "${new URL(link).hash}"`);
@@ -346,7 +378,9 @@ describe("the web interface in a real browser", () => {
     await page.getByRole("heading", { name: "Sign in" }).waitFor();
 
     await other.evaluate(`location.hash = "workstations"`);
-    const lost = other.locator(".tpk .row:not(.row-head)", { hasNotText: "signed in here" });
+    const lost = other.locator('[aria-labelledby="h-pk"] .row:not(.row-head)', {
+      hasNotText: "signed in here",
+    });
     await lost.getByRole("button", { name: /Remove passkey/ }).click();
     await other.getByRole("button", { name: "Remove passkey", exact: true }).click();
     await until(() => hub.store.passkeys().length === 1);
