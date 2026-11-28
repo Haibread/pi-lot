@@ -22,11 +22,12 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import {
   clockTime,
   count,
   duration,
+  elapsedMs,
   firstLine,
   followed,
   isActive,
@@ -38,7 +39,16 @@ import {
   tokenCount,
 } from "./model.ts";
 import { href } from "./route.ts";
-import { Badge, Empty, SectionHead, StatusGlyph, Untrusted, Word } from "./ui.tsx";
+import {
+  Badge,
+  ContextMeter,
+  Empty,
+  SectionHead,
+  StatusGlyph,
+  Untrusted,
+  useNow,
+  Word,
+} from "./ui.tsx";
 
 export type SendToSession = (sessionId: string, text: string, delivery: Delivery) => void;
 
@@ -170,42 +180,24 @@ function ChangesList({ changes }: { changes: Changes | null }) {
   );
 }
 
-function useNow(ticking: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) {
-      return;
-    }
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  return now;
-}
-
 function TurnKpi({ turn, running }: { turn: SessionTurn; running: boolean }) {
   const live = running && turn.endedAt === null;
   const now = useNow(live);
-  const start = Date.parse(turn.startedAt);
-  const end = turn.endedAt === null ? (live ? now : null) : Date.parse(turn.endedAt);
+  const ms = elapsedMs(turn, running, now);
   return (
     <div className="kpi">
       <span className="k">{live ? "Running" : "Last turn"}</span>
-      <span className="v">{end === null ? "—" : duration(end - start)}</span>
+      <span className="v">{ms === null ? "—" : duration(ms)}</span>
     </div>
   );
 }
 
 function ContextKpi({ context }: { context: ContextUse }) {
-  const percent = context.percent === null ? null : Math.round(context.percent);
   return (
     <div className="kpi">
       <span className="k">Context of {tokenCount(context.window)}</span>
       <span className="v ctx">
-        {percent === null ? "—" : `${percent}%`}
-        <span className="meter" aria-hidden="true">
-          <i style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
-        </span>
+        <ContextMeter context={context} />
       </span>
     </div>
   );
