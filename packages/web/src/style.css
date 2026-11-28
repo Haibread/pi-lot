@@ -1567,8 +1567,8 @@ legend,
   color: var(--fg-muted);
 }
 
-.ctx {
-  display: inline-flex;
+.kpi .ctx {
+  display: flex;
   align-items: center;
   gap: var(--s2);
 }

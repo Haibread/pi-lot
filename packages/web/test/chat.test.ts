@@ -1,8 +1,42 @@
 import { describe, expect, test } from "bun:test";
-import type { ClientOutput } from "@pi-lot/protocol";
+import { type ClientOutput, emptyActivity } from "@pi-lot/protocol";
 import { chatReducer, hubReplies, initialChat } from "../src/chat.ts";
 
 describe("chatReducer", () => {
+  test("holds the followed session's activity, merging each batch into the snapshot", () => {
+    const at = "2026-11-28T10:00:00.000Z";
+    const running = {
+      kind: "tool" as const,
+      id: "c1",
+      at,
+      tool: "bash",
+      input: "ls",
+      status: "running" as const,
+      output: "",
+    };
+    const snapshot: ClientOutput = {
+      type: "activity",
+      reset: true,
+      activity: { ...emptyActivity("s-1"), events: [running] },
+    };
+    const batch: ClientOutput = {
+      type: "activity",
+      reset: false,
+      activity: {
+        ...emptyActivity("s-1"),
+        events: [{ ...running, status: "ok", output: "a" }],
+        earlier: 1,
+      },
+    };
+    const state = [snapshot, batch].reduce(
+      (held, output) => chatReducer(held, { type: "received", output }),
+      initialChat,
+    );
+    expect(state.activity?.events).toEqual([{ ...running, status: "ok", output: "a" }]);
+    expect(state.activity?.earlier).toBe(1);
+    expect(state.unread).toBe(0);
+  });
+
   test("a sent message waits until its reply arrives", () => {
     const sent = chatReducer(initialChat, { type: "sent", text: "hi" });
     expect(sent.waiting).toBe(1);

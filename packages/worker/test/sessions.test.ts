@@ -120,6 +120,43 @@ describe("Sessions", () => {
     expect(excerpt).not.toContain("--tools");
   });
 
+  test("streams a writing session's tool calls, text, changed files and context", async () => {
+    const store = new WorkerStore(":memory:");
+    const { sessions, events, waitFor } = harness(store);
+    await sessions.create({ sessionId: "s2w", cwd: repo, prompt: "write: notes.txt" });
+    await waitFor("session.finished");
+    const until = async (check: () => boolean) => {
+      while (!check()) {
+        await Bun.sleep(10);
+      }
+    };
+    const batches = () =>
+      events.flatMap((event) => (event.type === "session.activity" ? [event.body] : []));
+    await until(() => batches().some((body) => body.changes !== undefined));
+    const all = batches();
+    expect(all.flatMap((body) => body.events)).toEqual([
+      expect.objectContaining({
+        kind: "tool",
+        tool: "write",
+        input: "notes.txt",
+        status: "ok",
+        output: "Wrote 3 lines to notes.txt",
+      }),
+      expect.objectContaining({ kind: "text", text: "wrote notes.txt" }),
+    ]);
+    expect(all.find((body) => body.changes)?.changes).toEqual({
+      files: [{ path: "notes.txt", added: 3, removed: 0 }],
+      total: 1,
+    });
+    expect(all.find((body) => body.context)?.context).toEqual({
+      tokens: 41_000,
+      window: 200_000,
+      percent: 20.5,
+    });
+    expect(all.find((body) => body.turn?.endedAt)?.turn?.startedAt).toBeString();
+    expect(store.sessions()[0]?.baseCommit).toMatch(/^[0-9a-f]{40}$/);
+  });
+
   test("cuts the worktree from the base branch it is asked for", async () => {
     const git = (...args: string[]) =>
       Bun.spawnSync(["git", ...args], { cwd: repo, env: { ...process.env, ...GIT_ENV } });

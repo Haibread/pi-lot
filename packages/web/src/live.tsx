@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import {
+  clockTime,
   count,
   duration,
   firstLine,
@@ -33,7 +34,6 @@ import {
   money,
   sessionStatus,
   sessionTitle,
-  shortTime,
   splitPath,
   tokenCount,
 } from "./model.ts";
@@ -69,7 +69,7 @@ function toolResult(event: Extract<StreamEvent, { kind: "tool" }>): string {
 }
 
 function Event({ event }: { event: StreamEvent }) {
-  const time = <time dateTime={event.at}>{shortTime(event.at)}</time>;
+  const time = <time dateTime={event.at}>{clockTime(event.at)}</time>;
   if (event.kind === "text") {
     return (
       <div className="ev-text">
@@ -151,11 +151,11 @@ function ChangesList({ changes }: { changes: Changes | null }) {
           {changes.files.map((file) => {
             const [name, dir] = splitPath(file.path);
             return (
-              <div className="row two" key={file.path} title={file.path}>
+              <div className={dir ? "row two" : "row"} key={file.path} title={file.path}>
                 <FileDiff className="icon ic" aria-hidden="true" />
                 <span className="cell">
                   <span className="mono name">{name}</span>
-                  <span className="mono muted dir">{dir}</span>
+                  {dir ? <span className="mono muted dir">{dir}</span> : null}
                 </span>
                 <Diff added={file.added} removed={file.removed} />
               </div>

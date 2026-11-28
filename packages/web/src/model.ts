@@ -157,6 +157,15 @@ export function splitPath(path: string): [string, string] {
   return slash === -1 ? [path, ""] : [path.slice(slash + 1), path.slice(0, slash + 1)];
 }
 
+// Fits the stream's time column whatever the locale's clock.
+export function clockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
 export function shortTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
