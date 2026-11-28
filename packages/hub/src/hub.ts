@@ -136,11 +136,32 @@ export class Hub {
   }
 
   #approvalRequested(worker: string, request: ApprovalRequest): void {
+    if (this.#approvals.has(request.requestId)) {
+      return;
+    }
     this.#approvals.set(request.requestId, { request, worker });
     this.broadcast({ type: "approval", approval: { ...request, workstation: worker } });
     this.#notify(
       `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`,
     );
+  }
+
+  // A worker's hello lists the requests it still holds. The hub adds the ones it lost in a
+  // restart, and drops the ones the worker no longer has (it restarted too, or the resolution
+  // was never delivered).
+  syncApprovals(worker: string, requests: ApprovalRequest[]): void {
+    const held = new Set(requests.map((request) => request.requestId));
+    for (const [requestId, pending] of [...this.#approvals]) {
+      if (pending.worker === worker && !held.has(requestId)) {
+        this.#approvals.delete(requestId);
+        this.broadcast({ type: "approval.resolved", requestId, outcome: "interrupted" });
+      }
+    }
+    for (const request of requests) {
+      if (!this.#approvals.has(request.requestId)) {
+        this.#approvalRequested(worker, request);
+      }
+    }
   }
 
   #approvalResolved(worker: string, body: WorkerEvent<"approval.resolved">["body"]): void {

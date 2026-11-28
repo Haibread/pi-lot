@@ -51,7 +51,7 @@ One process, holding everything the hub knows in memory.
 
 ### `packages/worker`
 
-A service on each workstation. It connects to the hub, answers its challenge with `worker.hello` (name, public key, signature, allowed directories, Pi version, its sessions), and runs each session as its own `pi --mode rpc` subprocess.
+A service on each workstation. It connects to the hub, answers its challenge with `worker.hello` (name, public key, signature, allowed directories, Pi version, its sessions, its pending approval requests), and runs each session as its own `pi --mode rpc` subprocess.
 
 - [`identity.ts`](packages/worker/src/identity.ts) holds the workstation's Ed25519 private key, created on first start in its state directory with mode 0600; it refuses a key file others can read. The signature payload and the code derivation are shared with the hub through `@pi-lot/protocol/identity`, kept out of the package index so the browser bundle never pulls `node:crypto`.
 - [`connection.ts`](packages/worker/src/connection.ts) keeps the WebSocket to the hub open, reconnecting with exponential backoff. It acts on hub commands only after `hub.welcome`, and logs its code while the hub holds it pending.
@@ -130,7 +130,7 @@ When a session settles, the worker sends its last assistant message, truncated, 
 
 ## State and persistence
 
-The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost) and one link queue per workstation; all of it survives a restart. The agent's conversation, the turn queue, the pending results and the pending approvals are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status.
+The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost) and one link queue per workstation; all of it survives a restart. The agent's conversation, the turn queue, the pending results and the pending approvals are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status and the approval requests it still holds, which the hub shows again; requests the hub still lists that the workstation no longer holds are dropped.
 
 Each worker keeps a SQLite file in its state directory: its sessions (id, directory, label, read-only, status) and its link queue to the hub. A worker that restarts brings its sessions back dormant, with no process; the next message to one starts Pi again with the same `--session-id` in the same directory, which reopens its transcript. A session that was mid-turn is reported `session.interrupted`. Pending approvals and grants stay in memory: a restart interrupts the first and forgets the second. Worktrees stay on disk after their session ends.
 
@@ -159,7 +159,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 
 ## Limitations
 
-- The hub's conversation with its LLM, its turn queue and the pending approvals are lost when the hub restarts.
+- The hub's conversation with its LLM and its turn queue are lost when the hub restarts.
 - A workstation whose queue is full stops accepting new sessions until the hub catches up; nothing alerts the user beyond the refusal.
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
