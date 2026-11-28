@@ -1,5 +1,6 @@
 import {
   type ClientApproval,
+  type ClientPolicyChange,
   type ClientSession,
   type ClientWorkstation,
   FEEDBACK_COMMENT_MAX,
@@ -35,6 +36,7 @@ import {
   spendAgainstBudget,
   workstationStatus,
 } from "./model.ts";
+import { policyTitle } from "./policy.tsx";
 import { href, type Route, TAB_OF, type Tab } from "./route.ts";
 import { Badge, StatusGlyph } from "./ui.tsx";
 
@@ -194,14 +196,17 @@ export function Rail({
   route,
   approvals,
   workstations,
+  policies,
   sessions,
 }: {
   route: Route;
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
+  policies: ClientPolicyChange[];
   sessions: ClientSession[];
 }) {
   const pending = pendingEnrolments(workstations);
+  const needs = approvals.length + pending.length + policies.length;
   const machines = enrolled(workstations);
   const online = machines.filter((w) => w.online).length;
   const at = (view: Route["view"], id: string) => route.view === view && route.id === id;
@@ -211,11 +216,9 @@ export function Rail({
         <div className="rail-sec">
           <div className="rail-h">
             <span>Needs you</span>
-            <Badge n={approvals.length + pending.length} tone="amber" />
+            <Badge n={needs} tone="amber" />
           </div>
-          {approvals.length + pending.length === 0 ? (
-            <p className="rail-empty">Nothing needs you.</p>
-          ) : null}
+          {needs === 0 ? <p className="rail-empty">Nothing needs you.</p> : null}
           {approvals.map((a) => (
             <RailItem
               key={a.requestId}
@@ -224,6 +227,16 @@ export function Rail({
               name={a.rule.description}
               meta={a.sessionId}
               active={at("approval", a.requestId)}
+            />
+          ))}
+          {policies.map((change) => (
+            <RailItem
+              key={change.workstation}
+              to={href("policy", change.workstation)}
+              status={NEEDS_APPROVAL}
+              name={policyTitle(change)}
+              meta={change.version ?? "policy.yaml"}
+              active={at("policy", change.workstation)}
             />
           ))}
           {pending.map((w) => (

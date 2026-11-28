@@ -240,6 +240,12 @@ export class Auth {
     return this.#session(cookieHeader)?.hash ?? null;
   }
 
+  // Whether the session confirmed with a passkey in the last few minutes.
+  confirmed(sessionId: string): boolean {
+    const until = this.#confirmed.get(sessionId);
+    return until !== undefined && until > this.#now();
+  }
+
   sessionValid(sessionId: string): boolean {
     return this.#store.webSession(sessionId) !== undefined;
   }

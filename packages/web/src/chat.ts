@@ -5,6 +5,7 @@ import {
   type ClientApproval,
   type ClientBudget,
   type ClientOutput,
+  type ClientPolicyChange,
   type ClientSession,
   type ClientWaiting,
   type ClientWorkstation,
@@ -37,6 +38,8 @@ export interface ChatState {
   sessions: ClientSession[];
   // Requests the hub holds until a workstation is back.
   waitingRequests: ClientWaiting[];
+  // Policy changes that loosen a workstation and wait for the owner.
+  policies: ClientPolicyChange[];
   budget: ClientBudget | null;
   // The followed session's activity, as the hub relays it.
   activity: ClientActivity | null;
@@ -60,6 +63,7 @@ export const initialChat: ChatState = {
   workstations: [],
   sessions: [],
   waitingRequests: [],
+  policies: [],
   budget: null,
   activity: null,
   waiting: 0,
@@ -152,6 +156,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, sessions: output.sessions };
         case "waiting":
           return { ...state, waitingRequests: output.requests };
+        case "policies":
+          return { ...state, policies: output.changes };
         case "budget":
           return { ...state, budget: output.budget };
         case "activity":

@@ -13,6 +13,7 @@ import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
 import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
+import { PolicyFile } from "../src/policy.ts";
 import { CLOSE_INVALID, CLOSE_SIGNED_OUT, startServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { Workstations } from "../src/workstations.ts";
@@ -20,6 +21,8 @@ import { SoftPasskey } from "./authenticator.ts";
 import { Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 const FAKE_PI = join(import.meta.dir, "..", "..", "worker", "test", "fixtures", "fake-pi.ts");
+
+const DOCKER_RULE = { id: "docker", command: "docker", description: "run docker" };
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -501,6 +504,93 @@ describe("hub server", () => {
     expect(worker.store.grants()).toEqual([]);
   });
 
+  test("a policy hardens a workstation at once, and loosens it only after a passkey and a click", async () => {
+    const { hub, post, signIn, passkeys, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const cookie = await signIn();
+    const received: ClientOutput[] = [];
+    const client = connect(cookie);
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const { worker } = await startWorker(repo);
+    const rules = () => worker.policy.current.policy.base.rules.map((r) => r.id);
+
+    hub.policies.configure(PolicyFile.parse({ base: { rules: [DOCKER_RULE] } }), [], "v1");
+    await until(() => rules().length === 1);
+    expect(worker.policy.current.version).toBe("v1");
+
+    hub.policies.configure(PolicyFile.parse({}), [], "v2");
+    const pending = () => received.findLast((o) => o.type === "policies")?.changes[0];
+    await until(() => pending() !== undefined);
+    const change = pending();
+    expect(change?.loosens.map((c) => c.text)).toEqual(["`docker` (run docker) no longer asks."]);
+    const approve = {
+      type: "policy.approve",
+      workstation: "dev-1",
+      from: change?.from,
+      to: change?.to,
+    };
+
+    client.send(JSON.stringify(approve));
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "error" &&
+          o.text === "Confirm with your passkey to loosen a workstation's policy.",
+      ),
+    );
+    expect(rules()).toEqual(["docker"]);
+
+    const options = await ceremony(post("/auth/confirm/options", {}, { Cookie: cookie }));
+    const confirmed = await post(
+      "/auth/confirm",
+      { response: passkeys[0]?.authenticate(options) },
+      { Cookie: cookie },
+    );
+    expect(confirmed.status).toBe(204);
+    client.send(JSON.stringify(approve));
+    await until(() => rules().length === 0);
+    expect(worker.policy.current.version).toBe("v2");
+    await until(() => received.findLast((o) => o.type === "policies")?.changes.length === 0);
+  });
+
+  test("a workstation refuses a loosening that carries no approval, and the owner is told", async () => {
+    const { registry, signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const { worker } = await startWorker(repo);
+    const before = worker.policy.current;
+
+    registry.workers.get("dev-1")?.send({
+      type: "policy.update",
+      body: {
+        policy: { base: { push: { branches: [], sensitive: false }, rules: [] }, directories: [] },
+        version: "forged",
+        approval: null,
+      },
+    });
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "notice" &&
+          o.text ===
+            "dev-1 refused the policy at forged: it loosens the policy without the owner's approval.",
+      ),
+    );
+    expect(worker.policy.current).toEqual(before);
+  });
+
   test("a reloaded client finds the earlier exchange", async () => {
     const { script, signIn, connect } = await startHub();
     const cookie = await signIn();
@@ -561,6 +651,7 @@ describe("hub server", () => {
           output.type !== "sessions" &&
           output.type !== "budget" &&
           output.type !== "waiting" &&
+          output.type !== "policies" &&
           output.type !== "history",
       ),
     ).toEqual([
