@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { delimiter, isAbsolute, relative } from "node:path";
 import type { RpcResponse } from "@earendil-works/pi-coding-agent";
 import {
   type Delivery,
@@ -11,6 +11,7 @@ import {
 } from "@pi-lot/protocol";
 import type { Approvals } from "./approvals.ts";
 import { log } from "./log.ts";
+import { extensionArgs, writePiWrapper } from "./pi-wrapper.ts";
 import { PiRpc, type PiRpcOptions } from "./rpc.ts";
 import type { WorkerStore } from "./store.ts";
 import { createWorktree } from "./worktrees.ts";
@@ -22,6 +23,8 @@ export interface SessionsOptions {
   allowedDirs: string[];
   worktreeRoot: string;
   extensionPath: string;
+  // Holds the `pi` wrapper put first on every session's PATH.
+  binDir: string;
   approvals: Approvals;
   store: WorkerStore;
   emit: (event: WorkerEvent) => void;
@@ -68,6 +71,11 @@ export class Sessions {
   // interrupted, since its turn died with the old process.
   constructor(options: SessionsOptions) {
     this.#options = options;
+    writePiWrapper({
+      dir: options.binDir,
+      piBin: options.piBin,
+      extensionPath: options.extensionPath,
+    });
     this.#roots = options.allowedDirs
       .map((dir) => realpathOrNull(dir))
       .filter((dir): dir is string => dir !== null);
@@ -228,7 +236,7 @@ export class Sessions {
     if (session.readOnly) {
       args.push("--tools", READ_ONLY_TOOLS.join(","));
     }
-    args.push("-e", this.#options.extensionPath, "--no-approve");
+    args.push(...extensionArgs(this.#options.extensionPath));
     if (session.label) {
       args.push("--name", session.label);
     }
@@ -238,7 +246,11 @@ export class Sessions {
       bin: this.#options.piBin,
       cwd: session.cwd,
       args,
-      env: { PI_LOT_APPROVAL_URL: gate.url, PI_LOT_APPROVAL_TOKEN: gate.token },
+      env: {
+        PATH: [this.#options.binDir, process.env.PATH].filter(Boolean).join(delimiter),
+        PI_LOT_APPROVAL_URL: gate.url,
+        PI_LOT_APPROVAL_TOKEN: gate.token,
+      },
     });
     session.rpc = rpc;
     rpc.onEvent((event) => {

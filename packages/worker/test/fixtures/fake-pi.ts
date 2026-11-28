@@ -22,7 +22,7 @@ async function run(message: string) {
     last = decision.decision === "allow" ? "ran it" : `blocked: ${decision.reason}`;
   } else {
     const gate = process.env[URL_VARIABLE] ? "set" : "unset";
-    last = `echo: ${message} (cwd ${process.cwd()}, args ${Bun.argv.slice(2).join(" ")}, gate ${gate})`;
+    last = `echo: ${message} (cwd ${process.cwd()}, args ${Bun.argv.slice(2).join(" ")}, gate ${gate}, pi ${Bun.which("pi")})`;
   }
   write({ type: "agent_settled", aborted: false });
 }

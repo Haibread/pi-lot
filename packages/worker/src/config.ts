@@ -34,7 +34,7 @@ Options (each one also reads the environment variable in brackets):
   --pi-bin <path>         Pi binary to launch (default: pi) [PI_LOT_PI_BIN]
   --worktree-dir <dir>    Where sessions get their git worktrees
                           (default: $XDG_CACHE_HOME/pi-lot/worktrees) [PI_LOT_WORKTREE_DIR]
-  --state-dir <dir>       Where the workstation keeps its key
+  --state-dir <dir>       Where the workstation keeps its key, database and pi wrapper
                           (default: $XDG_STATE_HOME/pi-lot-worker) [PI_LOT_WORKER_STATE_DIR]
   --drain-timeout <s>     On SIGTERM, how long to let running turns finish (default: 120)
                           [PI_LOT_DRAIN_TIMEOUT]
