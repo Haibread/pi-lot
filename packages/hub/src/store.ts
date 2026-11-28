@@ -376,6 +376,11 @@ export class Store
     return this.#db.query<HistoryEntry, number[]>(sql).all(...params);
   }
 
+  // A consistent copy of the whole database, in memory: nothing of it touches the disk.
+  snapshot(): Uint8Array {
+    return this.#db.serialize();
+  }
+
   close(): void {
     this.#db.close();
   }

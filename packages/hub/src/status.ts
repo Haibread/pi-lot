@@ -36,6 +36,8 @@ export interface StatusReport {
   waiting: ClientWaiting[];
   limits: { perWorkstation: number | null; total: number | null; active: number };
   budget: { spent: number; daily: number | null };
+  // ISO time of the last successful backup; null when none ran yet or backups are off.
+  backup: { enabled: boolean; lastSuccess: string | null };
 }
 
 export interface StatusSources {
@@ -79,6 +81,11 @@ export function buildStatus({
     waiting: hub.waiting.summaries(),
     limits: { ...budget.sessionLimits, active: active.length },
     budget: { spent: budget.spentToday(), daily: budget.status().daily },
+    backup: {
+      enabled: hub.backup?.enabled ?? false,
+      lastSuccess:
+        hub.backup?.lastSuccess == null ? null : new Date(hub.backup.lastSuccess).toISOString(),
+    },
   };
 }
 
@@ -174,6 +181,11 @@ export function formatStatus(report: StatusReport): string {
   lines.push(
     `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
     `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
+  );
+  lines.push(
+    !report.backup.enabled
+      ? "Backup: off"
+      : `Last backup: ${report.backup.lastSuccess === null ? "none yet" : report.backup.lastSuccess}`,
   );
   return lines.join("\n");
 }

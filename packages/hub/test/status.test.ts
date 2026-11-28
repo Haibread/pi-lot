@@ -145,6 +145,7 @@ describe("formatStatus", () => {
       ],
       limits: { perWorkstation: null, total: 8, active: 1 },
       budget: { spent: 1.25, daily: 10 },
+      backup: { enabled: false, lastSuccess: null },
     });
     expect(text).toBe(
       [
@@ -162,8 +163,30 @@ describe("formatStatus", () => {
         "  dev-1  docker-run  session s-1  since 2026-11-28T10:00:00.000Z: run a docker container",
         "Active sessions: 1 (limit 8 in total, - per workstation)",
         "Spent today: $1.25 of $10.00",
+        "Backup: off",
       ].join("\n"),
     );
+  });
+});
+
+describe("formatStatus backup line", () => {
+  const base = {
+    workstations: [],
+    sessions: [],
+    approvals: [],
+    waiting: [],
+    limits: { perWorkstation: null, total: null, active: 0 },
+    budget: { spent: 0, daily: null },
+  };
+  test("shows the last success, or that none ran yet", () => {
+    const last = (backup: { enabled: boolean; lastSuccess: string | null }) =>
+      formatStatus({ ...base, backup })
+        .split("\n")
+        .at(-1);
+    expect(last({ enabled: true, lastSuccess: "2026-11-28T03:00:00.000Z" })).toBe(
+      "Last backup: 2026-11-28T03:00:00.000Z",
+    );
+    expect(last({ enabled: true, lastSuccess: null })).toBe("Last backup: none yet");
   });
 });
 
