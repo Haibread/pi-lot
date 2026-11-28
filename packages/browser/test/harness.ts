@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Hub, Registry, startServer } from "@pi-lot/hub";
+import { Hub, Registry, startServer, Terminals } from "@pi-lot/hub";
 import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../../hub/src/auth.ts";
 import { Store } from "../../hub/src/store.ts";
@@ -38,6 +38,7 @@ export async function startTestHub() {
   });
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
+  const terminals = new Terminals({ store });
   const server = startServer({
     hub,
     auth,
@@ -45,6 +46,7 @@ export async function startTestHub() {
     port,
     publicOrigin: origin,
     workstations,
+    terminals,
     link: store.link,
   });
   cleanups.push(() => {
@@ -85,8 +87,10 @@ export async function startTestHub() {
   return {
     hub,
     origin,
+    port,
     auth,
     store,
+    terminals,
     registry,
     router: scripted.router,
     workstations,

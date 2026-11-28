@@ -28,6 +28,7 @@ The code is TypeScript, run by Bun directly: there is no build step. Each packag
 | [`hub`](packages/hub)             | the hub process                                                        |
 | [`worker`](packages/worker)       | the workstation service                                                |
 | [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
+| [`terminal`](packages/terminal)   | the terminal client that follows a session and sends it messages       |
 | [`web`](packages/web)             | the web interface the hub serves                                       |
 | [`browser`](packages/browser)     | the Chromium tests of the web interface                                |
 
@@ -61,6 +62,7 @@ Tests live in each package's `test/` directory and use `bun:test`. None needs a 
 - the Discord adapter's tests drive it through a fake gateway in place of discord.js ([`discord.test.ts`](packages/hub/test/discord.test.ts)), so no test reaches Discord or needs a bot token;
 - voice messages are heard and spoken by a fake speech API that answers from memory, and the Mistral client's requests go to a recording `fetch` ([`voice.test.ts`](packages/hub/test/voice.test.ts)), so no test reaches Mistral or needs its key;
 - the worker tests that start the `pi` mise installs are skipped when no `pi` is on the `PATH`: one talks RPC to it, the others give it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer, and that a `pi -p` the session runs from `bash` loads it through the wrapper and asks as that session ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts));
+- the terminal client's tests run it against a stand-in for the hub's `/terminal` endpoint ([`run.test.ts`](packages/terminal/test/run.test.ts)), and the hub's server tests send a terminal every input a browser may send, to check only following and messaging a session go through ([`server.test.ts`](packages/hub/test/server.test.ts));
 - the worker's session tests and the hub's memory tests create throwaway git repositories, so `git` must be installed.
 
 The pages are also driven in a real browser, which `task test` does not run:
@@ -69,7 +71,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a grant revoked from **Machines**, a second passkey added then removed, and a recovery link opened in another browser, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a grant revoked from **Machines**, a second passkey added then removed, a terminal token created with a passkey then revoked, which disconnects its terminal, and a recovery link opened in another browser, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 The reverse proxy configuration in [`deploy/Caddyfile`](deploy/Caddyfile) is tested separately, against the Caddy that `mise.toml` pins:
 
@@ -77,7 +79,7 @@ The reverse proxy configuration in [`deploy/Caddyfile`](deploy/Caddyfile) is tes
 task test:proxy
 ```
 
-It starts a hub behind Caddy over https, with Caddy's internal certificate authority, and checks the page, the `Secure` session cookie, the `/client` WebSocket accepted or refused by origin and session, and a real worker connecting over `wss://` ([`proxy.proxy.ts`](packages/browser/test/proxy.proxy.ts)). Like the browser tests, it is not named `*.test.ts`, so `bun test` skips it.
+It starts a hub behind Caddy over https, with Caddy's internal certificate authority, and checks the page, the `Secure` session cookie, the `/client` WebSocket accepted or refused by origin and session, a real worker connecting over `wss://`, and the terminal client listing sessions over `wss://` with its token in a header ([`proxy.proxy.ts`](packages/browser/test/proxy.proxy.ts)). Like the browser tests, it is not named `*.test.ts`, so `bun test` skips it.
 
 The routing cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) are replayed against a real model by hand, never by `task test` or CI:
 

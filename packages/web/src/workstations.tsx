@@ -24,6 +24,7 @@ import {
 } from "./model.ts";
 import { PasskeysSection } from "./passkeys.tsx";
 import { href } from "./route.ts";
+import { TerminalsSection } from "./terminals.tsx";
 import { Empty, SectionHead, StatusGlyph, Word } from "./ui.tsx";
 
 export type Decide = (publicKey: string, decision: "approve" | "reject" | "revoke") => void;
@@ -294,6 +295,7 @@ export function MachinesView({
           )}
         </section>
         <PasskeysSection />
+        <TerminalsSection />
         <section className="sec" aria-labelledby="h-wss">
           <SectionHead id="h-wss" title="Sessions" count={sessions.length} />
           {sessions.length === 0 ? (

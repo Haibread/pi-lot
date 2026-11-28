@@ -6,7 +6,9 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import {
   applyActivity,
   type ClientActivity,
+  ClientInput,
   type ClientOutput,
+  type TerminalOutput,
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
@@ -15,8 +17,9 @@ import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/wor
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
 import { PolicyFile } from "../src/policy.ts";
-import { CLOSE_INVALID, CLOSE_SIGNED_OUT, startServer } from "../src/server.ts";
+import { CLOSE_INVALID, CLOSE_REVOKED, CLOSE_SIGNED_OUT, startServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
+import { Terminals } from "../src/terminals.ts";
 import { Workstations } from "../src/workstations.ts";
 import { SoftPasskey } from "./authenticator.ts";
 import { Registry, scriptedAgent, sequentialIds } from "./support.ts";
@@ -53,6 +56,7 @@ async function startHub() {
   const origin = `http://localhost:${port}`;
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
+  const terminals = new Terminals({ store });
   const serve = () =>
     startServer({
       hub,
@@ -61,6 +65,7 @@ async function startHub() {
       port,
       publicOrigin: origin,
       workstations,
+      terminals,
       link: store.link,
     });
   let server = serve();
@@ -162,6 +167,8 @@ async function startHub() {
     passkeys,
     connect,
     workstations,
+    terminals,
+    port,
     startWorker,
     stopServer,
     restartServer,
@@ -1024,4 +1031,339 @@ describe("hub server", () => {
     const lifecycle = seen.map((e) => e.type).filter((type) => type !== "session.activity");
     expect(lifecycle).toEqual(["session.started", "session.finished"]);
   }, 20_000);
+});
+
+type Hub_ = Awaited<ReturnType<typeof startHub>>;
+
+// Confirms with the owner's passkey, then creates a terminal token through the HTTP route.
+async function createTerminal(hub: Hub_, cookie: string, name = "laptop") {
+  const asOwner = { Cookie: cookie };
+  const options = await ceremony(hub.post("/auth/confirm/options", {}, asOwner));
+  const passkey = hub.passkeys[0] as SoftPasskey;
+  await hub.post("/auth/confirm", { response: passkey.authenticate(options) }, asOwner);
+  const response = await hub.post("/auth/terminals", { name }, asOwner);
+  return {
+    response,
+    body: (await response.json()) as { id: string; name: string; token: string },
+  };
+}
+
+function openTerminal(port: number, token: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/terminal`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const received: TerminalOutput[] = [];
+  socket.addEventListener("message", (message) => received.push(JSON.parse(String(message.data))));
+  const opened = new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve());
+    socket.addEventListener("close", (event) => reject(new Error(`closed ${event.code}`)));
+  });
+  opened.catch(() => {});
+  const closed = new Promise<number>((resolve) =>
+    socket.addEventListener("close", (event) => resolve(event.code)),
+  );
+  return { socket, received, opened, closed };
+}
+
+// Every input a browser may send, so a new type of input has to be listed here.
+const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K }> } = {
+  message: { type: "message", text: "start a session" },
+  "approval.answer": {
+    type: "approval.answer",
+    requestId: "r-1",
+    commandHash: "0".repeat(64),
+    decision: "approve",
+    scope: "once",
+  },
+  "approval.revoke": { type: "approval.revoke", publicKey: "k", ruleId: "rule", sessionId: null },
+  "workstation.decide": { type: "workstation.decide", publicKey: "k", decision: "approve" },
+  "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
+  "session.abort": { type: "session.abort", sessionId: "s-1" },
+  feedback: { type: "feedback", id: 1, rating: "up" },
+  "policy.approve": {
+    type: "policy.approve",
+    workstation: "dev-1",
+    from: "0".repeat(64),
+    to: "1".repeat(64),
+  },
+  "session.follow": { type: "session.follow", sessionId: "s-1" },
+  "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
+};
+
+describe("terminal", () => {
+  test("a token takes a fresh passkey confirmation, is shown once, and is listed without it", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const list = (headers: Record<string, string>) =>
+      fetch(new URL("/auth/terminals", hub.server.url), { headers });
+    expect((await list({})).status).toBe(401);
+    expect((await hub.post("/auth/terminals", { name: "laptop" }, { Cookie: cookie })).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await hub.post(
+          "/auth/terminals",
+          { name: "laptop" },
+          { Cookie: cookie, Origin: "https://evil.example" },
+        )
+      ).status,
+    ).toBe(403);
+
+    const { response, body } = await createTerminal(hub, cookie);
+    expect(response.status).toBe(201);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(body.token).toStartWith("pilot_t_");
+    const listed = await (await list({ Cookie: cookie })).json();
+    expect(listed).toEqual([
+      {
+        id: body.id,
+        name: "laptop",
+        createdAt: expect.any(Number),
+        lastUsedAt: null,
+        connected: false,
+      },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(body.token);
+    expect((await hub.post("/auth/terminals", { name: " " }, { Cookie: cookie })).status).toBe(400);
+    // The confirmation went into the first token: a second one needs a passkey again.
+    expect((await hub.post("/auth/terminals", { name: "desk" }, { Cookie: cookie })).status).toBe(
+      403,
+    );
+  });
+
+  test("a request that carries an Origin, as a browser's does, is refused even with a token", async () => {
+    const hub = await startHub();
+    const { body } = await createTerminal(hub, await hub.signIn());
+    const socket = new WebSocket(`ws://127.0.0.1:${hub.port}/terminal`, {
+      headers: { Authorization: `Bearer ${body.token}`, Origin: hub.origin },
+    });
+    expect(
+      await new Promise<boolean>((resolve) => {
+        socket.addEventListener("open", () => resolve(true));
+        socket.addEventListener("close", () => resolve(false));
+      }),
+    ).toBe(false);
+  });
+
+  test("removing the passkey that created a token revokes it; a recovery revokes them all", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const first = hub.passkeys[0] as SoftPasskey;
+    const asOwner = { Cookie: cookie };
+    const confirm = async (session: string, passkey: SoftPasskey) => {
+      const options = await ceremony(hub.post("/auth/confirm/options", {}, { Cookie: session }));
+      await hub.post(
+        "/auth/confirm",
+        { response: passkey.authenticate(options) },
+        { Cookie: session },
+      );
+    };
+    await confirm(cookie, first);
+    const addOptions = await ceremony(hub.post("/auth/passkeys/options", {}, asOwner));
+    const second = new SoftPasskey(hub.origin);
+    await hub.post("/auth/passkeys", { response: second.register(addOptions) }, asOwner);
+    const loginOptions = await ceremony(hub.post("/auth/login/options", {}));
+    const login = await hub.post("/auth/login", { response: second.authenticate(loginOptions) });
+    const phone = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    await confirm(phone, second);
+    const byPhone = (await (
+      await hub.post("/auth/terminals", { name: "phone" }, { Cookie: phone })
+    ).json()) as { token: string };
+    const { body: byLaptop } = await createTerminal(hub, cookie, "laptop");
+    const phoneTerminal = openTerminal(hub.port, byPhone.token);
+    const laptopTerminal = openTerminal(hub.port, byLaptop.token);
+    await Promise.all([phoneTerminal.opened, laptopTerminal.opened]);
+
+    await confirm(cookie, first);
+    const removed = await fetch(new URL(`/auth/passkeys/${second.id}`, hub.server.url), {
+      method: "DELETE",
+      headers: { Origin: hub.origin, Cookie: cookie },
+    });
+    expect(removed.status).toBe(204);
+    expect(await phoneTerminal.closed).toBe(CLOSE_REVOKED);
+    expect(hub.terminals.list().map((t) => t.name)).toEqual(["laptop"]);
+
+    hub.auth.issueRecoveryToken();
+    const setupToken = hub.auth.setupToken ?? "";
+    const options = await ceremony(hub.post("/auth/register/options", { setupToken }));
+    const recovered = await hub.post("/auth/register", {
+      setupToken,
+      response: new SoftPasskey(hub.origin).register(options),
+    });
+    expect(recovered.status).toBe(204);
+    expect(await laptopTerminal.closed).toBe(CLOSE_REVOKED);
+    expect(hub.terminals.list()).toEqual([]);
+  });
+
+  test("a terminal connects with its token in a header only, and never signs in a browser", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const { body } = await createTerminal(hub, cookie);
+    const refused = openTerminal(hub.port, "pilot_t_wrong");
+    expect(await refused.closed).not.toBe(1000);
+    const inUrl = new WebSocket(`ws://127.0.0.1:${hub.port}/terminal?token=${body.token}`);
+    expect(
+      await new Promise<boolean>((resolve) => {
+        inUrl.addEventListener("open", () => resolve(true));
+        inUrl.addEventListener("close", () => resolve(false));
+      }),
+    ).toBe(false);
+    const asTerminal = { Authorization: `Bearer ${body.token}` };
+    expect(
+      (await fetch(new URL("/auth/passkeys", hub.server.url), { headers: asTerminal })).status,
+    ).toBe(401);
+    expect(
+      (await fetch(new URL("/auth/terminals", hub.server.url), { headers: asTerminal })).status,
+    ).toBe(401);
+    const state = (await (
+      await fetch(new URL("/auth/state", hub.server.url), { headers: asTerminal })
+    ).json()) as { authenticated: boolean };
+    expect(state.authenticated).toBe(false);
+
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    await until(() => terminal.received.some((output) => output.type === "sessions"));
+    const listed = (await (
+      await fetch(new URL("/auth/terminals", hub.server.url), { headers: { Cookie: cookie } })
+    ).json()) as Array<{ connected: boolean; lastUsedAt: number | null }>;
+    expect(listed[0]).toMatchObject({ connected: true, lastUsedAt: expect.any(Number) });
+  });
+
+  test("the hub refuses every input of a terminal but following and messaging a session", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const { body } = await createTerminal(hub, cookie);
+    const calls: string[] = [];
+    hub.hub.receive = () => calls.push("receive");
+    hub.hub.answerApproval = () => calls.push("answerApproval");
+    hub.hub.revokeGrant = () => calls.push("revokeGrant");
+    hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
+    hub.hub.rate = () => calls.push("rate");
+    hub.hub.approvePolicy = () => calls.push("approvePolicy");
+    hub.hub.follow = () => calls.push("follow");
+    hub.hub.sendToSession = () => calls.push("sendToSession");
+    hub.registry.abortSession = () => {
+      calls.push("abortSession");
+      return { ok: false, error: "spied" };
+    };
+    hub.workstations.decide = () => {
+      calls.push("decide");
+      return { ok: true };
+    };
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+
+    for (const input of Object.values(EVERY_INPUT)) {
+      ClientInput.parse(input);
+      const errors = terminal.received.filter((output) => output.type === "error").length;
+      const before = calls.length;
+      terminal.socket.send(JSON.stringify(input));
+      if (input.type === "session.follow" || input.type === "session.send") {
+        await until(() => calls.length > before);
+        continue;
+      }
+      await until(
+        () => terminal.received.filter((output) => output.type === "error").length > errors,
+      );
+      expect(terminal.received.at(-1)).toEqual({
+        type: "error",
+        text: `A terminal cannot send ${input.type}: use the web interface.`,
+      });
+    }
+    expect(calls).toEqual(["sendToSession", "follow"]);
+  });
+
+  test("a terminal follows a session, and its message marks the turn it starts", async () => {
+    const hub = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-terminal-repo-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+    };
+    Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: repo, env });
+    Bun.spawnSync(["git", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
+    await hub.startWorker(repo);
+    const cookie = await hub.signIn();
+    const browser: ClientOutput[] = [];
+    const client = hub.connect(cookie);
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) => browser.push(JSON.parse(String(message.data))));
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    hub.script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", { workstation: "dev-1", cwd: repo, prompt: "write: a.txt" }),
+      ),
+      fauxAssistantMessage("Started s-1."),
+    ]);
+    client.send(JSON.stringify({ type: "message", text: "take notes" }));
+    await until(() => hub.registry.sessions.get("s-1")?.status === "idle", 10_000);
+
+    const { body } = await createTerminal(hub, cookie);
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    terminal.socket.send(JSON.stringify({ type: "session.follow", sessionId: "s-1" }));
+    const held = () =>
+      terminal.received.reduce<ClientActivity | null>(
+        (activity, output) =>
+          output.type === "activity" ? applyActivity(activity, output) : activity,
+        null,
+      );
+    await until(() => held()?.turn?.endedAt != null, 10_000);
+    expect(held()?.turn?.from).toBeNull();
+    const firstTurn = held()?.turn?.startedAt;
+
+    terminal.socket.send(
+      JSON.stringify({
+        type: "session.send",
+        sessionId: "s-1",
+        text: "write: b.txt",
+        delivery: "steer",
+      }),
+    );
+    await until(
+      () => held()?.turn?.startedAt !== firstTurn && held()?.turn?.endedAt != null,
+      10_000,
+    );
+    expect(held()?.turn?.from).toBe("terminal");
+    expect(held()?.events).toContainEqual(
+      expect.objectContaining({ kind: "tool", tool: "write", input: "b.txt" }),
+    );
+    await until(() =>
+      browser.some(
+        (output) =>
+          output.type === "sessions" &&
+          output.sessions.some((session) => session.turn?.from === "terminal"),
+      ),
+    );
+  }, 20_000);
+
+  test("revoking a token closes its terminal at once and refuses it from then on", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const { body } = await createTerminal(hub, cookie);
+    const terminal = openTerminal(hub.port, body.token);
+    await terminal.opened;
+    const revoke = (headers: Record<string, string>) =>
+      fetch(new URL(`/auth/terminals/${body.id}`, hub.server.url), {
+        method: "DELETE",
+        headers: { Origin: hub.origin, ...headers },
+      });
+    expect((await revoke({})).status).toBe(401);
+    expect((await revoke({ Cookie: cookie, Origin: "https://evil.example" })).status).toBe(403);
+    expect((await revoke({ Cookie: cookie })).status).toBe(204);
+    expect(await terminal.closed).toBe(CLOSE_REVOKED);
+    expect((await revoke({ Cookie: cookie })).status).toBe(404);
+    const again = openTerminal(hub.port, body.token);
+    expect(await again.closed).not.toBe(1000);
+    expect(hub.terminals.list()).toEqual([]);
+  });
 });

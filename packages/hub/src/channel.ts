@@ -10,7 +10,9 @@ import type {
   ClientPolicyChange,
   ClientSession,
   ClientWaiting,
+  Delivery,
   HistoryEntry,
+  TurnFrom,
 } from "@pi-lot/protocol";
 
 export interface Capabilities {
@@ -88,6 +90,9 @@ export interface Conversation {
   channel: string;
   capabilities: Capabilities;
   send: (output: Output) => void;
+  // The mark a session's turn gets when this conversation's message starts or steers it: a
+  // limited channel's messages are told apart from the owner's own.
+  turnMark?: TurnFrom;
   // Gives a session started from this conversation a place of its own: the conversation
   // that receives its notices and results, and whose messages go to the session. Null
   // when the channel has no such place for it.
@@ -100,7 +105,12 @@ export interface ChannelHub {
   disconnect: (id: string) => void;
   receive: (conversation: Conversation, message: Inbound) => void;
   // The owner's message to one session, passed on by code: no LLM chooses the target.
-  sendToSession: (conversation: Conversation, sessionId: string, text: string) => void;
+  sendToSession: (
+    conversation: Conversation,
+    sessionId: string,
+    text: string,
+    delivery?: Delivery,
+  ) => void;
   // Gives a session that already runs its place back, after a restart. False when the hub
   // knows no such session, or it has ended: its place is no longer needed.
   resumeSession: (sessionId: string, place: Conversation) => boolean;

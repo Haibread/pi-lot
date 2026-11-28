@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Hub, Registry, startServer } from "@pi-lot/hub";
+import { Hub, Registry, startServer, Terminals } from "@pi-lot/hub";
 import { Auth } from "../../hub/src/auth.ts";
 import { Store } from "../../hub/src/store.ts";
 import { Workstations } from "../../hub/src/workstations.ts";
@@ -13,6 +13,7 @@ import { scriptedAgent } from "../../hub/test/support.ts";
 
 const root = join(import.meta.dir, "..", "..", "..");
 const WORKER = join(root, "packages", "worker", "src", "main.ts");
+const TERMINAL = join(root, "packages", "terminal", "src", "main.ts");
 
 function freePort(): number {
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -38,6 +39,7 @@ const origin = `https://localhost:${proxyPort}`;
 const store = new Store(":memory:");
 const auth = new Auth({ store, origin, rpID: "localhost" });
 const workstations = new Workstations(store);
+const terminals = new Terminals({ store });
 let server: ReturnType<typeof startServer>;
 let caddy: Bun.Subprocess;
 let worker: Bun.Subprocess;
@@ -52,6 +54,7 @@ beforeAll(async () => {
     port: hubPort,
     publicOrigin: origin,
     workstations,
+    terminals,
     link: store.link,
   });
 
@@ -179,5 +182,25 @@ describe("the hub behind Caddy over https", () => {
       stderr: "inherit",
     });
     await until(() => workstations.list().some((w) => w.name === "behind-caddy"));
+  }, 30_000);
+
+  test("the terminal client reaches /terminal through wss://, its token in a header", async () => {
+    const created = terminals.create("behind-caddy", "proxy-passkey");
+    if (!created.ok) {
+      throw new Error(created.error);
+    }
+    const terminal = Bun.spawn(["bun", TERMINAL, "list"], {
+      env: {
+        ...process.env,
+        NODE_EXTRA_CA_CERTS: ca,
+        PI_LOT_PUBLIC_URL: origin,
+        PI_LOT_TERMINAL_TOKEN: created.token,
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    expect(await terminal.exited).toBe(0);
+    expect(await new Response(terminal.stdout).text()).toBe("No session.\n");
+    expect(terminals.list()[0]?.lastUsedAt).not.toBeNull();
   }, 30_000);
 });

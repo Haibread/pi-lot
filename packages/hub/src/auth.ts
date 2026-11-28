@@ -210,6 +210,8 @@ export class Auth {
     }
     if (recovering) {
       this.#store.removeWebSessions();
+      // A recovery assumes a lost device: the terminal tokens go with the browser sessions.
+      this.#store.removeTerminals();
       this.#confirmed.clear();
       log.warning("auth.recovered", { credential: verified.id.slice(0, 8) });
       this.#ended();
@@ -360,6 +362,11 @@ export class Auth {
     log.info("auth.passkey.removed", { credential: id.slice(0, 8) });
     this.#ended();
     return { ok: true };
+  }
+
+  // The passkey that opened a valid session, which a terminal token it creates is bound to.
+  sessionPasskey(cookieHeader: string | null): string | null {
+    return this.#session(cookieHeader)?.passkeyId ?? null;
   }
 
   sessionCookie(token: string): string {
