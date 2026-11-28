@@ -274,6 +274,9 @@ export class Sessions {
       return null;
     }
     const { tokens, contextWindow, percent } = stats.data.contextUsage;
+    if (contextWindow < 1) {
+      return null;
+    }
     return {
       tokens: tokens === null ? null : Math.round(tokens),
       window: Math.round(contextWindow),
