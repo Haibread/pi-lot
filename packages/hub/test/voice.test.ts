@@ -66,7 +66,7 @@ describe("Voice.hear", () => {
 
   test("fetches only over https, and says so when the audio or the API fails", async () => {
     const { voice, fetched, fail } = fakeVoice();
-    expect(await voice.hear({ ...VOICE_NOTE, url: "http://cdn.example.org/a.ogg" })).toEqual({
+    expect(await voice.hear({ ...VOICE_NOTE, url: "http://cdn.discordapp.com/a.ogg" })).toEqual({
       ok: false,
       error: "The voice message could not be fetched.",
     });
@@ -81,6 +81,26 @@ describe("Voice.hear", () => {
       ok: false,
       error: "The voice message could not be transcribed.",
     });
+  });
+
+  test("fetches only from Discord's CDN hosts, matched exactly", async () => {
+    const { voice, fetched } = fakeVoice();
+    for (const url of [
+      "https://cdn.discordapp.com.example.org/a.ogg",
+      "https://evil.cdn.discordapp.com/a.ogg",
+      "https://example.org/a.ogg",
+      "https://127.0.0.1/a.ogg",
+      "https://user@example.org/a.ogg",
+    ]) {
+      expect(await voice.hear({ ...VOICE_NOTE, url })).toEqual({
+        ok: false,
+        error: "The voice message could not be fetched.",
+      });
+    }
+    expect(fetched).toEqual([]);
+    const media = "https://media.discordapp.net/attachments/1/2/voice-message.ogg";
+    expect((await voice.hear({ ...VOICE_NOTE, url: media })).ok).toBe(true);
+    expect(fetched).toEqual([media]);
   });
 
   test("an empty transcript is no message", async () => {

@@ -17,6 +17,13 @@ export const TRANSCRIBED = "(transcribed)";
 
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
+// The only hosts audio is fetched from, matched exactly: an attachment's URL never makes the
+// hub call any other address.
+export const AUDIO_HOSTS: ReadonlySet<string> = new Set([
+  "cdn.discordapp.com",
+  "media.discordapp.net",
+]);
+
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export type Heard = { ok: true; text: string } | { ok: false; error: string };
@@ -87,8 +94,9 @@ export class Voice {
 
   // Null once the body passes the byte limit, whatever its announced length.
   async #download(url: string): Promise<Uint8Array | null> {
-    if (new URL(url).protocol !== "https:") {
-      throw new Error("the attachment is not served over https");
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || !AUDIO_HOSTS.has(parsed.hostname)) {
+      throw new Error("the attachment is not served over https by Discord");
     }
     const response = await this.#fetch(url, {
       redirect: "error",
