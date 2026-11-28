@@ -3,7 +3,6 @@ import { loadWorkerConfig } from "../src/config.ts";
 
 const env = {
   PI_LOT_HUB_URL: "wss://hub.example/worker",
-  PI_LOT_WORKER_TOKEN: "a-token-of-sixteen-chars",
   PI_LOT_ALLOWED_DIRS: "/srv/repos, /tmp/scratch",
 };
 
@@ -30,9 +29,9 @@ describe("loadWorkerConfig", () => {
     expect(result).toMatchObject({ kind: "config", config: { name: "dev-2", logLevel: "debug" } });
   });
 
-  test("refuses a missing token and a non-WebSocket URL", () => {
-    expect(loadWorkerConfig([], { ...env, PI_LOT_WORKER_TOKEN: undefined }).kind).toBe("error");
+  test("refuses a non-WebSocket URL and a name with spaces", () => {
     expect(loadWorkerConfig(["--hub-url", "https://hub.example"], env).kind).toBe("error");
+    expect(loadWorkerConfig(["--name", "my laptop"], env).kind).toBe("error");
   });
 
   test("refuses an unknown flag", () => {

@@ -78,3 +78,31 @@ describe("approvals", () => {
     expect(chatReducer(pending, { type: "connection", connected: false }).approvals).toEqual([]);
   });
 });
+
+describe("workstations", () => {
+  test("the latest list from the hub replaces the previous one", () => {
+    const pending = {
+      publicKey: "k1",
+      name: "dev-tower",
+      code: "83T5-9E1M",
+      role: null,
+      status: "pending" as const,
+      online: false,
+    };
+    const first = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "workstations", workstations: [pending] },
+    });
+    const approved = {
+      ...pending,
+      role: "dev" as const,
+      status: "approved" as const,
+      online: true,
+    };
+    const second = chatReducer(first, {
+      type: "received",
+      output: { type: "workstations", workstations: [approved] },
+    });
+    expect(second.workstations).toEqual([approved]);
+  });
+});

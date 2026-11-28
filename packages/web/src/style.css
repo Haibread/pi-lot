@@ -19,6 +19,7 @@
   --fg-muted: var(--gray-11);
   --fg-faint: var(--gray-9);
   --amber-text: #ab6400;
+  --green-solid: #30a46c;
   --red-text: #ce2c31;
   --red-border: #f4a9aa;
   --font-sans:
@@ -382,4 +383,69 @@ button:disabled {
   text-align: right;
   font-size: 12px;
   color: var(--fg-muted);
+}
+
+.machines summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+.machines ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.machine {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  border-top: 1px solid var(--border);
+}
+
+.machine-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-state,
+.machine-code {
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.machine-code {
+  font-family: var(--font-mono);
+}
+
+.machine-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--fg-faint);
+}
+
+.dot-online {
+  border-color: var(--green-solid);
+  background: var(--green-solid);
+}
+
+@media (max-width: 30rem) {
+  .machine {
+    grid-template-columns: 12px minmax(0, 1fr) auto;
+  }
+
+  .machine-state,
+  .machine-code {
+    display: none;
+  }
 }

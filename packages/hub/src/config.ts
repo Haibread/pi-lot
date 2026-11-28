@@ -9,7 +9,6 @@ const LogFormat = z.enum(["text", "json"]);
 export const HubConfig = z.object({
   host: z.string().min(1),
   port: z.coerce.number().int().min(0).max(65535),
-  workerToken: z.string().min(16),
   model: z.string().regex(/^[^/]+\/.+$/, "expected <provider>/<model id>"),
   publicUrl: z
     .url({ protocol: /^https?$/ })
@@ -34,9 +33,7 @@ Options (each one also reads the environment variable in brackets):
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
-  -h, --help              Show this help
-
-The shared secret workers present is read from PI_LOT_WORKER_TOKEN only.`;
+  -h, --help              Show this help`;
 
 export type ConfigResult =
   | { kind: "config"; config: HubConfig }
@@ -77,7 +74,6 @@ export function loadHubConfig(
   const parsed = HubConfig.safeParse({
     host: flag("host") ?? env.PI_LOT_HOST ?? "127.0.0.1",
     port,
-    workerToken: env.PI_LOT_WORKER_TOKEN,
     model: flag("model") ?? env.PI_LOT_MODEL,
     publicUrl: (flag("public-url") ?? env.PI_LOT_PUBLIC_URL ?? `http://localhost:${port}`).replace(
       /\/$/,

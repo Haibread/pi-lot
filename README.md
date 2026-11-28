@@ -54,57 +54,52 @@ Run the same steps on every workstation.
 
 ### Configuration
 
-The hub and the worker share one secret, `PI_LOT_WORKER_TOKEN`, at least 16 characters. Generate one:
-
-```sh
-openssl rand -hex 32
-```
-
 Every flag also reads the environment variable listed; a flag wins over its variable. `--help` prints the same list.
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable              | Flag           | Required | Default                   | Description                                                                               |
-| --------------------- | -------------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------- |
-| `PI_LOT_WORKER_TOKEN` | —              | yes      | —                         | Token workers present                                                                     |
-| `PI_LOT_MODEL`        | `--model`      | yes      | —                         | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
-| `PI_LOT_HOST`         | `--host`       | no       | `127.0.0.1`               | Address to listen on                                                                      |
-| `PI_LOT_PORT`         | `--port`       | no       | `8484`                    | Port to listen on                                                                         |
-| `PI_LOT_PUBLIC_URL`   | `--public-url` | no       | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
-| `PI_LOT_STATE_DIR`    | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, web sessions)                                 |
-| `PI_LOT_LOG_LEVEL`    | `--log-level`  | no       | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
-| `PI_LOT_LOG_FORMAT`   | `--log-format` | no       | `text`                    | `text` (logfmt) or `json`                                                                 |
+| Variable            | Flag           | Required | Default                   | Description                                                                               |
+| ------------------- | -------------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------- |
+| `PI_LOT_MODEL`      | `--model`      | yes      | —                         | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
+| `PI_LOT_HOST`       | `--host`       | no       | `127.0.0.1`               | Address to listen on                                                                      |
+| `PI_LOT_PORT`       | `--port`       | no       | `8484`                    | Port to listen on                                                                         |
+| `PI_LOT_PUBLIC_URL` | `--public-url` | no       | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
+| `PI_LOT_STATE_DIR`  | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, web sessions)                                 |
+| `PI_LOT_LOG_LEVEL`  | `--log-level`  | no       | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
+| `PI_LOT_LOG_FORMAT` | `--log-format` | no       | `text`                    | `text` (logfmt) or `json`                                                                 |
 
 **Worker** (`packages/worker/src/main.ts`)
 
-| Variable              | Flag             | Required | Default                            | Description                                                         |
-| --------------------- | ---------------- | -------- | ---------------------------------- | ------------------------------------------------------------------- |
-| `PI_LOT_WORKER_TOKEN` | —                | yes      | —                                  | Token the hub expects                                               |
-| `PI_LOT_HUB_URL`      | `--hub-url`      | yes      | —                                  | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
-| `PI_LOT_ALLOWED_DIRS` | `--allowed-dirs` | yes      | —                                  | Comma-separated directories sessions may run in                     |
-| `PI_LOT_WORKER_NAME`  | `--name`         | no       | the hostname                       | Name the workstation announces                                      |
-| `PI_LOT_PI_BIN`       | `--pi-bin`       | no       | `pi`                               | Pi binary to launch                                                 |
-| `PI_LOT_WORKTREE_DIR` | `--worktree-dir` | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                              |
-| `PI_LOT_LOG_LEVEL`    | `--log-level`    | no       | `info`                             | Same as the hub                                                     |
-| `PI_LOT_LOG_FORMAT`   | `--log-format`   | no       | `text`                             | Same as the hub                                                     |
+| Variable                  | Flag             | Required | Default                            | Description                                                         |
+| ------------------------- | ---------------- | -------- | ---------------------------------- | ------------------------------------------------------------------- |
+| `PI_LOT_HUB_URL`          | `--hub-url`      | yes      | —                                  | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
+| `PI_LOT_ALLOWED_DIRS`     | `--allowed-dirs` | yes      | —                                  | Comma-separated directories sessions may run in                     |
+| `PI_LOT_WORKER_NAME`      | `--name`         | no       | the hostname                       | Name the workstation announces                                      |
+| `PI_LOT_PI_BIN`           | `--pi-bin`       | no       | `pi`                               | Pi binary to launch                                                 |
+| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`    | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its private key                         |
+| `PI_LOT_WORKTREE_DIR`     | `--worktree-dir` | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                              |
+| `PI_LOT_LOG_LEVEL`        | `--log-level`    | no       | `info`                             | Same as the hub                                                     |
+| `PI_LOT_LOG_FORMAT`       | `--log-format`   | no       | `text`                             | Same as the hub                                                     |
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS and set `PI_LOT_PUBLIC_URL` to its `https://` address.
 
 ### Usage
 
-Start the hub, with the token in `PI_LOT_WORKER_TOKEN`:
+Start the hub:
 
 ```sh
 bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5
 ```
 
-Start a worker on a workstation, with the same token in `PI_LOT_WORKER_TOKEN`:
+Start a worker on a workstation:
 
 ```sh
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
 On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on the passkey is the only way in.
+
+On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Workstations** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
 Open <http://localhost:8484>, sign in, and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
 

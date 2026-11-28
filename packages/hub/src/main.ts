@@ -11,6 +11,7 @@ import { configureLogging, log } from "./log.ts";
 import { Registry } from "./registry.ts";
 import { startServer } from "./server.ts";
 import { Store } from "./store.ts";
+import { Workstations } from "./workstations.ts";
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
 if (result.kind === "help") {
@@ -46,7 +47,7 @@ const server = startServer({
   host: config.host,
   port: config.port,
   publicOrigin,
-  workerToken: config.workerToken,
+  workstations: new Workstations(store),
 });
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {
