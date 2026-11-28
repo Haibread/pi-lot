@@ -1,5 +1,5 @@
 // What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
-// quiet hours), and the hub agent's system prompt in the memory directory. Read at start-up
+// session limits, quiet hours), and the hub agent's system prompt in the memory directory. Read at start-up
 // and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -31,6 +31,12 @@ export const HubFile = z
       .refine(isTimezone, "expected an IANA time zone, such as Europe/Paris")
       .optional(),
     budget: z.strictObject({ daily: z.number().positive() }).optional(),
+    sessions: z
+      .strictObject({
+        perWorkstation: z.number().int().positive().optional(),
+        total: z.number().int().positive().optional(),
+      })
+      .optional(),
     quietHours: z
       .strictObject({ from: Clock, to: Clock })
       .refine((hours) => hours.from !== hours.to, "from and to must differ")
@@ -136,6 +142,10 @@ export function loadSettings(
         timezone: parsed.data.timezone ?? null,
         dailyBudget: parsed.data.budget?.daily ?? null,
         quietHours: parsed.data.quietHours ?? null,
+        sessions: {
+          perWorkstation: parsed.data.sessions?.perWorkstation ?? null,
+          total: parsed.data.sessions?.total ?? null,
+        },
       },
       ...rules.value,
     },

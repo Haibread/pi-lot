@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { NO_LIMITS } from "../src/budget.ts";
 import { parseDesignation, Router } from "../src/routing.ts";
 import { Project } from "../src/settings.ts";
 import { fakeWorker, Registry, sequentialIds } from "./support.ts";
@@ -127,6 +128,71 @@ describe("Router", () => {
     expect(elsewhere.ok && router.sendToSession(elsewhere.value.session.sessionId, "x")).toEqual({
       ok: false,
       error: "the user designated dev-2 for this message; s-1 runs on dev-1",
+    });
+  });
+
+  describe("session limits", () => {
+    const limit = (router: Router, sessions: { perWorkstation?: number; total?: number }) =>
+      router.budget.configure({
+        ...NO_LIMITS,
+        sessions: { perWorkstation: null, total: null, ...sessions },
+      });
+    const start = (router: Router, workstation: string) =>
+      router.createSession({ workstation, cwd: "/srv/repos/app", prompt: "go" });
+
+    test("refuses a session past the limit of its workstation, and only there", () => {
+      const { registry, router } = setup();
+      fakeWorker(registry, { name: "dev-1" });
+      fakeWorker(registry, { name: "dev-2" });
+      limit(router, { perWorkstation: 2 });
+      expect(start(router, "dev-1").ok).toBe(true);
+      expect(start(router, "dev-1").ok).toBe(true);
+      expect(start(router, "dev-1")).toEqual({
+        ok: false,
+        error: expect.stringContaining("2 sessions are active on dev-1, the limit is 2"),
+      });
+      expect(start(router, "dev-2").ok).toBe(true);
+    });
+
+    test("refuses a session past the limit over every workstation", () => {
+      const { registry, router } = setup();
+      fakeWorker(registry, { name: "dev-1" });
+      fakeWorker(registry, { name: "dev-2" });
+      limit(router, { total: 2 });
+      expect(start(router, "dev-1").ok).toBe(true);
+      expect(start(router, "dev-2").ok).toBe(true);
+      expect(start(router, "dev-2")).toEqual({
+        ok: false,
+        error: expect.stringContaining("2 sessions are active, the limit is 2"),
+      });
+    });
+
+    test("counts sessions that start or run, not those waiting, ended or lost", () => {
+      const { registry, router } = setup();
+      fakeWorker(registry);
+      limit(router, { perWorkstation: 1 });
+      for (const status of ["idle", "exited", "failed", "interrupted", "lost"] as const) {
+        registry.sessions.set(status, {
+          sessionId: status,
+          worker: "dev-1",
+          cwd: "/srv/repos/app",
+          label: undefined,
+          status,
+          cost: 0,
+        });
+      }
+      expect(start(router, "dev-1").ok).toBe(true);
+      expect(start(router, "dev-1").ok).toBe(false);
+    });
+
+    test("a limit raised again lets sessions start", () => {
+      const { registry, router } = setup();
+      fakeWorker(registry);
+      limit(router, { total: 1 });
+      expect(start(router, "dev-1").ok).toBe(true);
+      expect(start(router, "dev-1").ok).toBe(false);
+      limit(router, { total: 2 });
+      expect(start(router, "dev-1").ok).toBe(true);
     });
   });
 

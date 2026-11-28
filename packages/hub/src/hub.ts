@@ -443,6 +443,21 @@ export class Hub implements ChannelHub {
     return this.#lastActive ? this.#conversations.get(this.#lastActive) : undefined;
   }
 
+  // What each waiting approval is for, never the command it would run.
+  pendingApprovals(): Array<{
+    requestId: string;
+    sessionId: string;
+    worker: string;
+    rule: string;
+  }> {
+    return [...this.#approvals.values()].map(({ request, worker }) => ({
+      requestId: request.requestId,
+      sessionId: request.sessionId,
+      worker,
+      rule: request.rule.description,
+    }));
+  }
+
   #describeApprovals(): string {
     const lines = [...this.#approvals.values()].map(
       ({ request, worker }) =>

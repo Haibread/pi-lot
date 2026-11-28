@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { Budget, type Limits } from "../src/budget.ts";
+import { Budget, type Limits, NO_LIMITS } from "../src/budget.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub } from "../src/hub.ts";
@@ -15,6 +15,7 @@ const PARIS: Limits = {
   timezone: "Europe/Paris",
   dailyBudget: 10,
   quietHours: { from: "22:00", to: "07:00" },
+  sessions: NO_LIMITS.sessions,
 };
 
 // November: Paris is UTC+1.
@@ -86,6 +87,7 @@ describe("Budget", () => {
       timezone: "UTC",
       dailyBudget: null,
       quietHours: { from: "12:00", to: "14:00" },
+      sessions: NO_LIMITS.sessions,
     });
     expect(budget.quiet()).toBe(true);
     time.set("14:00");
@@ -321,11 +323,7 @@ describe("quiet hours in the hub", () => {
       "timezone: Europe/Paris\nquietHours:\n  from: '22:00'\n  to: '07:00'\n",
     );
     const { hub, registry, budget, c } = await (async () => {
-      const result = await setup(
-        { timezone: null, dailyBudget: null, quietHours: null },
-        "21:30",
-        configFile,
-      );
+      const result = await setup(NO_LIMITS, "21:30", configFile);
       fakeWorker(result.registry);
       startSession(result.registry);
       const conversation = client();
