@@ -80,7 +80,7 @@ pre-commit run <hook-id> --all-files
 | `gitleaks`                   | secrets in the staged changes                                                        | remove the secret and rotate it                  |
 | `no-co-authors`              | `Co-Authored-By:` and `Generated with` lines in the commit message                   | rewrite the message                              |
 
-`biome` and the type checks run the versions in `bun.lock`, so they need `bun install` first. `--no-verify` and `SKIP=` are not the fix: CI runs the same hooks.
+`biome` and the type checks run the versions in `bun.lock`, so they need `bun install` first. The React lint rules are enabled explicitly for `packages/web` in `biome.json`, because Biome's automatic detection of them depends on the checkout's path: left to it, a worktree under a hidden directory such as `~/.cache` lints differently from CI. `--no-verify` and `SKIP=` are not the fix: CI runs the same hooks.
 
 ## Continuous integration
 

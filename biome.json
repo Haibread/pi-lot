@@ -19,6 +19,16 @@
       }
     }
   },
+  "overrides": [
+    {
+      "includes": ["packages/web/**"],
+      "linter": {
+        "domains": {
+          "react": "recommended"
+        }
+      }
+    }
+  ],
   "files": {
     "includes": ["**", "!.mise/locks"]
   }
