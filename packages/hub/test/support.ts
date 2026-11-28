@@ -7,6 +7,7 @@ import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol"
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import { Archive } from "../src/archive.ts";
 import type { Attachment } from "../src/channel.ts";
+import type { HubFacts } from "../src/inspect.ts";
 import { Memory } from "../src/memory.ts";
 import { Registry } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
@@ -30,6 +31,7 @@ export async function scriptedAgent(
   memoryDir?: string,
   store = new Store(":memory:"),
   onToolCall?: (name: string, args: unknown) => void,
+  facts?: () => HubFacts,
 ): Promise<ScriptedAgent> {
   const archive = new Archive(store);
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
@@ -48,6 +50,7 @@ export async function scriptedAgent(
     modelRuntime,
     model: faux.getModel(),
     ...(onToolCall ? { onToolCall } : {}),
+    ...(facts ? { facts } : {}),
   });
   const prompts: string[] = [];
   return {
