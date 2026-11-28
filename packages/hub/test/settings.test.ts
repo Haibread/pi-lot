@@ -36,6 +36,7 @@ describe("loadSettings", () => {
         retentionDays: DEFAULT_RETENTION_DAYS,
         rotation: DEFAULT_ROTATION,
         waitHours: DEFAULT_WAIT_HOURS,
+        backup: null,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
       },
@@ -209,6 +210,27 @@ describe("loadSettings", () => {
       "waiting:\n  days: 1\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
+  });
+
+  test("reads the backup, with seven kept by default, and refuses what age cannot encrypt to", () => {
+    const recipient = `age1${"q".repeat(58)}`;
+    const yaml = (extra: string) =>
+      `backup:\n  directory: /srv/backups\n  recipient: ${recipient}\n${extra}`;
+    expect(loadSettings(configDir({ "hub.yaml": yaml("") }))).toMatchObject({
+      ok: true,
+      settings: { backup: { directory: "/srv/backups", recipient, keep: 7 } },
+    });
+    expect(loadSettings(configDir({ "hub.yaml": yaml("  keep: 30\n") }))).toMatchObject({
+      settings: { backup: { keep: 30 } },
+    });
+    for (const bad of [
+      `backup:\n  directory: backups\n  recipient: ${recipient}\n`,
+      "backup:\n  directory: /srv/backups\n  recipient: AGE-SECRET-KEY-1ABC\n",
+      "backup:\n  directory: /srv/backups\n",
+      yaml("  keep: 0\n"),
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": bad })).ok).toBe(false);
     }
   });
 

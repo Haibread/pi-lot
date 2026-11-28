@@ -66,7 +66,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation and waiting requests            |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation, waiting requests and backup    |
 | `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
@@ -90,7 +90,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation, when the hub starts a new LLM session and how long a request waits for an offline workstation. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation, when the hub starts a new LLM session how long a request waits for an offline workstation and an encrypted daily backup. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -182,6 +182,27 @@ waiting:
 ```
 
 A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**, and `status` prints them; they survive a hub restart. `/reload` reads this key again.
+
+**Backup**
+
+```yaml
+backup:
+  directory: /home/me/backups/pi-lot
+  recipient: age1…
+  keep: 14
+```
+
+Once a day, the hub copies its database, encrypts the copy for the [age](https://age-encryption.org) public key `backup.recipient` and writes it to `backup.directory` as `hub-<date>.db.age` (date in UTC), readable by your account only. The private key stays with you, never on the hub's machine, and the hub never writes an unencrypted copy to the disk: the snapshot is taken and encrypted in memory. The hub keeps the newest `backup.keep` files (7 by default, at most 3650) and deletes the older ones; you synchronise the directory yourself. A backup runs at start-up and on `/reload` when none is a day old, then every day; a failed one is retried every hour, and the hub tells you of it in a notice, once until one succeeds. `pi-lot-hub status` prints the time of the last successful backup. Without a `backup` key, the hub makes none.
+
+Generate the key pair on a machine you trust with `age-keygen -o key.txt`: its output names the public key to put in `hub.yaml`, and `key.txt` is the private key to keep off the hub.
+
+To restore, stop the hub, then decrypt a backup into its state directory:
+
+```sh
+age -d -i key.txt hub-2026-11-28.db.age > ~/.local/state/pi-lot/hub.db
+```
+
+Remove `hub.db-wal` and `hub.db-shm` from that directory first when they exist, then start the hub.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 
