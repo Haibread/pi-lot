@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
+import { samePiVersion } from "@pi-lot/protocol/pi";
 import { loadWorkerConfig, USAGE } from "./config.ts";
 import { loadIdentity } from "./identity.ts";
 import { configureLogging, log } from "./log.ts";
+import { PI_VERSION } from "./pi.ts";
 import { piVersion, Worker } from "./worker.ts";
 
 const result = loadWorkerConfig(Bun.argv.slice(2), process.env);
@@ -23,6 +25,9 @@ log.info("worker.starting", {
   piVersion: version,
   allowedDirs: config.allowedDirs,
 });
+if (!samePiVersion(version, PI_VERSION)) {
+  log.warning("worker.pi_version_mismatch", { piVersion: version, expected: PI_VERSION });
+}
 log.info("worker.identity", { code: identity.code });
 const worker = new Worker(config, version, identity);
 worker.start();

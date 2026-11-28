@@ -47,7 +47,14 @@ describe("statuses", () => {
   });
 
   test("a pending workstation is amber, an offline one grey", () => {
-    const base = { publicKey: "k", name: "w", code: "C", role: null, piVersion: null };
+    const base = {
+      publicKey: "k",
+      name: "w",
+      code: "C",
+      role: null,
+      piVersion: null,
+      piMismatch: false,
+    };
     expect(workstationStatus({ ...base, status: "pending", online: false }).tone).toBe("amber");
     expect(workstationStatus({ ...base, status: "approved", online: false })).toMatchObject({
       glyph: "off",
