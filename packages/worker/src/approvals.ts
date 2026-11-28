@@ -1,14 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import type {
+  AppliedPolicy,
   ApprovalAnswer,
   ApprovalGrant,
   ApprovalOutcome,
   ApprovalRequest,
   ApprovalRevoke,
   ApprovalScope,
+  PolicyProfile,
   WorkerEvent,
 } from "@pi-lot/protocol";
-import { type AppliedPolicy, type PolicyProfile, ruleDefinitions } from "@pi-lot/protocol";
+import { ruleDefinitions } from "@pi-lot/protocol";
 import type { Server } from "bun";
 import { z } from "zod";
 import { log } from "./log.ts";
