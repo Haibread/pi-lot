@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Stands in for `pi --mode rpc` in tests: answers each prompt with one canned run. A prompt
 // "bash: <command>" first asks the approvals gate, as the interception extension does; a
-// prompt "write: <path>" writes three lines to that file with a `write` tool call.
+// prompt "exit-on-report" makes Pi exit when asked for the turn's result; a prompt "write: <path>" writes three lines to that file with a `write` tool call.
 import { writeFileSync } from "node:fs";
 import { askGate, TOKEN_VARIABLE, URL_VARIABLE } from "@pi-lot/extension";
 import { jsonlRecords } from "../../src/rpc.ts";
@@ -9,6 +9,7 @@ import { jsonlRecords } from "../../src/rpc.ts";
 let last: string | null = null;
 let aborter = null as AbortController | null;
 let calls = 0;
+let exitOnReport = false;
 const write = (record: unknown) => process.stdout.write(`${JSON.stringify(record)}\n`);
 const respond = (id: string, command: string, data: unknown = {}) =>
   write({ id, type: "response", command, success: true, data });
@@ -45,6 +46,9 @@ async function run(message: string) {
       return `Wrote 3 lines to ${path}`;
     });
     last = `wrote ${path}`;
+  } else if (message === "exit-on-report") {
+    exitOnReport = true;
+    last = "about to die";
   } else {
     const gate = process.env[URL_VARIABLE] ? "set" : "unset";
     last = `echo: ${message} (cwd ${process.cwd()}, args ${Bun.argv.slice(2).join(" ")}, gate ${gate}, pi ${Bun.which("pi")})`;
@@ -65,6 +69,9 @@ for await (const line of jsonlRecords(Bun.stdin.stream())) {
     aborter?.abort();
     respond(command.id, "abort");
   } else if (command.type === "get_last_assistant_text") {
+    if (exitOnReport) {
+      process.exit(3);
+    }
     respond(command.id, "get_last_assistant_text", { text: last });
   } else if (command.type === "get_session_stats") {
     respond(command.id, "get_session_stats", {

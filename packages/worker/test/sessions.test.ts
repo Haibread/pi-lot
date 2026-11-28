@@ -303,6 +303,24 @@ describe("Sessions across a worker restart", () => {
     expect(sessions.list()[0]?.status).toBe("idle");
   });
 
+  test("Pi exiting while the finished turn is reported is an error, not an unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    cleanups.push(async () => void process.off("unhandledRejection", record));
+    const { sessions, events, waitFor } = harness();
+    await sessions.create({
+      sessionId: "s10",
+      cwd: repo,
+      prompt: "exit-on-report",
+      readOnly: true,
+    });
+    expect((await waitFor("session.error")).body.message).toBe("pi exited with code 3");
+    await Bun.sleep(50);
+    expect(unhandled).toEqual([]);
+    expect(events.some((event) => event.type === "session.finished")).toBe(false);
+  });
+
   test("while draining, new work is refused", async () => {
     const { sessions, events } = harness();
     await sessions.drain(0);
