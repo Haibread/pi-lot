@@ -118,6 +118,14 @@ export class Hub {
         this.#notify(`Session ${sessionName(session)} on ${worker} finished.`);
         this.#pending.push(untrusted(`session ${session.sessionId} result`, event.body.excerpt));
         break;
+      case "session.interrupted":
+        this.#notify(
+          `Session ${sessionName(session)} on ${worker} was interrupted: ${event.body.reason}.`,
+        );
+        this.#pending.push(
+          untrusted(`session ${session.sessionId} interrupted`, event.body.reason),
+        );
+        break;
       case "session.error":
         this.#notify(`Session ${sessionName(session)} on ${worker} failed: ${event.body.message}`);
         this.#pending.push(untrusted(`session ${session.sessionId} error`, event.body.message));
@@ -162,6 +170,11 @@ export class Hub {
     return ["Approvals waiting for the user:", ...(lines.length > 0 ? lines : ["- none"])].join(
       "\n",
     );
+  }
+
+  // A one-line notice from the hub's code, never from the LLM.
+  announce(text: string): void {
+    this.#notify(text);
   }
 
   #notify(text: string): void {

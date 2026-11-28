@@ -64,22 +64,23 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_HOST`       | `--host`       | no       | `127.0.0.1`               | Address to listen on                                                                      |
 | `PI_LOT_PORT`       | `--port`       | no       | `8484`                    | Port to listen on                                                                         |
 | `PI_LOT_PUBLIC_URL` | `--public-url` | no       | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
-| `PI_LOT_STATE_DIR`  | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, web sessions)                                 |
+| `PI_LOT_STATE_DIR`  | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, workstations, sessions, message queues)       |
 | `PI_LOT_LOG_LEVEL`  | `--log-level`  | no       | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
 | `PI_LOT_LOG_FORMAT` | `--log-format` | no       | `text`                    | `text` (logfmt) or `json`                                                                 |
 
 **Worker** (`packages/worker/src/main.ts`)
 
-| Variable                  | Flag             | Required | Default                            | Description                                                         |
-| ------------------------- | ---------------- | -------- | ---------------------------------- | ------------------------------------------------------------------- |
-| `PI_LOT_HUB_URL`          | `--hub-url`      | yes      | —                                  | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
-| `PI_LOT_ALLOWED_DIRS`     | `--allowed-dirs` | yes      | —                                  | Comma-separated directories sessions may run in                     |
-| `PI_LOT_WORKER_NAME`      | `--name`         | no       | the hostname                       | Name the workstation announces                                      |
-| `PI_LOT_PI_BIN`           | `--pi-bin`       | no       | `pi`                               | Pi binary to launch                                                 |
-| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`    | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its private key                         |
-| `PI_LOT_WORKTREE_DIR`     | `--worktree-dir` | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                              |
-| `PI_LOT_LOG_LEVEL`        | `--log-level`    | no       | `info`                             | Same as the hub                                                     |
-| `PI_LOT_LOG_FORMAT`       | `--log-format`   | no       | `text`                             | Same as the hub                                                     |
+| Variable                  | Flag              | Required | Default                            | Description                                                             |
+| ------------------------- | ----------------- | -------- | ---------------------------------- | ----------------------------------------------------------------------- |
+| `PI_LOT_HUB_URL`          | `--hub-url`       | yes      | —                                  | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…`     |
+| `PI_LOT_ALLOWED_DIRS`     | `--allowed-dirs`  | yes      | —                                  | Comma-separated directories sessions may run in                         |
+| `PI_LOT_WORKER_NAME`      | `--name`          | no       | the hostname                       | Name the workstation announces                                          |
+| `PI_LOT_PI_BIN`           | `--pi-bin`        | no       | `pi`                               | Pi binary to launch                                                     |
+| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`     | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its private key                             |
+| `PI_LOT_DRAIN_TIMEOUT`    | `--drain-timeout` | no       | `120`                              | On SIGTERM, seconds running turns get to finish before the worker stops |
+| `PI_LOT_WORKTREE_DIR`     | `--worktree-dir`  | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                                  |
+| `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
+| `PI_LOT_LOG_FORMAT`       | `--log-format`    | no       | `text`                             | Same as the hub                                                         |
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS and set `PI_LOT_PUBLIC_URL` to its `https://` address.
 

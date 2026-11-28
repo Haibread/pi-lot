@@ -35,7 +35,7 @@ flowchart LR
 
 The messages exchanged between hub and worker, and between the web client and the hub, as zod schemas. Every hub ↔ worker message is an envelope carrying the protocol version, an id and a per-connection sequence number. A message with another version, an unknown type or a body that fails its schema is rejected at parse time, on both sides.
 
-Hub → worker commands: `hub.challenge`, `hub.pending`, `hub.welcome`, `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `session.started`, `session.finished`, `session.error`, `approval.requested`, `approval.resolved`.
+Hub → worker commands: `hub.challenge`, `hub.pending`, `hub.welcome`, `link.ack`, `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `link.ack`, `session.started`, `session.finished`, `session.interrupted`, `session.error`, `approval.requested`, `approval.resolved`.
 
 ### `packages/hub`
 
@@ -116,15 +116,23 @@ sequenceDiagram
 
 The answer is checked twice, by the hub and by the worker, against the request id and the SHA-256 of the session, tool, directory and command: an answer for a command that changed, or for a request already settled, does nothing. A request settles once. A sensitive rule only offers **Once**; otherwise **For this session** and **Always** record a grant for that rule, in the worker's memory, that later calls match before asking.
 
+### The link between hub and workstation
+
+Every message that is not part of the handshake (`hub.challenge`, `hub.pending`, `hub.welcome`, `worker.hello`, `link.ack`) goes through a durable queue on the sending side ([`link.ts`](packages/protocol/src/link.ts)): written to SQLite with the next sequence number of that direction, sent if the peer is connected, kept until the peer acknowledges it. The receiver handles a message, records its sequence number, then sends `link.ack`; a number at or below the last one recorded is acknowledged again and not handled. The handshake carries the last number each side recorded (`lastReceived` in `worker.hello` and `hub.welcome`), so each side drops what the other already has and resends the rest, in order. Hub → workstation queues are keyed by the workstation's key, so a queue outlives a rename.
+
+A queue holds at most 1000 messages. When the hub's queue to a workstation is full, the registry refuses to create or message its sessions; when the worker's is full, the event is dropped and logged as an error. Since a resent command can arrive after it was handled, commands are idempotent where it matters: a `session.create` for a session the worker already has does nothing.
+
+On SIGTERM the worker drains: it refuses new sessions and messages, waits up to `PI_LOT_DRAIN_TIMEOUT` seconds for running turns to settle, reports the ones still running as interrupted, then stops.
+
 ### A session result
 
-When a session settles, the worker sends its last assistant message, truncated, as `session.finished`. The hub's code updates the registry and tells the last active client in one line, without the LLM. The excerpt waits for the next turn, wrapped in an `<untrusted>` envelope whose markup is escaped, so text in the excerpt cannot close it or forge the state block.
+When a session settles, the worker sends its last assistant message, truncated, and the session's cost from Pi's session stats as `session.finished`. The hub's code updates the registry and tells the last active client in one line, without the LLM. The excerpt waits for the next turn, wrapped in an `<untrusted>` envelope whose markup is escaped, so text in the excerpt cannot close it or forge the state block.
 
 ## State and persistence
 
-The passkeys, web sessions and workstations are in the hub's SQLite file, under its state directory, and survive a restart. Everything else the hub holds is in memory: registry, queue, pending results, pending approvals, and the agent's conversation. A hub restart forgets every workstation and session until workers reconnect and send `worker.hello` again, which carries their sessions.
+The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost) and one link queue per workstation; all of it survives a restart. The agent's conversation, the turn queue, the pending results and the pending approvals are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status.
 
-Each worker keeps its sessions in memory as running subprocesses, and its pending approvals and grants in memory too: a worker restart interrupts every pending approval and forgets every grant. Pi writes each session's transcript to its own session files, as it does for any session. Worktrees stay on disk after their session ends.
+Each worker keeps a SQLite file in its state directory: its sessions (id, directory, label, read-only, status) and its link queue to the hub. A worker that restarts brings its sessions back dormant, with no process; the next message to one starts Pi again with the same `--session-id` in the same directory, which reopens its transcript. A session that was mid-turn is reported `session.interrupted`. Pending approvals and grants stay in memory: a restart interrupts the first and forgets the second. Worktrees stay on disk after their session ends.
 
 ## Design decisions
 
@@ -151,7 +159,8 @@ Each worker keeps its sessions in memory as running subprocesses, and its pendin
 
 ## Limitations
 
-- Messages sent while a connection is down are dropped; nothing is acknowledged or resent.
+- The hub's conversation with its LLM, its turn queue and the pending approvals are lost when the hub restarts.
+- A workstation whose queue is full stops accepting new sessions until the hub catches up; nothing alerts the user beyond the refusal.
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
 - A signed-in browser answers approvals with its session: an approval asks for no passkey of its own.

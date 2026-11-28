@@ -51,7 +51,10 @@ export function fakeWorker(
   const sent: HubCommand[] = [];
   registry.connectWorker(
     { name: "dev-1", allowedDirs: ["/srv/repos"], piVersion: "1.7.0", sessions: [], ...hello },
-    (command) => sent.push(command),
+    (command) => {
+      sent.push(command);
+      return true;
+    },
   );
   return sent;
 }
