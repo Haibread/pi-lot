@@ -6,6 +6,7 @@ import {
   type ClientBudget,
   type ClientOutput,
   type ClientSession,
+  type ClientWaiting,
   type ClientWorkstation,
   type HistoryEntry,
 } from "@pi-lot/protocol";
@@ -27,6 +28,8 @@ export interface ChatState {
   resolved: ResolvedApproval[];
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
+  // Requests the hub holds until a workstation is back.
+  waitingRequests: ClientWaiting[];
   budget: ClientBudget | null;
   // The followed session's activity, as the hub relays it.
   activity: ClientActivity | null;
@@ -48,6 +51,7 @@ export const initialChat: ChatState = {
   resolved: [],
   workstations: [],
   sessions: [],
+  waitingRequests: [],
   budget: null,
   activity: null,
   waiting: 0,
@@ -123,6 +127,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, workstations: output.workstations };
         case "sessions":
           return { ...state, sessions: output.sessions };
+        case "waiting":
+          return { ...state, waitingRequests: output.requests };
         case "budget":
           return { ...state, budget: output.budget };
         case "activity":

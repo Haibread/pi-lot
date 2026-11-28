@@ -2,9 +2,11 @@ import type {
   ClientApproval,
   ClientBudget,
   ClientSession,
+  ClientWaiting,
   ClientWorkstation,
 } from "@pi-lot/protocol";
 import { ArrowLeft, ChevronRight, FileText } from "lucide-react";
+import { useState } from "react";
 import {
   count,
   enrolled,
@@ -17,8 +19,11 @@ import {
   quietHoursWords,
   sessionStatus,
   sessionTitle,
+  shortDate,
   spend,
   spentToday,
+  waitingStatus,
+  waitingTitle,
   workstationStatus,
 } from "./model.ts";
 import { href } from "./route.ts";
@@ -148,18 +153,77 @@ function ActiveSessions({
   );
 }
 
+// Shown only while a request waits: the hub starts each one by itself when its workstation is back.
+function WaitingSection({
+  waiting,
+  cancel,
+}: {
+  waiting: ClientWaiting[];
+  cancel: (id: string) => void;
+}) {
+  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  if (waiting.length === 0) {
+    return null;
+  }
+  return (
+    <section className="sec" aria-labelledby="h-wait">
+      <SectionHead id="h-wait" title="Waiting for a workstation" count={waiting.length} />
+      <div className="rows wts">
+        {waiting.map((request) => {
+          const title = waitingTitle(request);
+          const sent = cancelling.has(request.id);
+          const where = request.project === null ? request.cwd : `project ${request.project}`;
+          const until = shortDate(new Date(request.expiresAt).toISOString());
+          return (
+            <div className="row" key={request.id}>
+              <StatusGlyph status={waitingStatus(request)} className="c-g" />
+              <span className="cell c-t name">
+                <span>{title}</span>
+                <span className="id">{request.id}</span>
+              </span>
+              <span className="cell c-s" title={request.held ?? undefined}>
+                {request.held === null
+                  ? `${request.workstations.join(" or ")} · ${where} · until ${until}`
+                  : `Held: ${request.held}`}
+              </span>
+              <span className="cell c-ac">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={sent}
+                  aria-label={`Cancel ${title}, waiting for ${request.workstations.join(" or ")}`}
+                  onClick={() => {
+                    setCancelling(new Set(cancelling).add(request.id));
+                    cancel(request.id);
+                  }}
+                >
+                  {sent ? "Cancelling…" : "Cancel"}
+                </button>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function OverviewView({
   approvals,
   workstations,
   sessions,
   budget,
   replies,
+  waiting,
+  cancelWaiting,
 }: {
   approvals: ClientApproval[];
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
   budget: ClientBudget | null;
   replies: string[];
+  waiting: ClientWaiting[];
+  cancelWaiting: (id: string) => void;
 }) {
   const machines = enrolled(workstations);
   const online = machines.filter((w) => w.online).length;
@@ -172,6 +236,7 @@ export function OverviewView({
         </div>
         <NeedsYou approvals={approvals} workstations={workstations} />
         <ActiveSessions sessions={sessions} approvals={approvals} />
+        <WaitingSection waiting={waiting} cancel={cancelWaiting} />
         <div className="summary">
           <section aria-labelledby="h-mach">
             <SectionHead

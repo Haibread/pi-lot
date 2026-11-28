@@ -1,6 +1,7 @@
 // What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
-// session limits, quiet hours, the archive's retention, the hub session's rotation), and the
-// hub agent's system prompt in the memory directory. Read at start-up and on `/reload`.
+// session limits, quiet hours, the archive's retention, the hub session's rotation, how long a
+// request waits for an offline workstation), and the hub agent's system prompt in the memory
+// directory. Read at start-up and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
@@ -9,6 +10,7 @@ import { SYSTEM_PROMPT } from "./agent.ts";
 import { DEFAULT_RETENTION_DAYS } from "./archive.ts";
 import { isTimezone, type Limits } from "./budget.ts";
 import { DEFAULT_ROTATION, type Rotation } from "./handover.ts";
+import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS } from "./waiting.ts";
 
 export const ProjectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 
@@ -50,6 +52,7 @@ export const HubFile = z
         contextPercent: z.number().int().min(10).max(95).optional(),
       })
       .optional(),
+    waiting: z.strictObject({ hours: z.number().positive().max(MAX_WAIT_HOURS) }).optional(),
     projects: z
       .array(Project)
       .default([])
@@ -77,6 +80,7 @@ export interface Settings {
   limits: Limits;
   retentionDays: number;
   rotation: Rotation;
+  waitHours: number;
   rules: string;
   rulesFile: string | null;
 }
@@ -163,6 +167,7 @@ export function loadSettings(
         idleHours: parsed.data.rotation?.idleHours ?? DEFAULT_ROTATION.idleHours,
         contextPercent: parsed.data.rotation?.contextPercent ?? DEFAULT_ROTATION.contextPercent,
       },
+      waitHours: parsed.data.waiting?.hours ?? DEFAULT_WAIT_HOURS,
       ...rules.value,
     },
   };

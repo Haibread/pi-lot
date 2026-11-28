@@ -57,6 +57,8 @@ export class Registry {
   #persistence: SessionPersistence | undefined;
   #listeners: Array<() => void> = [];
   #spendListeners: Array<(delta: number) => void> = [];
+  // The names of the workstations the owner enrolled, connected since the hub started or not.
+  enrolled: () => string[] = () => [];
 
   constructor(options: { newId?: () => string; persistence?: SessionPersistence } = {}) {
     this.#newId = options.newId ?? (() => `s-${crypto.randomUUID().slice(0, 8)}`);
@@ -120,7 +122,19 @@ export class Registry {
         lost.push(session);
       }
     }
+    // A workstation coming back can start what waits for it, even when it reports no session.
+    this.#changed();
     return lost;
+  }
+
+  knows(name: string): boolean {
+    return this.workers.has(name) || this.enrolled().includes(name);
+  }
+
+  // Unknown until the workstation has connected once since the hub started.
+  allows(name: string, cwd: string): boolean {
+    const worker = this.workers.get(name);
+    return worker === undefined || worker.allowedDirs.some((root) => within(cwd, root));
   }
 
   disconnectWorker(name: string): void {
@@ -250,6 +264,10 @@ export class Registry {
   #save(session: SessionRecord): void {
     this.sessions.set(session.sessionId, session);
     this.#persistence?.save(session);
+    this.#changed();
+  }
+
+  #changed(): void {
     for (const listener of this.#listeners) {
       listener();
     }
@@ -271,10 +289,15 @@ export class Registry {
   }
 
   describe(): string {
-    const workers = [...this.workers.values()].map(
-      (w) =>
-        `- ${w.name} (${w.online ? "online" : "offline"}, pi ${w.piVersion}) allows ${w.allowedDirs.join(", ")}`,
-    );
+    const workers = [
+      ...[...this.workers.values()].map(
+        (w) =>
+          `- ${w.name} (${w.online ? "online" : "offline"}, pi ${w.piVersion}) allows ${w.allowedDirs.join(", ")}`,
+      ),
+      ...this.enrolled()
+        .filter((name) => !this.workers.has(name))
+        .map((name) => `- ${name} (offline, not connected since the hub started)`),
+    ];
     const sessions = [...this.sessions.values()]
       .filter((s) => s.status !== "exited" && s.status !== "failed")
       .map(

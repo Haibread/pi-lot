@@ -3,31 +3,42 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ClientSession } from "@pi-lot/protocol";
+import type { ClientSession, ClientWaiting } from "@pi-lot/protocol";
 import { type Agent, HUB_TOOL_NAMES, SUMMARY_PROMPT, SYSTEM_PROMPT } from "../src/agent.ts";
+import { Budget, NO_LIMITS } from "../src/budget.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub, proposalNotice, queueAlert } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
+import { Router } from "../src/routing.ts";
 import { Store } from "../src/store.ts";
 import { untrusted } from "../src/untrusted.ts";
+import { WaitingRequests } from "../src/waiting.ts";
 import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
-// Session lists go to `sessions`, so `received` holds what the hub said.
-type Recorded = Conversation & { received: Output[]; sessions: ClientSession[][] };
+// Session and waiting lists go to `sessions` and `waiting`, so `received` holds what the hub said.
+type Recorded = Conversation & {
+  received: Output[];
+  sessions: ClientSession[][];
+  waiting: ClientWaiting[][];
+};
 
 function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
   const received: Output[] = [];
   const sessions: ClientSession[][] = [];
+  const waiting: ClientWaiting[][] = [];
   return {
     id,
     channel: "test",
     capabilities,
     received,
     sessions,
+    waiting,
     send: (output) => {
       if (output.type === "sessions") {
         sessions.push(output.sessions);
+      } else if (output.type === "waiting") {
+        waiting.push(output.requests);
       } else if (output.type !== "budget") {
         received.push(output);
       }
@@ -384,6 +395,276 @@ describe("designating a workstation", () => {
       { type: "error", text: "Unknown workstation @dev-9." },
     ]);
     expect(prompts).toEqual([]);
+  });
+});
+
+describe("waiting for an offline workstation", () => {
+  const HOUR = 3_600_000;
+
+  async function waitingSetup() {
+    let now = Date.parse("2026-11-28T12:00:00.000Z");
+    let ids = 0;
+    const registry = new Registry({ newId: sequentialIds() });
+    const waiting = new WaitingRequests({ now: () => now, newId: () => `w-${++ids}` });
+    const router = new Router(registry, [], new Budget(), waiting);
+    const scripted = await scriptedAgent(registry, router);
+    const hub = new Hub({
+      router,
+      agent: scripted.agent,
+      memory: scripted.memory,
+      now: () => now,
+    });
+    const c = client();
+    hub.connect(c);
+    const offline = () => {
+      fakeWorker(registry);
+      registry.disconnectWorker("dev-1");
+    };
+    return {
+      registry,
+      hub,
+      waiting,
+      c,
+      offline,
+      advance: (ms: number) => (now += ms),
+      ...scripted,
+    };
+  }
+
+  // A workstation's hello is handled, then the hub tries what waits, once per tick.
+  const settled = () => Bun.sleep(0);
+
+  const background = (router: Router, label = "bench") =>
+    router.createSession({
+      workstation: "dev-1",
+      cwd: "/srv/repos/app",
+      prompt: "run the benchmarks",
+      label,
+      urgency: "background",
+    });
+
+  test("the LLM leaves a background request waiting; it starts when the workstation is back, and the owner is told both times", async () => {
+    const { registry, hub, c, offline, script, prompts } = await waitingSetup();
+    offline();
+    let toolResult = "";
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: "/srv/repos/app",
+          prompt: "run the benchmarks",
+          label: "bench",
+          urgency: "background",
+        }),
+      ),
+      (context) => {
+        toolResult = toolResultOf(context);
+        return fauxAssistantMessage("It waits for dev-1.");
+      },
+      fauxAssistantMessage("Started."),
+    ]);
+    say(hub, c, "run the benchmarks on dev-1 when it is back");
+    await hub.idle();
+
+    expect(toolResult).toBe(
+      "Waiting as w-1 for dev-1: the hub's code starts it when one is back, within 24 h, and tells the user.",
+    );
+    expect(c.received).toEqual([
+      {
+        type: "notice",
+        text: 'Waiting for dev-1: "bench" (w-1) starts when it is back, or is dropped after 24 h.',
+      },
+      { type: "reply", text: "It waits for dev-1." },
+    ]);
+    expect(c.waiting.at(-1)).toMatchObject([
+      {
+        id: "w-1",
+        workstations: ["dev-1"],
+        cwd: "/srv/repos/app",
+        label: "bench",
+        expiresAt: Date.parse("2026-11-29T12:00:00.000Z"),
+        held: null,
+      },
+    ]);
+
+    const sent = fakeWorker(registry);
+    await settled();
+    expect(sent).toEqual([
+      {
+        type: "session.create",
+        body: {
+          sessionId: "s-1",
+          cwd: "/srv/repos/app",
+          prompt: "run the benchmarks",
+          label: "bench",
+        },
+      },
+    ]);
+    expect(c.received.at(-1)).toEqual({
+      type: "notice",
+      text: 'dev-1 is back: started "bench" (s-1) for the waiting request w-1.',
+    });
+    expect(c.waiting.at(-1)).toEqual([]);
+
+    say(hub, c, "how is it going?");
+    await hub.idle();
+    expect(prompts.at(-1)).toContain("Waiting request w-1 started as session s-1 on dev-1.");
+    expect(prompts.at(-1)).toContain(
+      "Requests waiting for a workstation (the hub's code starts each when one is back):\n- none",
+    );
+  });
+
+  test("an urgent request is refused with the alternatives the LLM offers the user", async () => {
+    const { hub, c, offline, script, waiting } = await waitingSetup();
+    offline();
+    let toolResult = "";
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: "/srv/repos/app",
+          prompt: "fix the build",
+        }),
+      ),
+      (context) => {
+        toolResult = toolResultOf(context);
+        return fauxAssistantMessage("dev-1 is offline: wait for it?");
+      },
+    ]);
+    say(hub, c, "fix the build on dev-1, now");
+    await hub.idle();
+    expect(toolResult).toStartWith("Refused: dev-1 is offline. Offer the user: wait: ");
+    expect(waiting.list()).toEqual([]);
+  });
+
+  test("the state lists what waits, and a designated workstation not connected since the hub started is known", async () => {
+    const { registry, hub, router, c, script, prompts } = await waitingSetup();
+    registry.enrolled = () => ["dev-1"];
+    router.origin = c.id;
+    background(router);
+    script([fauxAssistantMessage("Noted.")]);
+    say(hub, c, "@dev-1 is it still waiting?");
+    await hub.idle();
+    expect(prompts[0]).toContain("- dev-1 (offline, not connected since the hub started)");
+    expect(prompts[0]).toContain(
+      '- "bench" (w-1) for dev-1 in /srv/repos/app, until 2026-11-29T12:00:00.000Z',
+    );
+  });
+
+  test("a request that waited too long is dropped, and the owner and the LLM are told", async () => {
+    const { hub, router, c, offline, waiting, advance, script, prompts } = await waitingSetup();
+    offline();
+    background(router);
+    advance(23 * HOUR);
+    hub.checkWaiting();
+    expect(waiting.list()).toHaveLength(1);
+    advance(HOUR);
+    hub.checkWaiting();
+    expect(waiting.list()).toEqual([]);
+    expect(c.received.at(-1)).toEqual({
+      type: "notice",
+      text: 'Dropped the waiting request "bench" (w-1): dev-1 did not come back within 24 h.',
+    });
+    script([fauxAssistantMessage("Sorry.")]);
+    say(hub, c, "did it run?");
+    await hub.idle();
+    expect(prompts[0]).toContain("Waiting request w-1 expired.");
+  });
+
+  test("a workstation back at its session limit holds the request, tells the owner once, and starts it when a session settles", async () => {
+    const { registry, hub, router, c, offline, waiting } = await waitingSetup();
+    offline();
+    background(router);
+    router.budget.configure({ ...NO_LIMITS, sessions: { perWorkstation: 1, total: null } });
+    registry.sessions.set("s-0", {
+      sessionId: "s-0",
+      worker: "dev-1",
+      cwd: "/srv/repos/app",
+      label: undefined,
+      status: "running",
+      cost: 0,
+    });
+    const sent = fakeWorker(registry, {
+      sessions: [{ sessionId: "s-0", cwd: "/srv/repos/app", status: "running" }],
+    });
+    await settled();
+    hub.checkWaiting();
+    const held = c.received.filter(
+      (o) => o.type === "notice" && o.text.startsWith("dev-1 is back, but"),
+    );
+    expect(held).toEqual([
+      {
+        type: "notice",
+        text: expect.stringContaining(
+          '"bench" (w-1) does not start yet: 1 sessions are active on dev-1, the limit is 1',
+        ),
+      },
+    ]);
+    expect(c.waiting.at(-1)?.[0]?.held).toContain("the limit is 1");
+    expect(sent).toEqual([]);
+
+    hub.workerEvent("dev-1", { type: "session.finished", body: { sessionId: "s-0", excerpt: "" } });
+    await settled();
+    expect(sent.map((command) => command.type)).toEqual(["session.create"]);
+    expect(waiting.list()).toEqual([]);
+  });
+
+  test("the session a waiting request starts gets its place in the conversation that asked", async () => {
+    const { registry, hub, router, offline } = await waitingSetup();
+    const thread = client("thread");
+    const opened: string[] = [];
+    const asking: Recorded = {
+      ...client("discord:1"),
+      openSession: (session) => {
+        opened.push(session.sessionId);
+        return thread;
+      },
+    };
+    hub.connect(asking);
+    offline();
+    router.origin = asking.id;
+    background(router);
+    fakeWorker(registry);
+    await settled();
+    expect(opened).toEqual(["s-1"]);
+    expect(thread.received).toEqual([
+      { type: "notice", text: 'dev-1 is back: started "bench" (s-1) for the waiting request w-1.' },
+    ]);
+  });
+
+  test("the owner cancels a waiting request from the web; the LLM learns it on the next turn", async () => {
+    const { hub, router, c, offline, waiting, script, prompts } = await waitingSetup();
+    offline();
+    background(router);
+    hub.cancelWaiting(c, "w-1");
+    expect(waiting.list()).toEqual([]);
+    expect(c.waiting.at(-1)).toEqual([]);
+    expect(c.received.at(-1)).toEqual({
+      type: "notice",
+      text: 'Cancelled the waiting request "bench" (w-1).',
+    });
+    hub.cancelWaiting(c, "w-1");
+    expect(c.received.at(-1)).toEqual({ type: "error", text: "Request w-1 is no longer waiting." });
+    script([fauxAssistantMessage("Understood.")]);
+    say(hub, c, "never mind");
+    await hub.idle();
+    expect(prompts[0]).toContain("The user cancelled waiting request w-1.");
+  });
+
+  test("a waiting request survives a hub restart through the store", () => {
+    const store = new Store(":memory:");
+    const before = new WaitingRequests({ persistence: store });
+    const added = before.add({
+      workstations: ["dev-1"],
+      project: null,
+      cwd: "/srv/repos/app",
+      prompt: "run the benchmarks",
+      label: null,
+      readOnly: false,
+      conversation: null,
+    });
+    const after = new WaitingRequests({ persistence: store });
+    expect(after.list()).toEqual(added.ok ? [added.value] : []);
   });
 });
 

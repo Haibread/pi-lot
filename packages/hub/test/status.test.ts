@@ -97,7 +97,7 @@ describe("buildStatus", () => {
 });
 
 describe("formatStatus", () => {
-  test("prints one line per workstation, session, approval and grant", () => {
+  test("prints one line per workstation, session, approval, waiting request and grant", () => {
     const text = formatStatus({
       workstations: [
         {
@@ -130,6 +130,19 @@ describe("formatStatus", () => {
           rule: "push to a protected branch",
         },
       ],
+      waiting: [
+        {
+          id: "w-1",
+          workstations: ["dev-2"],
+          project: "app",
+          cwd: null,
+          label: null,
+          prompt: "run the nightly benchmarks\nand report",
+          createdAt: Date.parse("2026-11-28T09:00:00.000Z"),
+          expiresAt: Date.parse("2026-11-29T09:00:00.000Z"),
+          held: null,
+        },
+      ],
       limits: { perWorkstation: null, total: 8, active: 1 },
       budget: { spent: 1.25, daily: 10 },
     });
@@ -142,6 +155,8 @@ describe("formatStatus", () => {
         '  s-1  dev-1  running  $0.50  "app"',
         "Approvals waiting",
         "  apr-1  s-1 on dev-1: push to a protected branch",
+        "Waiting for a workstation",
+        '  w-1  dev-2  since 2026-11-28T09:00:00.000Z, until 2026-11-29T09:00:00.000Z  "run the nightly benchmarks"',
         "Grants",
         "  dev-1  docker-run  always  since 2026-11-28T10:00:00.000Z: run a docker container",
         "  dev-1  docker-run  session s-1  since 2026-11-28T10:00:00.000Z: run a docker container",

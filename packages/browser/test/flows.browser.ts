@@ -236,6 +236,38 @@ describe("the web interface in a real browser", () => {
     expect(worker.store.grants()).toEqual([]);
   });
 
+  test("a request left waiting for an offline workstation shows on Overview and is cancelled there", async () => {
+    const { identity, worker } = hub.startWorker("dev-3", repo);
+    await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
+    hub.workstations.decide(identity.publicKey, "approve");
+    await until(() => hub.registry.workers.get("dev-3")?.online === true);
+    await worker.stop();
+    await until(() => hub.registry.workers.get("dev-3")?.online === false);
+    hub.script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-3",
+          cwd: repo,
+          prompt: "run the benchmarks",
+          label: "bench",
+          urgency: "background",
+        }),
+      ),
+      fauxAssistantMessage("It waits for dev-3."),
+    ]);
+    await page.evaluate(`location.hash = "overview"`);
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByPlaceholder("Message").fill("run the benchmarks on dev-3 when it is back");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("It waits for dev-3.").first().waitFor();
+    await page.keyboard.press("Escape");
+    const section = page.getByRole("region", { name: "Waiting for a workstation" });
+    await section.getByText("bench", { exact: true }).waitFor();
+    await section.getByRole("button", { name: "Cancel bench, waiting for dev-3" }).click();
+    await section.waitFor({ state: "detached" });
+    expect(hub.router.waiting.list()).toEqual([]);
+  });
+
   test("a second passkey is added from Machines, then removed, and never the last one", async () => {
     await page.evaluate(`location.hash = "workstations"`);
     const passkeys = page.locator(".tpk .row:not(.row-head)");
