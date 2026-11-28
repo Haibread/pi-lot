@@ -58,7 +58,7 @@ const budget = new Budget(store);
 budget.configure(settings.limits);
 const router = new Router(registry, settings.projects, budget);
 const agent = await createHubAgent({ router, rules: settings.rules, cwd, modelRuntime, model });
-const hub = new Hub({ router, agent, configFile: config.configFile });
+const hub = new Hub({ router, agent, configFile: config.configFile, history: store });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();
