@@ -34,6 +34,9 @@ export function logQueueChange({ level, size, limit }: QueueChange): void {
   }
 }
 
+// Past this many unacknowledged messages, a session's activity waits in memory instead.
+export const STREAM_QUEUE_MAX = 100;
+
 export class Worker {
   readonly store: WorkerStore;
   readonly approvals: Approvals;
@@ -46,10 +49,11 @@ export class Worker {
     this.#drainTimeoutMs = config.drainTimeoutSeconds * 1000;
     this.store = new WorkerStore(join(config.stateDir, "worker.db"));
     this.store.link.onQueueChange = logQueueChange;
+    const queue = this.store.link.queue("hub");
     this.connection = new HubConnection({
       url: config.hubUrl,
       code: identity.code,
-      queue: this.store.link.queue("hub"),
+      queue,
       hello: (nonce, lastReceived) => ({
         type: "worker.hello",
         body: {
@@ -79,6 +83,7 @@ export class Worker {
       approvals: this.approvals,
       store: this.store,
       emit: (event) => this.connection.send(event),
+      canStream: () => this.connection.connected && queue.size() < STREAM_QUEUE_MAX,
     });
   }
 

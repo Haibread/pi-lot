@@ -270,6 +270,10 @@ pre,
   .pulse {
     animation: none;
   }
+
+  .ev .chv {
+    transition: none;
+  }
 }
 
 /* Buttons: one solid (primary) per screen; the rest are outlined or ghost. */
@@ -1364,6 +1368,10 @@ legend,
 }
 
 .seg-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
   flex: 1;
   height: 36px;
   border: 0;
@@ -1400,6 +1408,185 @@ legend,
 
 .live-changes .sec {
   margin-top: var(--s5);
+}
+
+/* The stream: one row per tool call, its output folded under it; assistant text between. */
+.earlier {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  border-bottom: 1px solid var(--border);
+  font: 12px / 16px var(--font-sans);
+  color: var(--fg-muted);
+}
+
+.ev {
+  border-bottom: 1px solid var(--border);
+}
+
+.ev summary {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 16px;
+  grid-template-areas: "ic tn tr ch" ". ta ta .";
+  column-gap: var(--s2);
+  align-content: center;
+  align-items: center;
+  height: var(--row2);
+  margin: 0 calc(-1 * var(--s3));
+  padding: 0 var(--s3);
+  list-style: none;
+  cursor: pointer;
+}
+
+.ev summary::-webkit-details-marker {
+  display: none;
+}
+
+.ev summary:hover {
+  background: var(--bg-hover);
+}
+
+.ev summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.ev time,
+.ev-text time {
+  display: none;
+}
+
+.ev .ic {
+  grid-area: ic;
+  color: var(--fg-muted);
+}
+
+.ev .tn {
+  grid-area: tn;
+  overflow: hidden;
+  color: var(--fg-muted);
+}
+
+.ev .ta {
+  grid-area: ta;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ev .tr {
+  grid-area: tr;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+
+.ev .tr.red {
+  color: var(--red-text);
+}
+
+.ev .chv {
+  grid-area: ch;
+  color: var(--fg-faint);
+  transition: transform 0.12s;
+}
+
+.ev[open] .chv {
+  transform: rotate(90deg);
+}
+
+.ev pre {
+  margin: 0 0 var(--s3) 24px;
+  padding: var(--s2) var(--s3);
+  border-left: 1px solid var(--border-strong);
+  font: 12px / 18px var(--font-mono);
+  white-space: pre;
+  overflow-x: auto;
+  color: var(--fg-muted);
+}
+
+.ev-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--s2) 0;
+}
+
+.add {
+  color: var(--green-text);
+}
+
+.del {
+  color: var(--red-text);
+}
+
+.diffn {
+  font: 12px / 16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chg .row {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  min-height: var(--row);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.chg .row.two {
+  min-height: var(--row2);
+  align-items: start;
+  padding-top: var(--s2);
+  padding-bottom: var(--s2);
+}
+
+.chg .ic {
+  margin-top: 1px;
+  color: var(--fg-muted);
+}
+
+.chg .name,
+.chg .dir {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chg .dir {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.chg .more {
+  padding: var(--s2);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--fg-muted);
+}
+
+.ctx {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.meter {
+  display: inline-block;
+  flex: none;
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-selected);
+  overflow: hidden;
+}
+
+.meter > i {
+  display: block;
+  height: 100%;
+  background: var(--fg-muted);
 }
 
 .composer {
@@ -2214,7 +2401,9 @@ legend,
   }
 
   .kpis {
-    grid-template-columns: repeat(2, auto);
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: auto;
     gap: var(--s5);
     margin: 0;
     align-self: center;
@@ -2232,6 +2421,43 @@ legend,
   .live[data-tab] .live-stream {
     grid-area: s;
     display: block;
+  }
+
+  .ev summary {
+    grid-template-columns: 40px 16px 40px minmax(0, 1fr) auto 16px;
+    grid-template-areas: "tm ic tn ta tr ch";
+    height: 36px;
+  }
+
+  .ev time {
+    grid-area: tm;
+  }
+
+  .ev time,
+  .ev-text time {
+    display: block;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--fg-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ev pre {
+    margin-left: 108px;
+    padding-left: 11px;
+  }
+
+  .ev-text {
+    grid-template-columns: 40px minmax(0, 1fr);
+    column-gap: var(--s2);
+  }
+
+  .ev-text p {
+    padding-left: 72px;
+  }
+
+  .chg .row {
+    min-height: 36px;
   }
 
   .live[data-tab] .live-changes {

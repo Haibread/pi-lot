@@ -583,6 +583,7 @@ describe("hub server", () => {
     ).toBe(true);
     relaunch();
     await until(() => seen.some((e) => e.type === "session.finished"), 15_000);
-    expect(seen.map((e) => e.type)).toEqual(["session.started", "session.finished"]);
+    const lifecycle = seen.map((e) => e.type).filter((type) => type !== "session.activity");
+    expect(lifecycle).toEqual(["session.started", "session.finished"]);
   }, 20_000);
 });

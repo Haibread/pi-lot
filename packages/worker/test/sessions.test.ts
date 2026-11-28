@@ -254,6 +254,7 @@ describe("Sessions across a worker restart", () => {
       label: null,
       readOnly: true,
       status: "running",
+      baseCommit: null,
     });
     const { events, sessions } = harness(store);
     expect(events).toEqual([

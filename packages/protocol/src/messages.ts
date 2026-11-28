@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
 
 export const SessionStatus = z.enum(["running", "idle", "exited"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -124,6 +125,16 @@ export const WorkerEvents = {
   "session.error": z.object({
     sessionId: z.string().min(1),
     message: z.string(),
+  }),
+  // At most one per session per flush interval; `dropped` counts the events the worker
+  // discarded since the last one, while the hub was unreachable.
+  "session.activity": z.object({
+    sessionId: z.string().min(1),
+    events: z.array(StreamEvent).max(ACTIVITY_MAX_EVENTS),
+    dropped: z.number().int().nonnegative(),
+    changes: Changes.optional(),
+    context: ContextUse.optional(),
+    turn: SessionTurn.optional(),
   }),
   "approval.requested": ApprovalRequest,
   "approval.resolved": z.object({
