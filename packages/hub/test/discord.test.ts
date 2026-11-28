@@ -152,6 +152,24 @@ describe("DiscordChannel", () => {
     expect(gateway.sent).toHaveLength(sentBefore);
   });
 
+  test("refuses a stranger's click on an approval shown in a configured channel", async () => {
+    const { gateway, prompts, script, workerCommands, turn, showApproval } = await setup();
+    const inChannel = { channelId: ALLOWED, direct: false };
+    script([fauxAssistantMessage("ok")]);
+    gateway.message(OWNER, "hi", inChannel);
+    await turn();
+    const approval = await showApproval();
+    expect(approval.channelId).toBe(ALLOWED);
+    const sentBefore = gateway.sent.length;
+
+    const click = gateway.click(STRANGER, button(approval.message, "Run once on dev-1"), inChannel);
+    await turn();
+    expect(click.acknowledged).toBe(false);
+    expect(workerCommands).toEqual([]);
+    expect(prompts).toHaveLength(1);
+    expect(gateway.sent).toHaveLength(sentBefore);
+  });
+
   test("an approval button goes straight to the workstation, then the message shows the outcome", async () => {
     const { hub, gateway, prompts, workerCommands, ownerWrites, showApproval } = await setup();
     await ownerWrites();
