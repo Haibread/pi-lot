@@ -60,6 +60,7 @@ function harness(store = new WorkerStore(":memory:")) {
     allowedDirs: [allowed],
     worktreeRoot: join(root, "worktrees"),
     extensionPath: EXTENSION_PATH,
+    binDir: join(root, "bin"),
     approvals,
     store,
     emit,
@@ -103,6 +104,7 @@ describe("Sessions", () => {
     expect(excerpt).toContain(`--tools ${READ_ONLY_TOOLS.join(",")}`);
     expect(excerpt).toContain(`-e ${EXTENSION_PATH} --no-approve`);
     expect(excerpt).toContain("gate set");
+    expect(excerpt).toContain(`pi ${join(root, "bin", "pi")})`);
     expect(sessions.list()).toEqual([{ sessionId: "s1", cwd: repo, status: "idle" }]);
   });
 

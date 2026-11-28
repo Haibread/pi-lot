@@ -62,6 +62,7 @@ export class Worker {
       allowedDirs: config.allowedDirs,
       worktreeRoot: config.worktreeDir,
       extensionPath: EXTENSION_PATH,
+      binDir: join(config.stateDir, "bin"),
       approvals: this.approvals,
       store: this.store,
       emit: (event) => this.connection.send(event),

@@ -77,7 +77,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_ALLOWED_DIRS`     | `--allowed-dirs`  | yes      | —                                  | Comma-separated directories sessions may run in                         |
 | `PI_LOT_WORKER_NAME`      | `--name`          | no       | the hostname                       | Name the workstation announces                                          |
 | `PI_LOT_PI_BIN`           | `--pi-bin`        | no       | `pi`                               | Pi binary to launch                                                     |
-| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`     | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its private key                             |
+| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`     | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its key, database and `pi` wrapper          |
 | `PI_LOT_DRAIN_TIMEOUT`    | `--drain-timeout` | no       | `120`                              | On SIGTERM, seconds running turns get to finish before the worker stops |
 | `PI_LOT_WORKTREE_DIR`     | `--worktree-dir`  | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                                  |
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
