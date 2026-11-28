@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import { MISTRAL_DEFAULTS } from "./speech.ts";
 
 const LogLevel = z.enum(["trace", "debug", "info", "warning", "error", "fatal"]);
 const LogFormat = z.enum(["text", "json"]);
@@ -27,10 +28,27 @@ export const HubConfig = z.object({
   discordChannelIds: z
     .array(z.string().regex(/^\d{17,20}$/, "expected Discord channel ids"))
     .optional(),
+  transcriptionModel: z.string().min(1),
+  speechModel: z.string().min(1),
+  speechVoice: z.string().min(1),
 });
 
-export type HubConfig = Omit<z.infer<typeof HubConfig>, "discordOwnerId" | "discordChannelIds"> & {
+type SpeechKeys = "transcriptionModel" | "speechModel" | "speechVoice";
+
+export interface VoiceConfig {
+  apiKey: string;
+  transcriptionModel: string;
+  speechModel: string;
+  voice: string;
+}
+
+export type HubConfig = Omit<
+  z.infer<typeof HubConfig>,
+  "discordOwnerId" | "discordChannelIds" | SpeechKeys
+> & {
   discord: { token: string; ownerId: string; channelIds: string[] } | null;
+  // Null without PI_LOT_MISTRAL_API_KEY: voice messages are then answered with a notice.
+  voice: VoiceConfig | null;
 };
 
 export function defaultStateDir(env: Record<string, string | undefined>): string {
@@ -61,13 +79,21 @@ Options (each one also reads the environment variable in brackets):
   --discord-channel-ids <ids>
                           Comma-separated server channels the hub answers in, besides
                           direct messages (default: none) [PI_LOT_DISCORD_CHANNEL_IDS]
+  --transcription-model <id>
+                          Mistral model that transcribes voice messages
+                          (default: ${MISTRAL_DEFAULTS.transcriptionModel}) [PI_LOT_TRANSCRIPTION_MODEL]
+  --speech-model <id>     Mistral model that speaks the replies to them
+                          (default: ${MISTRAL_DEFAULTS.speechModel}) [PI_LOT_SPEECH_MODEL]
+  --speech-voice <id>     Mistral voice of those replies
+                          (default: ${MISTRAL_DEFAULTS.voice}) [PI_LOT_SPEECH_VOICE]
   -h, --help              Show this help
 
 status prints the workstations, sessions, queue sizes, approvals and grants of the running hub that
 keeps its database in the state directory. recover asks that hub for a one-time link, valid
 fifteen minutes, that registers a new passkey and signs out every browser.
 
-The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag.`;
+The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag, and the Mistral
+API key that turns voice messages on from PI_LOT_MISTRAL_API_KEY only.`;
 
 export type ConfigResult =
   | { kind: "config"; config: HubConfig }
@@ -94,6 +120,9 @@ export function loadHubConfig(
         "log-format": { type: "string" },
         "discord-owner-id": { type: "string" },
         "discord-channel-ids": { type: "string" },
+        "transcription-model": { type: "string" },
+        "speech-model": { type: "string" },
+        "speech-voice": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -132,13 +161,27 @@ export function loadHubConfig(
       ?.split(",")
       .map((id) => id.trim())
       .filter((id) => id !== ""),
+    transcriptionModel:
+      flag("transcription-model") ??
+      env.PI_LOT_TRANSCRIPTION_MODEL ??
+      MISTRAL_DEFAULTS.transcriptionModel,
+    speechModel: flag("speech-model") ?? env.PI_LOT_SPEECH_MODEL ?? MISTRAL_DEFAULTS.speechModel,
+    speechVoice: flag("speech-voice") ?? env.PI_LOT_SPEECH_VOICE ?? MISTRAL_DEFAULTS.voice,
   });
   if (!parsed.success) {
     return { kind: "error", message: z.prettifyError(parsed.error) };
   }
   // The token stays out of the schema, so no validation message can ever print it.
   const token = env.PI_LOT_DISCORD_TOKEN ?? "";
-  const { discordOwnerId, discordChannelIds, ...rest } = parsed.data;
+  const apiKey = env.PI_LOT_MISTRAL_API_KEY ?? "";
+  const {
+    discordOwnerId,
+    discordChannelIds,
+    transcriptionModel,
+    speechModel,
+    speechVoice,
+    ...rest
+  } = parsed.data;
   if (
     (token === "") !== (discordOwnerId === undefined) ||
     (token === "" && discordChannelIds !== undefined)
@@ -156,6 +199,7 @@ export function loadHubConfig(
       discord: discordOwnerId
         ? { token, ownerId: discordOwnerId, channelIds: discordChannelIds ?? [] }
         : null,
+      voice: apiKey === "" ? null : { apiKey, transcriptionModel, speechModel, voice: speechVoice },
     },
   };
 }

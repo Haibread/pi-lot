@@ -27,6 +27,10 @@ export interface Attachment {
   name: string;
   contentType: string | null;
   url: string;
+  // What the channel announces, when it does: the hub refuses a voice message over its limits
+  // before fetching it.
+  size?: number | null;
+  seconds?: number | null;
 }
 
 export interface Inbound {

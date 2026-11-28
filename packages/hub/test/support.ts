@@ -6,10 +6,13 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import { Archive } from "../src/archive.ts";
+import type { Attachment } from "../src/channel.ts";
 import { Memory } from "../src/memory.ts";
 import { Registry } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
+import type { AudioClip, Speech } from "../src/speech.ts";
 import { Store } from "../src/store.ts";
+import { Voice } from "../src/voice.ts";
 
 export interface ScriptedAgent {
   agent: Agent;
@@ -109,3 +112,42 @@ export function approvalRequest(overrides: Partial<ApprovalRequest> = {}): Appro
     ...overrides,
   };
 }
+
+// A speech API that answers from memory, and a fetch that serves the audio of any https URL.
+export function fakeVoice(transcript = "what runs on dev-1?") {
+  const heard: AudioClip[] = [];
+  const spoken: string[] = [];
+  const fail = { transcribe: false, synthesize: false };
+  const speech: Speech = {
+    transcribe: async (clip) => {
+      if (fail.transcribe) {
+        throw new Error("speech API down");
+      }
+      heard.push(clip);
+      return transcript;
+    },
+    synthesize: async (text) => {
+      if (fail.synthesize) {
+        throw new Error("speech API down");
+      }
+      spoken.push(text);
+      return { name: "reply.mp3", contentType: "audio/mpeg", data: new Uint8Array([1, 2, 3]) };
+    },
+  };
+  const fetched: string[] = [];
+  const fetchAudio = async (url: string) => {
+    fetched.push(url);
+    return new Response(new Uint8Array([9, 9, 9]));
+  };
+  const voice = new Voice({ speech, fetch: fetchAudio });
+  return { voice, heard, spoken, fetched, fail };
+}
+
+export const VOICE_NOTE: Attachment = {
+  kind: "voice",
+  name: "voice-message.ogg",
+  contentType: "audio/ogg",
+  url: "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg",
+  size: 3,
+  seconds: 4,
+};
