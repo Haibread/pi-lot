@@ -1,11 +1,13 @@
-import type {
-  ApprovalOutcome,
-  ClientApproval,
-  ClientBudget,
-  ClientOutput,
-  ClientSession,
-  ClientWorkstation,
-  HistoryEntry,
+import {
+  type ApprovalOutcome,
+  applyActivity,
+  type ClientActivity,
+  type ClientApproval,
+  type ClientBudget,
+  type ClientOutput,
+  type ClientSession,
+  type ClientWorkstation,
+  type HistoryEntry,
 } from "@pi-lot/protocol";
 
 export type Entry =
@@ -26,6 +28,8 @@ export interface ChatState {
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
   budget: ClientBudget | null;
+  // The followed session's activity, as the hub relays it.
+  activity: ClientActivity | null;
   waiting: number;
   connected: boolean;
   chatOpen: boolean;
@@ -45,6 +49,7 @@ export const initialChat: ChatState = {
   workstations: [],
   sessions: [],
   budget: null,
+  activity: null,
   waiting: 0,
   connected: false,
   chatOpen: false,
@@ -120,6 +125,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, sessions: output.sessions };
         case "budget":
           return { ...state, budget: output.budget };
+        case "activity":
+          return { ...state, activity: applyActivity(state.activity, output) };
         case "approval":
           return {
             ...state,

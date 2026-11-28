@@ -11,6 +11,8 @@ export interface StoredSession {
   label: string | null;
   readOnly: boolean;
   status: StoredStatus;
+  // The commit a writing session's worktree started from, which its changes are counted against.
+  baseCommit: string | null;
 }
 
 // The worker's durable state: its sessions and its link to the hub, in one SQLite file.
@@ -32,6 +34,10 @@ export class WorkerStore {
       status TEXT NOT NULL,
       created_at INTEGER NOT NULL
     )`);
+    const columns = this.#db.query<{ name: string }, []>("PRAGMA table_info(sessions)").all();
+    if (!columns.some((column) => column.name === "base_commit")) {
+      this.#db.run("ALTER TABLE sessions ADD COLUMN base_commit TEXT");
+    }
     this.link = new LinkStore(this.#db, queueLimit);
   }
 
@@ -48,9 +54,12 @@ export class WorkerStore {
           label: string | null;
           read_only: number;
           status: StoredStatus;
+          base_commit: string | null;
         },
         []
-      >("SELECT session_id, cwd, label, read_only, status FROM sessions ORDER BY created_at")
+      >(
+        "SELECT session_id, cwd, label, read_only, status, base_commit FROM sessions ORDER BY created_at",
+      )
       .all()
       .map((row) => ({
         sessionId: row.session_id,
@@ -58,13 +67,14 @@ export class WorkerStore {
         label: row.label,
         readOnly: row.read_only === 1,
         status: row.status,
+        baseCommit: row.base_commit,
       }));
   }
 
   addSession(session: StoredSession): void {
     this.#db
       .query(
-        "INSERT INTO sessions (session_id, cwd, label, read_only, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (session_id, cwd, label, read_only, status, base_commit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         session.sessionId,
@@ -72,6 +82,7 @@ export class WorkerStore {
         session.label,
         session.readOnly ? 1 : 0,
         session.status,
+        session.baseCommit,
         Date.now(),
       );
   }

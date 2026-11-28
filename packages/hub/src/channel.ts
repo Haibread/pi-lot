@@ -4,6 +4,7 @@
 import type {
   ApprovalAnswer,
   ApprovalOutcome,
+  ClientActivity,
   ClientApproval,
   ClientBudget,
   ClientSession,
@@ -60,7 +61,8 @@ export type Output =
   | { type: "approval.resolved"; requestId: string; outcome: ApprovalOutcome }
   | { type: "sessions"; sessions: ClientSession[] }
   | { type: "budget"; budget: ClientBudget }
-  | { type: "history"; entries: HistoryEntry[] };
+  | { type: "history"; entries: HistoryEntry[] }
+  | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 export interface Conversation {
   id: string;
@@ -75,6 +77,8 @@ export interface ChannelHub {
   disconnect: (id: string) => void;
   receive: (conversation: Conversation, message: Inbound) => void;
   answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
+  // For a live conversation: the session whose activity it shows, or null for none.
+  follow: (conversation: Conversation, sessionId: string | null) => void;
 }
 
 const CUT = "\n… (cut)";

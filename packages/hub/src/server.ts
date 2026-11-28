@@ -366,6 +366,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             if (!result.ok) {
               conversation.send({ type: "error", text: result.error });
             }
+          } else if (input.data.type === "session.follow") {
+            hub.follow(conversation, input.data.sessionId);
           } else {
             hub.receive(conversation, {
               channel: "web",

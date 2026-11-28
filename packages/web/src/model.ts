@@ -1,4 +1,5 @@
 import type {
+  Changes,
   ClientApproval,
   ClientBudget,
   ClientSession,
@@ -119,6 +120,50 @@ export function followed(sessions: ClientSession[], id: string | null): ClientSe
     sessions.find((s) => s.status === "running" || s.status === "starting") ??
     sessions.find(isActive)
   );
+}
+
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) {
+    return `${seconds} s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+export function tokenCount(n: number): string {
+  if (n >= 1_000_000) {
+    return `${Number((n / 1_000_000).toFixed(1))}M`;
+  }
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+}
+
+export function lineTotals(changes: Changes): { added: number; removed: number } {
+  return changes.files.reduce(
+    (total, file) => ({
+      added: total.added + (file.added ?? 0),
+      removed: total.removed + (file.removed ?? 0),
+    }),
+    { added: 0, removed: 0 },
+  );
+}
+
+// "packages/hub/src/registry.ts" → ["registry.ts", "packages/hub/src/"].
+export function splitPath(path: string): [string, string] {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? [path, ""] : [path.slice(slash + 1), path.slice(0, slash + 1)];
+}
+
+// Fits the stream's time column whatever the locale's clock.
+export function clockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
 }
 
 export function shortTime(iso: string): string {

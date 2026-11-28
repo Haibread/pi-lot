@@ -6,6 +6,7 @@ import type {
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
+import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
 import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
@@ -86,6 +87,9 @@ export class Hub implements ChannelHub {
   #held: HeldNotice[] = [];
   #quietShown = false;
   #history: ConversationHistory | undefined;
+  #activity = new ActivityLog();
+  // The session each live conversation shows, by conversation id.
+  #following = new Map<string, string>();
 
   constructor(options: {
     router: Router;
@@ -176,6 +180,26 @@ export class Hub implements ChannelHub {
 
   disconnect(id: string): void {
     this.#conversations.delete(id);
+    this.#following.delete(id);
+  }
+
+  // A live conversation follows one session at a time: it gets what the hub holds of its
+  // activity now, then each batch as it arrives.
+  follow(conversation: Conversation, sessionId: string | null): void {
+    if (
+      !conversation.capabilities.live ||
+      sessionId === null ||
+      !this.registry.sessions.has(sessionId)
+    ) {
+      this.#following.delete(conversation.id);
+      return;
+    }
+    this.#following.set(conversation.id, sessionId);
+    conversation.send({
+      type: "activity",
+      reset: true,
+      activity: this.#activity.snapshot(sessionId),
+    });
   }
 
   receive(conversation: Conversation, message: Inbound): void {
@@ -250,6 +274,10 @@ export class Hub implements ChannelHub {
       this.#approvalResolved(worker, event.body);
       return;
     }
+    if (event.type === "session.activity") {
+      this.#relayActivity(worker, event.body);
+      return;
+    }
     const session = this.registry.apply(worker, event);
     if (!session) {
       log.debug("worker.event.unmatched", { worker, type: event.type });
@@ -274,6 +302,21 @@ export class Hub implements ChannelHub {
         break;
       default:
         break;
+    }
+  }
+
+  // Activity is session output: it goes to the conversations following the session, never
+  // into a turn's prompt.
+  #relayActivity(worker: string, body: WorkerEvent<"session.activity">["body"]): void {
+    if (this.registry.sessions.get(body.sessionId)?.worker !== worker) {
+      log.debug("worker.activity.unmatched", { worker, sessionId: body.sessionId });
+      return;
+    }
+    const activity = this.#activity.apply(body);
+    for (const [id, sessionId] of this.#following) {
+      if (sessionId === body.sessionId) {
+        this.#conversations.get(id)?.send({ type: "activity", reset: false, activity });
+      }
     }
   }
 
