@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ApprovalAnswer, ApprovalOutcome, ApprovalRequest } from "./messages.ts";
+import { ApprovalAnswer, ApprovalOutcome, ApprovalRequest, Delivery } from "./messages.ts";
 
 export const ClientInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message"), text: z.string().min(1) }),
@@ -9,6 +9,13 @@ export const ClientInput = z.discriminatedUnion("type", [
     publicKey: z.string().min(1),
     decision: z.enum(["approve", "reject", "revoke"]),
   }),
+  z.object({
+    type: z.literal("session.send"),
+    sessionId: z.string().min(1),
+    text: z.string().min(1),
+    delivery: Delivery,
+  }),
+  z.object({ type: z.literal("session.abort"), sessionId: z.string().min(1) }),
 ]);
 export type ClientInput = z.infer<typeof ClientInput>;
 
@@ -22,8 +29,31 @@ export const ClientWorkstation = z.object({
   role: z.enum(["dev"]).nullable(),
   status: z.enum(["pending", "approved", "revoked"]),
   online: z.boolean(),
+  piVersion: z.string().min(1).nullable(),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
+
+export const ClientSessionStatus = z.enum([
+  "starting",
+  "running",
+  "idle",
+  "exited",
+  "failed",
+  "interrupted",
+  "lost",
+]);
+export type ClientSessionStatus = z.infer<typeof ClientSessionStatus>;
+
+export const ClientSession = z.object({
+  sessionId: z.string().min(1),
+  workstation: z.string().min(1),
+  cwd: z.string().min(1),
+  label: z.string().min(1).nullable(),
+  status: ClientSessionStatus,
+  cost: z.number().nonnegative(),
+  result: z.string().nullable(),
+});
+export type ClientSession = z.infer<typeof ClientSession>;
 
 export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reply"), text: z.string() }),
@@ -32,6 +62,7 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error"), text: z.string() }),
   z.object({ type: z.literal("approval"), approval: ClientApproval }),
   z.object({ type: z.literal("workstations"), workstations: z.array(ClientWorkstation) }),
+  z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({
     type: z.literal("approval.resolved"),
     requestId: z.string().min(1),

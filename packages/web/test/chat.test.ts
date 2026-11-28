@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chatReducer, initialChat } from "../src/chat.ts";
+import type { ClientOutput } from "@pi-lot/protocol";
+import { chatReducer, hubReplies, initialChat } from "../src/chat.ts";
 
 describe("chatReducer", () => {
   test("a sent message waits until its reply arrives", () => {
@@ -68,6 +69,7 @@ describe("approvals", () => {
     });
     expect(resolved.approvals).toEqual([]);
     expect(resolved.entries).toEqual([{ kind: "notice", text: "Approval apr-5d21 denied." }]);
+    expect(resolved.resolved).toEqual([{ approval, outcome: "denied" }]);
   });
 
   test("a disconnect drops the pending approvals, which the hub resends on reconnect", () => {
@@ -88,6 +90,7 @@ describe("workstations", () => {
       role: null,
       status: "pending" as const,
       online: false,
+      piVersion: "1.7.0",
     };
     const first = chatReducer(initialChat, {
       type: "received",
@@ -104,5 +107,58 @@ describe("workstations", () => {
       output: { type: "workstations", workstations: [approved] },
     });
     expect(second.workstations).toEqual([approved]);
+  });
+});
+
+describe("chat drawer", () => {
+  test("what the hub says while the chat is closed counts as unread until it opens", () => {
+    const noticed = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "notice", text: "dev-1 went offline." },
+    });
+    const replied = chatReducer(noticed, {
+      type: "received",
+      output: { type: "reply", text: "Done." },
+    });
+    expect(replied.unread).toBe(2);
+    const opened = chatReducer(replied, { type: "chat", open: true });
+    expect(opened.unread).toBe(0);
+    const sent = chatReducer(opened, { type: "sent", text: "thanks" });
+    const answered = chatReducer(sent, {
+      type: "received",
+      output: { type: "reply", text: "You're welcome." },
+    });
+    expect(answered.unread).toBe(0);
+  });
+
+  test("the hub's replies are listed in order", () => {
+    const state = [
+      { type: "reply", text: "one" },
+      { type: "notice", text: "n" },
+      { type: "reply", text: "two" },
+    ].reduce(
+      (s, output) => chatReducer(s, { type: "received", output: output as ClientOutput }),
+      initialChat,
+    );
+    expect(hubReplies(state)).toEqual(["one", "two"]);
+  });
+});
+
+describe("sessions", () => {
+  test("the latest list from the hub replaces the previous one", () => {
+    const session = {
+      sessionId: "s-1",
+      workstation: "dev-1",
+      cwd: "/repo",
+      label: null,
+      status: "running" as const,
+      cost: 0,
+      result: null,
+    };
+    const state = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "sessions", sessions: [session] },
+    });
+    expect(state.sessions).toEqual([session]);
   });
 });

@@ -130,13 +130,15 @@ bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-d
 
 On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on the passkey is the only way in.
 
-On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Workstations** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
+On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
-Open <http://localhost:8484>, sign in, and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+Open <http://localhost:8484>, sign in, open **Chat** and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
 
 Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
-A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits and the web interface shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it.
+A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves.
+
+**Overview** shows what needs you, the active sessions and what they spent; **Live** follows one session, with its last result, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
 
 ## Contributing
 

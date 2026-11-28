@@ -28,8 +28,8 @@ The code is TypeScript, run by Bun directly: there is no build step. Each packag
 | [`hub`](packages/hub)             | the hub process                                                        |
 | [`worker`](packages/worker)       | the workstation service                                                |
 | [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
-| [`web`](packages/web)             | the chat page the hub serves                                           |
-| [`browser`](packages/browser)     | the Chromium tests of the chat page                                    |
+| [`web`](packages/web)             | the web interface the hub serves                                       |
+| [`browser`](packages/browser)     | the Chromium tests of the web interface                                |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together.
 
@@ -66,7 +66,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval and an approval answer through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, and a message steering a session from **Live**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 

@@ -1,12 +1,15 @@
 // Drives Chromium, with its virtual WebAuthn authenticator, through the web interface of a
 // real hub. Not named *.test.ts: `bun test` skips it, `task test:browser` runs it.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { startTestHub, until } from "./harness.ts";
+
+// Each flow waits on a real hub, worker and browser; bun's 5 s default is too tight for CI.
+setDefaultTimeout(20_000);
 
 let browser: Browser;
 let page: Page;
@@ -59,10 +62,15 @@ describe("the web interface in a real browser", () => {
 
   test("a new workstation is approved from the page", async () => {
     const { identity } = hub.startWorker("dev-1", repo);
+    await page
+      .getByRole("link", { name: /Enrol dev-1/ })
+      .first()
+      .click();
     await page.getByRole("heading", { name: /dev-1.*asks to join/ }).waitFor();
     await page.getByText(identity.code, { exact: true }).first().waitFor();
     await page.getByRole("button", { name: "Approve dev-1 as Dev" }).click();
-    await page.getByText("Workstations · 1 of 1 online").waitFor();
+    await page.getByText("dev-1 is enrolled.").waitFor();
+    await page.getByText("1 of 1 online").first().waitFor();
     expect(hub.registry.workers.get("dev-1")?.online).toBe(true);
   });
 
@@ -77,11 +85,55 @@ describe("the web interface in a real browser", () => {
       ),
       fauxAssistantMessage("Started s-1."),
     ]);
+    await page.getByRole("button", { name: /Hub chat/ }).click();
     await page.getByPlaceholder("Message").fill("push the fix to main");
     await page.getByRole("button", { name: "Send" }).click();
-    await page.getByText("git push origin fix:main").waitFor();
+    await page.getByText("Started s-1.").waitFor();
+    await page.keyboard.press("Escape");
+    await page
+      .getByRole("link", { name: /push to a protected branch/ })
+      .first()
+      .click();
+    await page.getByText("git push origin fix:main", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Run once on dev-1" }).click();
-    await page.getByText("git push origin fix:main").waitFor({ state: "detached" });
+    await page.getByText(/was approved/).waitFor();
     await until(() => [...hub.registry.sessions.values()].every((s) => s.status === "idle"));
+  });
+
+  test("the sections are reached from the header, the rail and the phone's tab bar", async () => {
+    const sessionId = [...hub.registry.sessions.keys()][0] ?? "";
+    const sections = page.getByRole("navigation", { name: "Sections" });
+    await sections.getByRole("link", { name: "Overview" }).click();
+    await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
+    await sections.getByRole("link", { name: "Machines" }).click();
+    await page.getByRole("heading", { name: "Machines", level: 1 }).waitFor();
+    await sections.getByRole("link", { name: "Approvals" }).click();
+    await page.getByText("Nothing waits for your approval.").waitFor();
+    await page
+      .getByRole("navigation", { name: "Needs you and workstations" })
+      .getByRole("link", { name: new RegExp(sessionId) })
+      .click();
+    await page.getByRole("heading", { name: sessionId, level: 1 }).waitFor();
+
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByRole("heading", { name: "Hub chat" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("heading", { name: "Hub chat" }).waitFor({ state: "detached" });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await sections.getByRole("link", { name: "Machines" }).click();
+    await page.getByRole("heading", { name: "Machines", level: 1 }).waitFor();
+    await sections.getByRole("link", { name: "Approvals" }).click();
+    await page.getByRole("link", { name: "Close, decide later" }).click();
+    await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
+    await sections.getByRole("link", { name: "Live" }).click();
+    await page.getByRole("heading", { name: sessionId, level: 1 }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 720 });
+  });
+
+  test("a message steers the followed session from Live", async () => {
+    await page.getByLabel(/Message to/).fill("rerun the tests");
+    await page.getByRole("button", { name: "Steer" }).click();
+    await page.getByText(/echo: rerun the tests/).waitFor();
   });
 });

@@ -1,0 +1,99 @@
+import type { ClientApproval, ClientSession, ClientWorkstation } from "@pi-lot/protocol";
+
+// Each status has a shape of its own; colour only reinforces it.
+export type Glyph = "run" | "approval" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
+export type Tone = "amber" | "red" | null;
+
+export interface StatusView {
+  glyph: Glyph;
+  word: string;
+  tone: Tone;
+  pulse: boolean;
+}
+
+const SESSION_STATUS: Record<ClientSession["status"], StatusView> = {
+  starting: { glyph: "run", word: "Starting", tone: null, pulse: true },
+  running: { glyph: "run", word: "Running", tone: null, pulse: true },
+  idle: { glyph: "idle", word: "Idle", tone: null, pulse: false },
+  interrupted: { glyph: "idle", word: "Interrupted", tone: null, pulse: false },
+  exited: { glyph: "exit", word: "Exited", tone: null, pulse: false },
+  failed: { glyph: "lost", word: "Failed", tone: "red", pulse: false },
+  lost: { glyph: "lost", word: "Lost", tone: "red", pulse: false },
+};
+
+const ENDED: ReadonlySet<ClientSession["status"]> = new Set(["exited", "failed", "lost"]);
+
+export function isActive(session: ClientSession): boolean {
+  return !ENDED.has(session.status);
+}
+
+export const NEEDS_APPROVAL: StatusView = {
+  glyph: "approval",
+  word: "Needs approval",
+  tone: "amber",
+  pulse: false,
+};
+
+export function sessionStatus(session: ClientSession, approvals: ClientApproval[]): StatusView {
+  if (approvals.some((a) => a.sessionId === session.sessionId)) {
+    return NEEDS_APPROVAL;
+  }
+  return SESSION_STATUS[session.status];
+}
+
+export function workstationStatus(workstation: ClientWorkstation): StatusView {
+  if (workstation.status === "pending") {
+    return { glyph: "pending", word: "Pending enrolment", tone: "amber", pulse: false };
+  }
+  return workstation.online
+    ? { glyph: "on", word: "Online", tone: null, pulse: false }
+    : { glyph: "off", word: "Offline", tone: null, pulse: false };
+}
+
+export function sessionTitle(session: ClientSession): string {
+  return session.label ?? session.sessionId;
+}
+
+export function enrolled(workstations: ClientWorkstation[]): ClientWorkstation[] {
+  return workstations.filter((w) => w.status === "approved");
+}
+
+export function pendingEnrolments(workstations: ClientWorkstation[]): ClientWorkstation[] {
+  return workstations.filter((w) => w.status === "pending");
+}
+
+export function spend(sessions: ClientSession[]): number {
+  return sessions.reduce((total, s) => total + s.cost, 0);
+}
+
+export function money(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+export function count(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function firstLine(text: string): string {
+  return (
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? ""
+  );
+}
+
+// The session Live follows: the one asked for, else the first running, else the first active.
+export function followed(sessions: ClientSession[], id: string | null): ClientSession | undefined {
+  if (id !== null) {
+    return sessions.find((s) => s.sessionId === id);
+  }
+  return (
+    sessions.find((s) => s.status === "running" || s.status === "starting") ??
+    sessions.find(isActive)
+  );
+}
+
+export function shortTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
