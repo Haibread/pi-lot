@@ -1981,6 +1981,26 @@ legend,
   overflow-wrap: anywhere;
 }
 
+.rating {
+  display: grid;
+  gap: var(--s2);
+}
+
+.rating-btns {
+  display: flex;
+  gap: var(--s1);
+}
+
+.rating .btn[aria-pressed="true"] {
+  background: var(--border);
+}
+
+.rating-comment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+}
+
 .notice {
   font-size: 13px;
   line-height: 18px;

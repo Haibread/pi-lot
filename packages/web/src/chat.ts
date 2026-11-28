@@ -8,12 +8,19 @@ import {
   type ClientSession,
   type ClientWaiting,
   type ClientWorkstation,
+  type Feedback,
   type HistoryEntry,
 } from "@pi-lot/protocol";
 
 export type Entry =
   | { kind: "user"; text: string; channel?: string | null }
-  | { kind: "hub"; text: string; channel?: string | null }
+  | {
+      kind: "hub";
+      text: string;
+      channel?: string | null;
+      id?: number | undefined;
+      feedback?: Feedback | null | undefined;
+    }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string };
 
@@ -42,6 +49,7 @@ export interface ChatState {
 export type ChatAction =
   | { type: "sent"; text: string }
   | { type: "received"; output: ClientOutput }
+  | { type: "rated"; id: number; feedback: Feedback | null }
   | { type: "connection"; connected: boolean }
   | { type: "chat"; open: boolean };
 
@@ -72,7 +80,13 @@ function historyEntry(entry: HistoryEntry): Entry {
     case "user":
       return { kind: "user", text: entry.text, channel: entry.channel };
     case "reply":
-      return { kind: "hub", text: entry.text, channel: entry.channel };
+      return {
+        kind: "hub",
+        text: entry.text,
+        channel: entry.channel,
+        id: entry.id,
+        feedback: entry.feedback,
+      };
     case "notice":
       return { kind: "notice", text: entry.text };
   }
@@ -97,6 +111,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...withEntry(state, { kind: "user", text: action.text }),
         waiting: state.waiting + 1,
       };
+    case "rated":
+      return {
+        ...state,
+        entries: state.entries.map((entry) =>
+          entry.kind === "hub" && entry.id === action.id
+            ? { ...entry, feedback: action.feedback }
+            : entry,
+        ),
+      };
     case "chat":
       return { ...state, chatOpen: action.open, unread: action.open ? 0 : state.unread };
     case "connection":
@@ -109,7 +132,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       switch (output.type) {
         case "reply":
           return {
-            ...withEntry(state, { kind: "hub", text: output.text }),
+            ...withEntry(state, { kind: "hub", text: output.text, id: output.id }),
             waiting: Math.max(0, state.waiting - 1),
           };
         case "error":

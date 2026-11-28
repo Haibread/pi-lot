@@ -477,6 +477,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             if (!result.ok) {
               conversation.send({ type: "error", text: result.error });
             }
+          } else if (input.data.type === "feedback") {
+            const { id, rating, comment } = input.data;
+            hub.rate(
+              conversation,
+              id,
+              rating === null ? null : { rating, comment: comment ?? null },
+            );
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
           } else if (input.data.type === "waiting.cancel") {

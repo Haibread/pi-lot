@@ -37,6 +37,36 @@ describe("chatReducer", () => {
     expect(state.unread).toBe(0);
   });
 
+  test("a verdict sticks to its reply, and a reloaded history brings it back", () => {
+    const replied = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "reply", text: "hello", id: 7 },
+    });
+    const rated = chatReducer(replied, {
+      type: "rated",
+      id: 7,
+      feedback: { rating: "down", comment: "too vague" },
+    });
+    expect(rated.entries).toMatchObject([{ id: 7, feedback: { rating: "down" } }]);
+    const reloaded = chatReducer(initialChat, {
+      type: "received",
+      output: {
+        type: "history",
+        entries: [
+          {
+            id: 7,
+            at: 1,
+            kind: "reply",
+            channel: "web",
+            text: "hello",
+            feedback: { rating: "up", comment: null },
+          },
+        ],
+      },
+    });
+    expect(reloaded.entries).toMatchObject([{ id: 7, feedback: { rating: "up" } }]);
+  });
+
   test("a sent message waits until its reply arrives", () => {
     const sent = chatReducer(initialChat, { type: "sent", text: "hi" });
     expect(sent.waiting).toBe(1);
