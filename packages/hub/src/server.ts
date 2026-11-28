@@ -120,6 +120,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           piMismatch: piVersion !== null && !samePiVersion(piVersion, PI_VERSION),
           outbound: w.status === "approved" ? link.queue(w.publicKey).size() : null,
           inbound: w.status === "approved" ? (inboundQueued.get(w.publicKey) ?? null) : null,
+          grants: w.status === "approved" ? (hub.registry.workers.get(w.name)?.grants ?? []) : [],
         };
       }),
   });
@@ -350,6 +351,16 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           if (input.data.type === "approval.answer") {
             const { type: _type, ...answer } = input.data;
             hub.answerApproval(conversation, answer);
+          } else if (input.data.type === "approval.revoke") {
+            const { publicKey, ruleId, sessionId } = input.data;
+            const workstation = workstations
+              .list()
+              .find((w) => w.publicKey === publicKey && w.status === "approved");
+            if (workstation) {
+              hub.revokeGrant(conversation, workstation.name, { ruleId, sessionId });
+            } else {
+              conversation.send({ type: "error", text: "No such workstation." });
+            }
           } else if (input.data.type === "workstation.decide") {
             const result = workstations.decide(input.data.publicKey, input.data.decision);
             if (!result.ok) {
@@ -441,6 +452,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         if (queue.isNew(parsed.seq)) {
           hub.workerEvent(data.name, event);
           queue.markReceived(parsed.seq);
+          if (event.type === "approval.grants") {
+            announceWorkstations();
+          }
         }
         control(socket, { type: "link.ack", body: { seq: parsed.seq } });
       },

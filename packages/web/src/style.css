@@ -952,11 +952,53 @@ a.row:focus-visible {
   font-weight: 400;
 }
 
-.tws .c-ac .btn {
+.tws .c-ac .btn,
+.tgr .c-ac .btn {
   height: 36px;
   padding: 0 var(--s3);
   font-size: 13px;
   line-height: 18px;
+}
+
+.tgr .row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "nm ac" "mt ac";
+  min-height: var(--row2);
+  padding-block: var(--s2);
+}
+
+.tgr .c-nm {
+  grid-area: nm;
+  font-weight: 600;
+}
+
+.tgr .c-ac {
+  grid-area: ac;
+}
+
+.tgr .name > :first-child {
+  flex: none;
+  max-width: 100%;
+}
+
+.tgr .name .id {
+  flex: 0 1 auto;
+}
+
+.tgr .c-mt {
+  grid-area: mt;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.tgr .c-ws,
+.tgr .c-sc,
+.tgr .c-at {
+  display: none;
+}
+
+.tgr .row.off .c-ws {
+  color: var(--fg-faint);
 }
 
 .others {
@@ -2324,9 +2366,38 @@ legend,
     padding-block: 0;
   }
 
+  .tgr .row {
+    grid-template-columns: 128px minmax(0, 1fr) 160px 128px 96px;
+    grid-template-areas: none;
+    min-height: 36px;
+    padding-block: 0;
+  }
+
   .tws .row > *,
-  .tse .row > * {
+  .tse .row > *,
+  .tgr .row > * {
     grid-area: auto;
+  }
+
+  .tgr .c-ws,
+  .tgr .c-sc,
+  .tgr .c-at {
+    display: block;
+  }
+
+  .tgr .c-mt {
+    display: none;
+  }
+
+  .tgr .c-ws,
+  .tgr .c-sc,
+  .tgr .c-at {
+    font: 12px / 16px var(--font-mono);
+  }
+
+  .tgr .c-sc,
+  .tgr .c-at {
+    color: var(--fg-muted);
   }
 
   .tws .c-st,
@@ -2359,15 +2430,18 @@ legend,
     color: var(--fg-muted);
   }
 
-  .tse .c-nm {
+  .tse .c-nm,
+  .tgr .c-nm {
     font-weight: 400;
   }
 
-  .tws .c-ac {
+  .tws .c-ac,
+  .tgr .c-ac {
     text-align: right;
   }
 
-  .tws .c-ac .btn {
+  .tws .c-ac .btn,
+  .tgr .c-ac .btn {
     width: 88px;
     height: 28px;
     padding: 0;
@@ -2376,7 +2450,8 @@ legend,
   }
 
   .tws .row-head > *,
-  .tse .row-head > * {
+  .tse .row-head > *,
+  .tgr .row-head > * {
     font: 12px / 16px var(--font-sans);
     color: var(--fg-muted);
   }

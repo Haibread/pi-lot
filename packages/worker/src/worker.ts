@@ -64,6 +64,7 @@ export class Worker {
           piVersion: version,
           sessions: this.sessions.list(),
           approvals: this.approvals.pending(),
+          grants: this.approvals.grants(),
           lastReceived,
         },
       }),
@@ -72,6 +73,7 @@ export class Worker {
     this.approvals = new Approvals({
       policy: DEV_DEFAULT_POLICY,
       currentBranch,
+      grants: this.store,
       emit: (event) => this.connection.send(event),
     });
     this.sessions = new Sessions({
@@ -124,6 +126,9 @@ export class Worker {
         break;
       case "approval.answer":
         this.approvals.answer(command.body);
+        break;
+      case "approval.revoke":
+        this.approvals.revoke(command.body);
         break;
       default:
         log.debug("command.ignored", { type: command.type });

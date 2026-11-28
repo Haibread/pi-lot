@@ -61,7 +61,7 @@ Options (each one also reads the environment variable in brackets):
                           direct messages (default: none) [PI_LOT_DISCORD_CHANNEL_IDS]
   -h, --help              Show this help
 
-status prints the workstations, sessions, queue sizes and approvals of the running hub that
+status prints the workstations, sessions, queue sizes, approvals and grants of the running hub that
 keeps its database in the state directory.
 
 The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag.`;

@@ -41,6 +41,11 @@ async function setup() {
 }
 
 const KEY = "key-1";
+const GRANT = {
+  rule: { id: "docker-run", description: "run a docker container" },
+  sessionId: null,
+  grantedAt: "2026-11-28T10:00:00.000Z",
+};
 
 describe("buildStatus", () => {
   test("reports workstations, sessions, queue sizes, approvals and limits", async () => {
@@ -48,6 +53,7 @@ describe("buildStatus", () => {
     store.addPendingWorkstation({ publicKey: KEY, name: "dev-1", code: "ABCD-EFGH" });
     workstations.decide(KEY, "approve");
     fakeWorker(registry);
+    hub.workerEvent("dev-1", { type: "approval.grants", body: { grants: [GRANT] } });
     registry.createSession({ worker: "dev-1", cwd: "/srv/repos/app", prompt: "go", label: "app" });
     hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
     store.link.queue(KEY).enqueue("session.abort", { sessionId: "s-1" });
@@ -64,6 +70,7 @@ describe("buildStatus", () => {
           activeSessions: 1,
           outbound: 1,
           inbound: 4,
+          grants: [GRANT],
         },
       ],
       sessions: [{ sessionId: "s-1", workstation: "dev-1", status: "starting", label: "app" }],
@@ -90,7 +97,7 @@ describe("buildStatus", () => {
 });
 
 describe("formatStatus", () => {
-  test("prints one line per workstation, session and approval", () => {
+  test("prints one line per workstation, session, approval and grant", () => {
     const text = formatStatus({
       workstations: [
         {
@@ -100,6 +107,7 @@ describe("formatStatus", () => {
           activeSessions: 1,
           outbound: 2,
           inbound: null,
+          grants: [GRANT, { ...GRANT, sessionId: "s-1" }],
         },
         {
           name: "dev-2",
@@ -108,6 +116,7 @@ describe("formatStatus", () => {
           activeSessions: 0,
           outbound: null,
           inbound: null,
+          grants: [],
         },
       ],
       sessions: [
@@ -133,6 +142,9 @@ describe("formatStatus", () => {
         '  s-1  dev-1  running  $0.50  "app"',
         "Approvals waiting",
         "  apr-1  s-1 on dev-1: push to a protected branch",
+        "Grants",
+        "  dev-1  docker-run  always  since 2026-11-28T10:00:00.000Z: run a docker container",
+        "  dev-1  docker-run  session s-1  since 2026-11-28T10:00:00.000Z: run a docker container",
         "Active sessions: 1 (limit 8 in total, - per workstation)",
         "Spent today: $1.25 of $10.00",
       ].join("\n"),

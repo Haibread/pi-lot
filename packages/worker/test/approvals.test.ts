@@ -3,6 +3,7 @@ import { askGate } from "@pi-lot/extension";
 import type { ApprovalRequest, WorkerEvent } from "@pi-lot/protocol";
 import { Approvals } from "../src/approvals.ts";
 import { DEV_DEFAULT_POLICY, type Policy, PUSH_PROTECTED_RULE } from "../src/policy.ts";
+import { type GrantStore, WorkerStore } from "../src/store.ts";
 
 const RELAXED: Policy = {
   ...DEV_DEFAULT_POLICY,
@@ -17,12 +18,16 @@ afterEach(async () => {
   }
 });
 
-function setup(policy: Policy = DEV_DEFAULT_POLICY) {
+const NOW = new Date("2026-11-28T10:00:00.000Z");
+
+function setup(policy: Policy = DEV_DEFAULT_POLICY, grants?: GrantStore) {
   const events: WorkerEvent[] = [];
   const waiters: Array<() => void> = [];
   const approvals = new Approvals({
     policy,
     currentBranch: async () => "pi-lot/s-1",
+    ...(grants ? { grants } : {}),
+    now: () => NOW,
     emit: (event) => {
       events.push(event);
       for (const wake of waiters.splice(0)) {
@@ -43,7 +48,17 @@ function setup(policy: Policy = DEV_DEFAULT_POLICY) {
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
-  return { approvals, events, gate, ask, nextRequest };
+  const lastGrants = () =>
+    events.findLast((event) => event.type === "approval.grants")?.body as
+      | { grants: unknown[] }
+      | undefined;
+  return { approvals, events, gate, ask, nextRequest, lastGrants };
+}
+
+function memoryStore(): WorkerStore {
+  const store = new WorkerStore(":memory:");
+  stops.push(async () => store.close());
+  return store;
 }
 
 describe("Approvals", () => {
@@ -159,5 +174,93 @@ describe("Approvals", () => {
       decision: "block",
       reason: "The approval request was interrupted before the user answered.",
     });
+  });
+});
+
+describe("grants", () => {
+  const ALWAYS = {
+    rule: { id: PUSH_PROTECTED_RULE.id, description: PUSH_PROTECTED_RULE.description },
+    sessionId: null,
+    grantedAt: NOW.toISOString(),
+  };
+
+  test("an always grant is stored, reported, and still holds after a restart", async () => {
+    const store = memoryStore();
+    const first = setup(RELAXED, store);
+    const decision = first.ask();
+    first.approvals.answer({
+      ...(await first.nextRequest()),
+      decision: "approve",
+      scope: "always",
+    });
+    expect(await decision).toEqual({ decision: "allow" });
+    expect(first.approvals.grants()).toEqual([ALWAYS]);
+    expect(first.lastGrants()).toEqual({ grants: [ALWAYS] });
+    expect(store.grants()).toEqual([
+      { ruleId: ALWAYS.rule.id, description: ALWAYS.rule.description, grantedAt: ALWAYS.grantedAt },
+    ]);
+
+    const restarted = setup(RELAXED, store);
+    expect(restarted.approvals.grants()).toEqual([ALWAYS]);
+    expect(await restarted.ask()).toEqual({ decision: "allow" });
+    expect(restarted.events).toEqual([]);
+  });
+
+  test("revoking an always grant applies at once and is forgotten by the store", async () => {
+    const store = memoryStore();
+    store.addGrant({
+      ruleId: ALWAYS.rule.id,
+      description: ALWAYS.rule.description,
+      grantedAt: ALWAYS.grantedAt,
+    });
+    const { approvals, ask, nextRequest, lastGrants } = setup(RELAXED, store);
+    approvals.revoke({ ruleId: ALWAYS.rule.id, sessionId: null });
+    expect(approvals.grants()).toEqual([]);
+    expect(store.grants()).toEqual([]);
+    expect(lastGrants()).toEqual({ grants: [] });
+    const decision = ask();
+    approvals.answer({ ...(await nextRequest()), decision: "deny", scope: "once" });
+    expect((await decision).decision).toBe("block");
+  });
+
+  test("a stored grant does not cover a rule that has become sensitive", async () => {
+    const store = memoryStore();
+    store.addGrant({
+      ruleId: ALWAYS.rule.id,
+      description: ALWAYS.rule.description,
+      grantedAt: ALWAYS.grantedAt,
+    });
+    const { approvals, ask, nextRequest } = setup(DEV_DEFAULT_POLICY, store);
+    const decision = ask();
+    approvals.answer({ ...(await nextRequest()), decision: "deny", scope: "once" });
+    expect((await decision).decision).toBe("block");
+  });
+
+  test("a session grant is listed with its session, revocable, and ends with it", async () => {
+    const store = memoryStore();
+    const { approvals, ask, nextRequest, lastGrants } = setup(RELAXED, store);
+    const first = ask();
+    approvals.answer({ ...(await nextRequest()), decision: "approve", scope: "session" });
+    await first;
+    const session = { ...ALWAYS, sessionId: "s-1" };
+    expect(lastGrants()).toEqual({ grants: [session] });
+    expect(store.grants()).toEqual([]);
+
+    approvals.revoke({ ruleId: ALWAYS.rule.id, sessionId: "s-1" });
+    expect(lastGrants()).toEqual({ grants: [] });
+    const asked = ask();
+    approvals.answer({ ...(await nextRequest()), decision: "approve", scope: "session" });
+    await asked;
+    expect(approvals.grants()).toEqual([session]);
+
+    approvals.unregister("s-1");
+    expect(approvals.grants()).toEqual([]);
+    expect(lastGrants()).toEqual({ grants: [] });
+  });
+
+  test("revoking a grant the workstation does not hold reports what it holds", () => {
+    const { approvals, lastGrants } = setup(RELAXED);
+    approvals.revoke({ ruleId: "nothing", sessionId: null });
+    expect(lastGrants()).toEqual({ grants: [] });
   });
 });

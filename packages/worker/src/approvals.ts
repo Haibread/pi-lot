@@ -1,15 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
 import type {
   ApprovalAnswer,
+  ApprovalGrant,
   ApprovalOutcome,
   ApprovalRequest,
+  ApprovalRevoke,
   ApprovalScope,
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { Server } from "bun";
 import { z } from "zod";
 import { log } from "./log.ts";
-import { evaluate, type Policy } from "./policy.ts";
+import { evaluate, type Policy, type PolicyRule } from "./policy.ts";
+import type { GrantStore } from "./store.ts";
 
 export type GateDecision = { decision: "allow" } | { decision: "block"; reason: string };
 
@@ -17,6 +20,8 @@ export interface ApprovalsOptions {
   policy: Policy;
   emit: (event: WorkerEvent) => void;
   currentBranch: (cwd: string) => Promise<string | null>;
+  // Where "always" grants persist; without one they last as long as the process.
+  grants?: GrantStore;
   now?: () => Date;
   newRequestId?: () => string;
 }
@@ -57,11 +62,18 @@ export class Approvals {
   #server: Server<undefined> | null = null;
   #gates = new Map<string, Gate>();
   #pending = new Map<string, Pending>();
-  #sessionGrants = new Map<string, Set<string>>();
-  #alwaysGrants = new Set<string>();
+  #sessionGrants = new Map<string, Map<string, ApprovalGrant>>();
+  #alwaysGrants = new Map<string, ApprovalGrant>();
 
   constructor(options: ApprovalsOptions) {
     this.#options = options;
+    for (const stored of options.grants?.grants() ?? []) {
+      this.#alwaysGrants.set(stored.ruleId, {
+        rule: { id: stored.ruleId, description: stored.description },
+        sessionId: null,
+        grantedAt: stored.grantedAt,
+      });
+    }
   }
 
   get url(): string {
@@ -103,7 +115,9 @@ export class Approvals {
         this.#gates.delete(token);
       }
     }
-    this.#sessionGrants.delete(sessionId);
+    if (this.#sessionGrants.delete(sessionId)) {
+      this.#emitGrants();
+    }
     this.#settleSession(sessionId, "interrupted");
   }
 
@@ -113,6 +127,30 @@ export class Approvals {
 
   pending(): ApprovalRequest[] {
     return [...this.#pending.values()].map(({ request }) => request);
+  }
+
+  grants(): ApprovalGrant[] {
+    return [
+      ...this.#alwaysGrants.values(),
+      ...[...this.#sessionGrants.values()].flatMap((grants) => [...grants.values()]),
+    ];
+  }
+
+  // Revoking only hardens, so it applies at once: the rule's next match asks again.
+  revoke({ ruleId, sessionId }: ApprovalRevoke): void {
+    let removed: boolean;
+    if (sessionId === null) {
+      removed = this.#alwaysGrants.delete(ruleId);
+      this.#options.grants?.removeGrant(ruleId);
+    } else {
+      removed = this.#sessionGrants.get(sessionId)?.delete(ruleId) === true;
+    }
+    if (removed) {
+      log.info("approval.grant.revoked", { rule: ruleId, sessionId });
+    } else {
+      log.warning("approval.grant.unknown", { rule: ruleId, sessionId });
+    }
+    this.#emitGrants();
   }
 
   answer(answer: ApprovalAnswer): void {
@@ -176,7 +214,10 @@ export class Approvals {
       return { decision: "allow" };
     }
     const { rule } = verdict;
-    if (this.#alwaysGrants.has(rule.id) || this.#sessionGrants.get(gate.sessionId)?.has(rule.id)) {
+    if (
+      (!rule.sensitive && this.#alwaysGrants.has(rule.id)) ||
+      this.#sessionGrants.get(gate.sessionId)?.has(rule.id)
+    ) {
       log.info("approval.granted_by_rule", { sessionId: gate.sessionId, rule: rule.id });
       return { decision: "allow" };
     }
@@ -229,13 +270,35 @@ export class Approvals {
     if (outcome.outcome !== "approved") {
       return { decision: "block", reason: BLOCK_REASONS[outcome.outcome] };
     }
-    if (outcome.scope === "session") {
-      const grants = this.#sessionGrants.get(gate.sessionId) ?? new Set<string>();
-      grants.add(rule.id);
-      this.#sessionGrants.set(gate.sessionId, grants);
-    } else if (outcome.scope === "always") {
-      this.#alwaysGrants.add(rule.id);
+    if (outcome.scope === "session" || outcome.scope === "always") {
+      this.#grant(rule, outcome.scope === "session" ? gate.sessionId : null);
     }
     return { decision: "allow" };
+  }
+
+  #grant(rule: PolicyRule, sessionId: string | null): void {
+    const grant: ApprovalGrant = {
+      rule: { id: rule.id, description: rule.description },
+      sessionId,
+      grantedAt: (this.#options.now?.() ?? new Date()).toISOString(),
+    };
+    if (sessionId === null) {
+      this.#options.grants?.addGrant({
+        ruleId: rule.id,
+        description: rule.description,
+        grantedAt: grant.grantedAt,
+      });
+      this.#alwaysGrants.set(rule.id, grant);
+    } else {
+      const grants = this.#sessionGrants.get(sessionId) ?? new Map<string, ApprovalGrant>();
+      grants.set(rule.id, grant);
+      this.#sessionGrants.set(sessionId, grants);
+    }
+    log.info("approval.grant.added", { rule: rule.id, sessionId });
+    this.#emitGrants();
+  }
+
+  #emitGrants(): void {
+    this.#options.emit({ type: "approval.grants", body: { grants: this.grants() } });
   }
 }

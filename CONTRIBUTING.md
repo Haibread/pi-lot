@@ -68,7 +68,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, and a session's tool calls, text and changed files shown in **Live**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, and a grant revoked from **Machines**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 The reverse proxy configuration in [`deploy/Caddyfile`](deploy/Caddyfile) is tested separately, against the Caddy that `mise.toml` pins:
 

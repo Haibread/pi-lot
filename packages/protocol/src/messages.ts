@@ -59,6 +59,20 @@ export const ApprovalAnswer = z.object({
 });
 export type ApprovalAnswer = z.infer<typeof ApprovalAnswer>;
 
+// A rule the user let a workstation skip: for one session, or always (sessionId null).
+export const ApprovalGrant = z.object({
+  rule: z.object({ id: z.string().min(1), description: z.string().min(1) }),
+  sessionId: z.string().min(1).nullable(),
+  grantedAt: z.iso.datetime(),
+});
+export type ApprovalGrant = z.infer<typeof ApprovalGrant>;
+
+export const ApprovalRevoke = z.object({
+  ruleId: z.string().min(1),
+  sessionId: z.string().min(1).nullable(),
+});
+export type ApprovalRevoke = z.infer<typeof ApprovalRevoke>;
+
 export const HubCommands = {
   "hub.challenge": z.object({
     nonce: z.string().min(32),
@@ -90,6 +104,7 @@ export const HubCommands = {
     sessionId: z.string().min(1),
   }),
   "approval.answer": ApprovalAnswer,
+  "approval.revoke": ApprovalRevoke,
 } as const;
 
 export const WorkerEvents = {
@@ -101,6 +116,7 @@ export const WorkerEvents = {
     piVersion: z.string().min(1),
     sessions: z.array(SessionSummary),
     approvals: z.array(ApprovalRequest),
+    grants: z.array(ApprovalGrant),
     lastReceived: z.number().int().nonnegative(),
   }),
   "link.ack": z.object({
@@ -141,6 +157,10 @@ export const WorkerEvents = {
     requestId: z.string().min(1),
     sessionId: z.string().min(1),
     outcome: ApprovalOutcome,
+  }),
+  // Every grant the workstation holds, sent whenever one is added or removed.
+  "approval.grants": z.object({
+    grants: z.array(ApprovalGrant),
   }),
 } as const;
 

@@ -145,7 +145,7 @@ The hub adds up what sessions cost per local day. Past the budget, or when the s
 bun packages/hub/src/main.ts status
 ```
 
-prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
+prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, each workstation's grants, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
 
 **Archive**
 
@@ -210,6 +210,8 @@ Open <http://localhost:8484>, sign in, open **Chat** and ask something about a r
 Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
+
+A rule that is not sensitive also offers **For this session** and **Always**. **Machines** lists these grants per workstation, with the rule, the scope and when it was given; **Revoke** takes one back at once, or when the workstation reconnects if it is offline. Always grants survive a worker restart; session grants end with their session.
 
 **Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
 
