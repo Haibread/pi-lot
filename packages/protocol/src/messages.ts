@@ -105,6 +105,9 @@ export const WorkerEvents = {
   "link.ack": z.object({
     seq: z.number().int().positive(),
   }),
+  "link.status": z.object({
+    queued: z.number().int().nonnegative(),
+  }),
   "session.started": z.object({
     sessionId: z.string().min(1),
     cwd: z.string().min(1),

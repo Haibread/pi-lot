@@ -54,6 +54,8 @@ describe("statuses", () => {
       role: null,
       piVersion: null,
       piMismatch: false,
+      outbound: null,
+      inbound: null,
     };
     expect(workstationStatus({ ...base, status: "pending", online: false }).tone).toBe("amber");
     expect(workstationStatus({ ...base, status: "approved", online: false })).toMatchObject({

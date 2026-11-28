@@ -107,6 +107,7 @@ export class HubConnection {
       }
       if (command.type === "link.ack") {
         this.#options.queue.ack(command.body.seq);
+        this.#reportQueue(socket);
         return;
       }
       if (!CONTROL_TYPES.has(command.type)) {
@@ -147,8 +148,17 @@ export class HubConnection {
     for (const envelope of resend) {
       socket.send(envelope);
     }
+    this.#reportQueue(socket);
     log.info("hub.connected", { url: this.#options.url, name: body.name, resent: resend.length });
     this.#options.onWelcome?.();
+  }
+
+  // Tells the hub how many events still wait for its acknowledgement, so it can show it.
+  #reportQueue(socket: WebSocket): void {
+    this.#control(socket, {
+      type: "link.status",
+      body: { queued: this.#options.queue.size() },
+    });
   }
 
   async #handle(socket: WebSocket, seq: number, command: HubCommand): Promise<void> {
