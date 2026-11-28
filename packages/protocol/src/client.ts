@@ -1,10 +1,18 @@
 import { z } from "zod";
 import { ClientActivity, ContextUse, SessionTurn } from "./activity.ts";
-import { ApprovalAnswer, ApprovalOutcome, ApprovalRequest, Delivery } from "./messages.ts";
+import {
+  ApprovalAnswer,
+  ApprovalGrant,
+  ApprovalOutcome,
+  ApprovalRequest,
+  ApprovalRevoke,
+  Delivery,
+} from "./messages.ts";
 
 export const ClientInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message"), text: z.string().min(1) }),
   ApprovalAnswer.extend({ type: z.literal("approval.answer") }),
+  ApprovalRevoke.extend({ type: z.literal("approval.revoke"), publicKey: z.string().min(1) }),
   z.object({
     type: z.literal("workstation.decide"),
     publicKey: z.string().min(1),
@@ -38,6 +46,8 @@ export const ClientWorkstation = z.object({
   // waiting at the workstation for the hub (workstation to hub). Null when not known.
   outbound: z.number().int().nonnegative().nullable(),
   inbound: z.number().int().nonnegative().nullable(),
+  // As the workstation last reported them; empty until it first connects.
+  grants: z.array(ApprovalGrant),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
 

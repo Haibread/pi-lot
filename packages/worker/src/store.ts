@@ -15,8 +15,22 @@ export interface StoredSession {
   baseCommit: string | null;
 }
 
-// The worker's durable state: its sessions and its link to the hub, in one SQLite file.
-export class WorkerStore {
+// An "always" grant: the rule's description is kept as it read when the user granted it.
+export interface StoredGrant {
+  ruleId: string;
+  description: string;
+  grantedAt: string;
+}
+
+export interface GrantStore {
+  grants(): StoredGrant[];
+  addGrant(grant: StoredGrant): void;
+  removeGrant(ruleId: string): boolean;
+}
+
+// The worker's durable state: its sessions, its "always" grants and its link to the hub, in one
+// SQLite file.
+export class WorkerStore implements GrantStore {
   readonly link: LinkStore;
   readonly #db: Database;
 
@@ -38,6 +52,11 @@ export class WorkerStore {
     if (!columns.some((column) => column.name === "base_commit")) {
       this.#db.run("ALTER TABLE sessions ADD COLUMN base_commit TEXT");
     }
+    this.#db.run(`CREATE TABLE IF NOT EXISTS grants (
+      rule_id TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      granted_at TEXT NOT NULL
+    )`);
     this.link = new LinkStore(this.#db, queueLimit);
   }
 
@@ -89,5 +108,28 @@ export class WorkerStore {
 
   setStatus(sessionId: string, status: StoredStatus): void {
     this.#db.query("UPDATE sessions SET status = ? WHERE session_id = ?").run(status, sessionId);
+  }
+
+  grants(): StoredGrant[] {
+    return this.#db
+      .query<{ rule_id: string; description: string; granted_at: string }, []>(
+        "SELECT rule_id, description, granted_at FROM grants ORDER BY granted_at",
+      )
+      .all()
+      .map((row) => ({
+        ruleId: row.rule_id,
+        description: row.description,
+        grantedAt: row.granted_at,
+      }));
+  }
+
+  addGrant(grant: StoredGrant): void {
+    this.#db
+      .query("INSERT OR REPLACE INTO grants (rule_id, description, granted_at) VALUES (?, ?, ?)")
+      .run(grant.ruleId, grant.description, grant.grantedAt);
+  }
+
+  removeGrant(ruleId: string): boolean {
+    return this.#db.query("DELETE FROM grants WHERE rule_id = ?").run(ruleId).changes > 0;
   }
 }

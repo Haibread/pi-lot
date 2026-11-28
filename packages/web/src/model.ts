@@ -1,4 +1,5 @@
 import type {
+  ApprovalGrant,
   Changes,
   ClientApproval,
   ClientBudget,
@@ -67,6 +68,30 @@ export function enrolled(workstations: ClientWorkstation[]): ClientWorkstation[]
 
 export function pendingEnrolments(workstations: ClientWorkstation[]): ClientWorkstation[] {
   return workstations.filter((w) => w.status === "pending");
+}
+
+export interface GrantRow {
+  workstation: ClientWorkstation;
+  grant: ApprovalGrant;
+}
+
+export function grantRows(workstations: ClientWorkstation[]): GrantRow[] {
+  return enrolled(workstations)
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .flatMap((workstation) =>
+      workstation.grants
+        .toSorted((a, b) => a.grantedAt.localeCompare(b.grantedAt))
+        .map((grant) => ({ workstation, grant })),
+    );
+}
+
+// A grant given again after a revocation is a new row, not the one still marked as revoking.
+export function grantKey({ workstation, grant }: GrantRow): string {
+  return [workstation.publicKey, grant.rule.id, grant.sessionId ?? "", grant.grantedAt].join(" ");
+}
+
+export function grantScope(grant: ApprovalGrant): string {
+  return grant.sessionId === null ? "Always" : `Session ${grant.sessionId}`;
 }
 
 export function spend(sessions: ClientSession[]): number {
@@ -176,6 +201,15 @@ export function clockTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
+  });
+}
+
+export function shortDate(iso: string): string {
+  return new Date(iso).toLocaleString([], {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
   });
 }
 
