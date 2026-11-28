@@ -54,6 +54,7 @@ task test -- -t "malformed JSON"
 
 Tests live in each package's `test/` directory and use `bun:test`. None needs a network or an LLM key:
 
+- the hub's tests sign in with a software passkey ([`authenticator.ts`](packages/hub/test/authenticator.ts)) that builds real WebAuthn attestations and assertions, so the hub's verification runs unchanged;
 - the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension;
 - two worker tests start the `pi` that mise installs: one talks RPC to it, the other gives it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts)); both are skipped when no `pi` is on the `PATH`;
 - the worker's session tests create throwaway git repositories, so `git` must be installed.

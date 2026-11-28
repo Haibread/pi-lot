@@ -101,6 +101,43 @@ h1 {
   height: 24px;
 }
 
+.header-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.button-ghost {
+  border-color: transparent;
+  background: transparent;
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.sign-in {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  max-width: 28rem;
+  margin-block: 15vh;
+}
+
+.sign-in h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.sign-in p {
+  margin: 0;
+}
+
+.sign-in-error {
+  color: var(--red-text);
+}
+
 .status {
   font-size: 13px;
   color: var(--fg-muted);
