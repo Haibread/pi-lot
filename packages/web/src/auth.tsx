@@ -88,21 +88,24 @@ async function attempt(steps: () => Promise<Response>): Promise<string | null> {
   }
 }
 
-// The hub accepts a change to its passkeys only from a session that has just used one.
-async function confirmWithPasskey(): Promise<Response> {
-  const options = await post("/auth/confirm/options");
+// The hub accepts a change to its passkeys only from a session that has just used one. A
+// confirmation for a proposal names its hash, and serves that proposal only.
+async function confirmWithPasskey(proposal?: string): Promise<Response> {
+  const purpose = proposal === undefined ? {} : { proposal };
+  const options = await post("/auth/confirm/options", purpose);
   if (!options.ok) {
     return options;
   }
   const response = await startAuthentication({ optionsJSON: await options.json() });
-  return post("/auth/confirm", { response });
+  return post("/auth/confirm", { response, ...purpose });
 }
 
-// A loosening of a workstation's policy asks for the same proof as a change to the passkeys;
-// `send` hands the click to the hub once the passkey confirmed.
-export function confirmThenSend(send: () => boolean): Promise<string | null> {
+// A loosening of a workstation's policy, or a proposal that widens what agents can do, asks for
+// the same proof as a change to the passkeys; `send` hands the click to the hub once the passkey
+// confirmed.
+export function confirmThenSend(send: () => boolean, proposal?: string): Promise<string | null> {
   return attempt(async () => {
-    const confirmed = await confirmWithPasskey();
+    const confirmed = await confirmWithPasskey(proposal);
     if (!confirmed.ok) {
       return confirmed;
     }

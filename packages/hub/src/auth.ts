@@ -57,7 +57,10 @@ const UNCONFIRMED: ChangeResult = {
 const MAX_SIGN_IN_PROMPTS = 32;
 
 const SETUP_SLOT = "setup";
-const confirmSlot = (session: string) => `confirm:${session}`;
+// A confirmation is made for one purpose: a proposal's hash, or null for the passkey changes,
+// terminal tokens and policy approvals that ask for one.
+const confirmSlot = (session: string, purpose: string | null) =>
+  `confirm:${session}:${purpose ?? ""}`;
 const addSlot = (session: string) => `add:${session}`;
 
 // The challenge an assertion answers, read from its client data before verifying it, to find
@@ -135,8 +138,8 @@ export class Auth {
   // prompts, keyed by their challenge, apart. Asking for a challenge never voids someone else's.
   readonly #challenges: Pending;
   readonly #signIns: Pending;
-  // Session hash → until when its passkey confirmation holds.
-  readonly #confirmed = new Map<string, number>();
+  // Session hash → until when its passkey confirmation holds, and what it was made for.
+  readonly #confirmed = new Map<string, { until: number; purpose: string | null }>();
   readonly #sessionsEnded = new Set<() => void>();
 
   constructor(options: AuthOptions) {
@@ -243,13 +246,16 @@ export class Auth {
     return this.#session(cookieHeader)?.hash ?? null;
   }
 
-  // Spends the session's passkey confirmation, when it is under a minute old: an action that
-  // asks for it, a policy loosening, needs an assertion of its own, never one left over.
-  takeConfirmation(sessionId: string): boolean {
-    const until = this.#confirmed.get(sessionId);
+  // Spends the session's passkey confirmation, when it is under a minute old and was made for
+  // this purpose: an action that asks for it, a policy loosening or a proposal, needs an
+  // assertion of its own, never one left over or made for another proposal.
+  takeConfirmation(sessionId: string, purpose: string | null = null): boolean {
+    const confirmed = this.#confirmed.get(sessionId);
     this.#confirmed.delete(sessionId);
-    const confirmedAt = until === undefined ? null : until - CONFIRMATION_TTL_MS;
-    return confirmedAt !== null && this.#now() < confirmedAt + FRESH_CONFIRMATION_MS;
+    if (confirmed === undefined || confirmed.purpose !== purpose) {
+      return false;
+    }
+    return this.#now() < confirmed.until - CONFIRMATION_TTL_MS + FRESH_CONFIRMATION_MS;
   }
 
   sessionValid(sessionId: string): boolean {
@@ -278,16 +284,30 @@ export class Auth {
     }));
   }
 
+  // A purpose is carried in the challenge the authenticator signs, after its random part.
   async confirmationOptions(
     cookieHeader: string | null,
+    purpose: string | null = null,
   ): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
     const session = this.#session(cookieHeader);
-    return session ? this.#requestOptions(this.#challenges, () => confirmSlot(session.hash)) : null;
+    if (!session) {
+      return null;
+    }
+    const challenge =
+      purpose === null
+        ? undefined
+        : new Uint8Array(Buffer.concat([randomBytes(32), Buffer.from(purpose, "utf8")]));
+    return this.#requestOptions(
+      this.#challenges,
+      () => confirmSlot(session.hash, purpose),
+      challenge,
+    );
   }
 
   async confirm(
     cookieHeader: string | null,
     response: AuthenticationResponseJSON,
+    purpose: string | null = null,
   ): Promise<ChangeResult> {
     const session = this.#session(cookieHeader);
     if (!session) {
@@ -295,18 +315,18 @@ export class Auth {
     }
     const verified = await this.#verifyAssertion(
       this.#challenges,
-      confirmSlot(session.hash),
+      confirmSlot(session.hash, purpose),
       response,
     );
     if (!verified.ok) {
       return { ok: false, reason: "invalid", error: verified.error };
     }
-    for (const [id, until] of this.#confirmed) {
-      if (until <= this.#now()) {
+    for (const [id, confirmed] of this.#confirmed) {
+      if (confirmed.until <= this.#now()) {
         this.#confirmed.delete(id);
       }
     }
-    this.#confirmed.set(session.hash, this.#now() + CONFIRMATION_TTL_MS);
+    this.#confirmed.set(session.hash, { until: this.#now() + CONFIRMATION_TTL_MS, purpose });
     return { ok: true };
   }
 
@@ -403,8 +423,10 @@ export class Auth {
     if (!session) {
       return SIGNED_OUT;
     }
-    const until = this.#confirmed.get(session.hash);
-    return until !== undefined && until > this.#now() ? null : UNCONFIRMED;
+    const confirmed = this.#confirmed.get(session.hash);
+    return confirmed !== undefined && confirmed.purpose === null && confirmed.until > this.#now()
+      ? null
+      : UNCONFIRMED;
   }
 
   #setupValid(token: string): boolean {
@@ -476,9 +498,11 @@ export class Auth {
   async #requestOptions(
     pending: Pending,
     slotOf: (challenge: string) => string,
+    challenge?: Uint8Array<ArrayBuffer>,
   ): Promise<PublicKeyCredentialRequestOptionsJSON> {
     const options = await generateAuthenticationOptions({
       rpID: this.#rpID,
+      ...(challenge ? { challenge } : {}),
       userVerification: "required",
       allowCredentials: this.#store.passkeys().map((passkey) => ({
         id: passkey.id,

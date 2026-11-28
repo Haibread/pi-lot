@@ -1466,9 +1466,14 @@ describe("proposals", () => {
     expect(confirms[0]?.()).toBe(false);
 
     const asOwner = { Cookie: cookie };
-    const options = await ceremony(hub.post("/auth/confirm/options", {}, asOwner));
+    const proposal = { proposal: "9".repeat(64) };
+    const options = await ceremony(hub.post("/auth/confirm/options", proposal, asOwner));
     const passkey = hub.passkeys[0] as SoftPasskey;
-    await hub.post("/auth/confirm", { response: passkey.authenticate(options) }, asOwner);
+    await hub.post(
+      "/auth/confirm",
+      { response: passkey.authenticate(options), ...proposal },
+      asOwner,
+    );
     client.send(apply);
     await until(() => confirms.length === 2);
     expect(confirms[1]?.()).toBe(true);
@@ -1487,11 +1492,17 @@ describe("changes that widen what agents can do", () => {
       received.push(JSON.parse(String(message.data))),
     );
     await new Promise((resolve) => client.addEventListener("open", resolve));
-    const confirm = async () => {
+    // For the proposal of that hash, or for the passkeys and tokens when none is given.
+    const confirm = async (hash?: string) => {
       const asOwner = { Cookie: cookie };
-      const options = await ceremony(hub.post("/auth/confirm/options", {}, asOwner));
+      const purpose = hash === undefined ? {} : { proposal: hash };
+      const options = await ceremony(hub.post("/auth/confirm/options", purpose, asOwner));
       const passkey = hub.passkeys[0] as SoftPasskey;
-      await hub.post("/auth/confirm", { response: passkey.authenticate(options) }, asOwner);
+      await hub.post(
+        "/auth/confirm",
+        { response: passkey.authenticate(options), ...purpose },
+        asOwner,
+      );
     };
     const errors = () => received.filter((o) => o.type === "error").map((o) => o.text);
     return { cookie, client, received, confirm, errors };
@@ -1534,7 +1545,7 @@ describe("changes that widen what agents can do", () => {
     expect(discord[0]).toStartWith("Confirm with your passkey");
     expect(count()).toBe(0);
 
-    await browser.confirm();
+    await browser.confirm(proposal.hash);
     browser.client.send(JSON.stringify(apply));
     await until(() => browser.received.some((o) => o.type === "terminal.created"));
     expect(count()).toBe(1);
@@ -1554,7 +1565,7 @@ describe("changes that widen what agents can do", () => {
     const terminal = openTerminal(hub.port, token);
     cleanups.push(() => terminal.socket.close());
     await terminal.opened;
-    await browser.confirm();
+    await browser.confirm(second.hash);
     terminal.socket.send(
       JSON.stringify({ type: "proposal.apply", id: second.id, hash: second.hash }),
     );
@@ -1571,7 +1582,7 @@ describe("changes that widen what agents can do", () => {
     const browser = await owner(hub);
     const first = proposed(hub, { kind: "terminal.create", name: "one" });
     const second = proposed(hub, { kind: "terminal.create", name: "two" });
-    await browser.confirm();
+    await browser.confirm(first.hash);
     browser.client.send(JSON.stringify({ type: "proposal.apply", id: first.id, hash: first.hash }));
     await until(() => hub.db.terminals().length === 1);
     browser.client.send(
@@ -1580,6 +1591,40 @@ describe("changes that widen what agents can do", () => {
     await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
     expect(hub.db.terminals().map((t) => t.name)).toEqual(["one"]);
     expect(hub.hub.proposals.get(second.id)).toBeDefined();
+  });
+
+  test("a confirmation made for one proposal applies no other, nor a passkey change", async () => {
+    const hub = await startHub();
+    const browser = await owner(hub);
+    const a = proposed(hub, { kind: "terminal.create", name: "a" });
+    const b = proposed(hub, { kind: "terminal.create", name: "b" });
+    // The authenticator signs the proposal's hash with the challenge.
+    const options = await ceremony(
+      hub.post("/auth/confirm/options", { proposal: a.hash }, { Cookie: browser.cookie }),
+    );
+    expect(Buffer.from(options.challenge, "base64url").toString("utf8")).toEndWith(a.hash);
+    await browser.confirm(a.hash);
+    browser.client.send(JSON.stringify({ type: "proposal.apply", id: b.id, hash: b.hash }));
+    await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
+    expect(hub.db.terminals()).toEqual([]);
+
+    // A confirmation made for a proposal changes no passkey and creates no token by hand; one
+    // made for none applies no proposal.
+    await browser.confirm(a.hash);
+    const asOwner = { Cookie: browser.cookie };
+    expect((await hub.post("/auth/passkeys/options", {}, asOwner)).status).toBe(403);
+    expect((await hub.post("/auth/terminals", { name: "by hand" }, asOwner)).status).toBe(403);
+    await browser.confirm();
+    browser.client.send(JSON.stringify({ type: "proposal.apply", id: a.id, hash: a.hash }));
+    await until(
+      () => browser.errors().filter((e) => e.startsWith("Confirm with your passkey")).length === 2,
+    );
+    expect(hub.db.terminals()).toEqual([]);
+
+    await browser.confirm(b.hash);
+    browser.client.send(JSON.stringify({ type: "proposal.apply", id: b.id, hash: b.hash }));
+    await until(() => hub.db.terminals().length === 1);
+    expect(hub.db.terminals()[0]?.name).toBe("b");
   });
 
   test("the link sent to the channel opens the page and applies nothing", async () => {
@@ -1603,7 +1648,7 @@ describe("changes that widen what agents can do", () => {
     const proposal = proposed(hub, { kind: "workstation.accept", code });
     expect(proposal.summary).toContain("orion");
 
-    await browser.confirm();
+    await browser.confirm(proposal.hash);
     browser.client.send(
       JSON.stringify({ type: "proposal.apply", id: proposal.id, hash: proposal.hash }),
     );
@@ -1628,7 +1673,7 @@ describe("changes that widen what agents can do", () => {
     await until(() => browser.errors().some((e) => e.startsWith("Confirm with your passkey")));
     expect(hub.auth.passkeyList()).toHaveLength(2);
 
-    await browser.confirm();
+    await browser.confirm(proposal.hash);
     browser.client.send(
       JSON.stringify({ type: "proposal.apply", id: proposal.id, hash: proposal.hash }),
     );
@@ -1670,7 +1715,7 @@ describe("changes that widen what agents can do", () => {
 
     const loosen = proposed(hub, { kind: "policy", scope: { kind: "base" }, value: null });
     expect(loosen.policies.map((p) => p.workstation)).toEqual(["dev-1"]);
-    await browser.confirm();
+    await browser.confirm(loosen.hash);
     browser.client.send(
       JSON.stringify({ type: "proposal.apply", id: loosen.id, hash: loosen.hash }),
     );

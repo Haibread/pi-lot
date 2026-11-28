@@ -4,6 +4,7 @@ import {
   type ClientOutput,
   type HubCommand,
   parseWorkerEvent,
+  Sha256,
   TERMINAL_INPUTS,
   type TerminalOutput,
   type WorkerEvent,
@@ -60,6 +61,9 @@ const Credential = z.looseObject({ id: z.string().min(1), type: z.literal("publi
 const SetupBody = z.object({ setupToken: z.string().min(1) });
 const RegisterBody = SetupBody.extend({ response: Credential });
 const CredentialBody = z.object({ response: Credential });
+// A confirmation may name the proposal it is made for, by its hash.
+const Purpose = z.object({ proposal: Sha256.optional() });
+const ConfirmBody = CredentialBody.extend(Purpose.shape);
 const TerminalBody = z.object({ name: z.string() });
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
@@ -420,7 +424,14 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       },
       "/auth/confirm/options": {
         POST: post(async (request) => {
-          const options = await auth.confirmationOptions(request.headers.get("cookie"));
+          const body = await readJson(request, Purpose);
+          if (!body) {
+            return badRequest();
+          }
+          const options = await auth.confirmationOptions(
+            request.headers.get("cookie"),
+            body.proposal ?? null,
+          );
           return options
             ? Response.json(options)
             : Response.json({ error: "Sign in first." }, { status: 401 });
@@ -428,7 +439,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       },
       "/auth/confirm": {
         POST: post(async (request) => {
-          const body = await readJson(request, CredentialBody);
+          const body = await readJson(request, ConfirmBody);
           if (!body) {
             return badRequest();
           }
@@ -437,6 +448,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             await auth.confirm(
               request.headers.get("cookie"),
               body.response as unknown as AuthenticationResponseJSON,
+              body.proposal ?? null,
             ),
           );
         }),
@@ -705,8 +717,11 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             hub.cancelWaiting(conversation, input.data.id);
           } else if (input.data.type === "proposal.apply") {
             const session = data.session;
-            hub.applyProposal(conversation, { id: input.data.id, hash: input.data.hash }, () =>
-              auth.takeConfirmation(session),
+            const { id, hash } = input.data;
+            // The hub calls it only once the hash names the pending proposal: an assertion made
+            // for another proposal is refused.
+            hub.applyProposal(conversation, { id, hash }, () =>
+              auth.takeConfirmation(session, hash),
             );
           } else {
             hub.receive(conversation, {

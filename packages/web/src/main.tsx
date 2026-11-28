@@ -132,7 +132,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const applyProposal: ApplyProposal = async ({ id, hash, class: kind }) => {
     const apply = () => send({ type: "proposal.apply", id, hash });
     if (kind === "passkey") {
-      return confirmThenSend(apply);
+      return confirmThenSend(apply, hash);
     }
     return apply() ? null : "The hub is not connected. Try again.";
   };
