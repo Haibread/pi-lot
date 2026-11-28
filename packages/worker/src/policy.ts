@@ -1,6 +1,14 @@
-// Decides which tool calls of a workstation session need the user's approval.
+// Decides which tool calls of a workstation session need the user's approval, under the profile
+// of the directory the session was asked to run in.
 // Pattern rules on shell text are bypassable (sh -c, scripts, aliases): they guard a dev
 // workstation against mistakes, not against a session set on escaping them.
+import {
+  type CommandRule,
+  commandWords,
+  type PolicyProfile,
+  PUSH_RULE_DESCRIPTION,
+  PUSH_RULE_ID,
+} from "@pi-lot/protocol";
 
 export interface PolicyRule {
   id: string;
@@ -8,9 +16,10 @@ export interface PolicyRule {
   sensitive: boolean;
 }
 
+// Every rule the call matches, the sensitive ones first.
 export type PolicyDecision =
   | { action: "allow" }
-  | { action: "ask"; rule: PolicyRule; command: string };
+  | { action: "ask"; rules: PolicyRule[]; command: string };
 
 export interface ToolCall {
   toolName: string;
@@ -20,22 +29,6 @@ export interface ToolCall {
 export interface PolicyContext {
   currentBranch: () => Promise<string | null>;
 }
-
-export interface Policy {
-  protectedBranches: string[];
-  pushRule: PolicyRule;
-}
-
-export const PUSH_PROTECTED_RULE: PolicyRule = {
-  id: "push-protected-branch",
-  description: "push to a protected branch",
-  sensitive: true,
-};
-
-export const DEV_DEFAULT_POLICY: Policy = {
-  protectedBranches: ["main", "master"],
-  pushRule: PUSH_PROTECTED_RULE,
-};
 
 const SEPARATORS = /\|\||&&|[;|&\n]/;
 
@@ -123,8 +116,43 @@ function destination(refspec: string): string {
   return target.replace(/^\+/, "").replace(/^refs\/heads\//, "");
 }
 
+function program(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+// The rule's words appear in order in one segment, its first one as a program name or path:
+// `sudo docker run` and `/usr/bin/docker run` match `docker run`, and so does `echo docker run`.
+export function matchesCommand(command: string, rule: CommandRule): boolean {
+  const wanted = commandWords(rule.command);
+  const [first, ...rest] = wanted;
+  return command.split(SEPARATORS).some((segment) => {
+    const words = shellWords(segment);
+    return words.some(
+      (word, i) => program(word) === first && rest.every((next, j) => words[i + 1 + j] === next),
+    );
+  });
+}
+
+async function pushesToProtected(
+  profile: PolicyProfile,
+  command: string,
+  context: PolicyContext,
+): Promise<boolean> {
+  for (const push of gitPushes(command)) {
+    if (push.all) {
+      return profile.push.branches.length > 0;
+    }
+    const targets =
+      push.refspecs.length > 0 ? push.refspecs.map(destination) : [await context.currentBranch()];
+    if (targets.some((target) => target !== null && profile.push.branches.includes(target))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function evaluate(
-  policy: Policy,
+  profile: PolicyProfile,
   call: ToolCall,
   context: PolicyContext,
 ): Promise<PolicyDecision> {
@@ -135,15 +163,22 @@ export async function evaluate(
   if (typeof command !== "string") {
     return { action: "allow" };
   }
-  for (const push of gitPushes(command)) {
-    if (push.all) {
-      return { action: "ask", rule: policy.pushRule, command };
-    }
-    const targets =
-      push.refspecs.length > 0 ? push.refspecs.map(destination) : [await context.currentBranch()];
-    if (targets.some((target) => target !== null && policy.protectedBranches.includes(target))) {
-      return { action: "ask", rule: policy.pushRule, command };
+  const rules: PolicyRule[] = [];
+  if (await pushesToProtected(profile, command, context)) {
+    rules.push({
+      id: PUSH_RULE_ID,
+      description: PUSH_RULE_DESCRIPTION,
+      sensitive: profile.push.sensitive,
+    });
+  }
+  for (const rule of profile.rules) {
+    if (matchesCommand(command, rule)) {
+      rules.push({ id: rule.id, description: rule.description, sensitive: rule.sensitive });
     }
   }
-  return { action: "allow" };
+  if (rules.length === 0) {
+    return { action: "allow" };
+  }
+  rules.sort((a, b) => Number(b.sensitive) - Number(a.sensitive));
+  return { action: "ask", rules, command };
 }

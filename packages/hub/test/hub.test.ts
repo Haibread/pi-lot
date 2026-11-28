@@ -48,7 +48,7 @@ function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
         sessions.push(output.sessions);
       } else if (output.type === "waiting") {
         waiting.push(output.requests);
-      } else if (output.type !== "budget") {
+      } else if (output.type !== "budget" && output.type !== "policies") {
         received.push(output);
       }
     },
@@ -995,7 +995,9 @@ describe("/reload", () => {
     const c = client();
     say(hub, c, "/reload");
     await hub.idle();
-    expect(c.received).toEqual([{ type: "notice", text: "Reloaded: 1 project, RULES.md." }]);
+    expect(c.received).toEqual([
+      { type: "notice", text: "Reloaded: 1 project, RULES.md, the built-in policy." },
+    ]);
     expect(agent.systemPrompt()).toContain("Route every request to app.");
     expect(agent.systemPrompt()).not.toContain(SYSTEM_PROMPT);
 

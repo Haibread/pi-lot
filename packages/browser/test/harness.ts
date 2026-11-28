@@ -83,6 +83,7 @@ export async function startTestHub() {
   };
 
   return {
+    hub,
     origin,
     auth,
     store,

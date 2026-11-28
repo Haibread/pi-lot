@@ -275,3 +275,28 @@ describe("waiting requests", () => {
     expect(cleared.waitingRequests).toEqual([]);
   });
 });
+
+describe("policy changes", () => {
+  test("the hub's list of waiting loosenings replaces the page's", () => {
+    const change = {
+      workstation: "laptop",
+      version: "abc1234",
+      from: "a".repeat(64),
+      to: "b".repeat(64),
+      loosens: [
+        { kind: "loosen" as const, directory: null, text: "A push to `master` no longer asks." },
+      ],
+      hardened: [],
+    };
+    const listed = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "policies", changes: [change] },
+    });
+    expect(listed.policies).toEqual([change]);
+    const cleared = chatReducer(listed, {
+      type: "received",
+      output: { type: "policies", changes: [] },
+    });
+    expect(cleared.policies).toEqual([]);
+  });
+});

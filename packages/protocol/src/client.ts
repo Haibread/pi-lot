@@ -8,6 +8,7 @@ import {
   ApprovalRevoke,
   Delivery,
 } from "./messages.ts";
+import { PolicyApproval, PolicyChange } from "./policy.ts";
 
 export const FEEDBACK_COMMENT_MAX = 1000;
 
@@ -34,6 +35,9 @@ export const ClientInput = z.discriminatedUnion("type", [
     rating: z.enum(["up", "down"]).nullable(),
     comment: z.string().max(FEEDBACK_COMMENT_MAX).optional(),
   }),
+  // The owner's click on the loosening they saw, by the hashes of the policies it goes from
+  // and to; the browser confirms with a passkey first.
+  PolicyApproval.extend({ type: z.literal("policy.approve") }),
   // The session the page shows, whose activity the hub then relays to it; null for none.
   z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
   z.object({ type: z.literal("waiting.cancel"), id: z.string().min(1) }),
@@ -60,6 +64,18 @@ export const ClientWorkstation = z.object({
   grants: z.array(ApprovalGrant),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
+
+// A change to a workstation's policy that loosens it and waits for the owner: `loosens` waits,
+// `hardened` lists what the same change already applied.
+export const ClientPolicyChange = z.object({
+  workstation: z.string().min(1),
+  version: z.string().min(1).nullable(),
+  from: z.string().regex(/^[0-9a-f]{64}$/),
+  to: z.string().regex(/^[0-9a-f]{64}$/),
+  loosens: z.array(PolicyChange).min(1),
+  hardened: z.array(PolicyChange),
+});
+export type ClientPolicyChange = z.infer<typeof ClientPolicyChange>;
 
 export const ClientSessionStatus = z.enum([
   "starting",
@@ -140,6 +156,7 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("budget"), budget: ClientBudget }),
   z.object({ type: z.literal("history"), entries: z.array(HistoryEntry) }),
+  z.object({ type: z.literal("policies"), changes: z.array(ClientPolicyChange) }),
   z.object({ type: z.literal("waiting"), requests: z.array(ClientWaiting) }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),

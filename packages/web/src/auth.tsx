@@ -88,6 +88,20 @@ async function confirmWithPasskey(): Promise<Response> {
   return post("/auth/confirm", { response });
 }
 
+// A loosening of a workstation's policy asks for the same proof as a change to the passkeys;
+// `send` hands the click to the hub once the passkey confirmed.
+export function confirmThenSend(send: () => boolean): Promise<string | null> {
+  return attempt(async () => {
+    const confirmed = await confirmWithPasskey();
+    if (!confirmed.ok) {
+      return confirmed;
+    }
+    return send()
+      ? new Response(null, { status: 204 })
+      : Response.json({ error: "The hub is not connected. Try again." }, { status: 503 });
+  });
+}
+
 export function addPasskey(): Promise<string | null> {
   return attempt(async () => {
     const confirmed = await confirmWithPasskey();

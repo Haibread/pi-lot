@@ -7,6 +7,7 @@ import type {
   ClientActivity,
   ClientApproval,
   ClientBudget,
+  ClientPolicyChange,
   ClientSession,
   ClientWaiting,
   HistoryEntry,
@@ -70,6 +71,7 @@ export type Output =
   | { type: "budget"; budget: ClientBudget }
   | { type: "history"; entries: HistoryEntry[] }
   | { type: "waiting"; requests: ClientWaiting[] }
+  | { type: "policies"; changes: ClientPolicyChange[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 // A session just started on behalf of a conversation, as an adapter that can give it a

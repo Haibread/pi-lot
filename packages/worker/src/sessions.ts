@@ -40,6 +40,9 @@ interface Session {
   // Null while the session is dormant: known, with its Pi transcript on disk, but no process.
   rpc: PiRpc | null;
   cwd: string;
+  // The directory the hub asked for, symbolic links resolved, whose policy profile applies;
+  // null when unknown, which gets the strictest profile.
+  dir: string | null;
   label: string | null;
   readOnly: boolean;
   status: SessionStatus;
@@ -94,6 +97,7 @@ export class Sessions {
         this.#session({
           sessionId: stored.sessionId,
           cwd: stored.cwd,
+          dir: stored.dir,
           label: stored.label,
           readOnly: stored.readOnly,
           baseCommit: stored.baseCommit,
@@ -169,6 +173,7 @@ export class Sessions {
     const session = this.#session({
       sessionId,
       cwd,
+      dir: requested,
       label: body.label ?? null,
       readOnly: body.readOnly === true,
       baseCommit,
@@ -177,6 +182,7 @@ export class Sessions {
     this.#options.store.addSession({
       sessionId,
       cwd,
+      dir: requested,
       label: session.label,
       readOnly: session.readOnly,
       status: "idle",
@@ -249,7 +255,7 @@ export class Sessions {
   }
 
   #session(
-    fields: Pick<Session, "sessionId" | "cwd" | "label" | "readOnly" | "baseCommit">,
+    fields: Pick<Session, "sessionId" | "cwd" | "dir" | "label" | "readOnly" | "baseCommit">,
   ): Session {
     const session: Session = {
       ...fields,
@@ -293,7 +299,7 @@ export class Sessions {
     if (session.label) {
       args.push("--name", session.label);
     }
-    const gate = this.#options.approvals.register(session.sessionId, session.cwd);
+    const gate = this.#options.approvals.register(session.sessionId, session.cwd, session.dir);
     const start = this.#options.startPi ?? PiRpc.start;
     const rpc = start({
       bin: this.#options.piBin,

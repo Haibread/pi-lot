@@ -5,6 +5,7 @@ import type {
   ApprovalRevoke,
   Feedback,
   HistoryEntry,
+  PolicyApproval,
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
@@ -32,8 +33,10 @@ import {
 } from "./handover.ts";
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
+import { POLICY_FILE, Policies, type PolicyFile } from "./policy.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
+import type { Project } from "./settings.ts";
 import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
 import { TRANSCRIBED, type Voice } from "./voice.ts";
@@ -120,6 +123,13 @@ function memoryNotice(event: MemoryEvent): string {
   return proposalNotice(event.id, event.text);
 }
 
+function policyText(policyFile: string | null, version: string | null): string {
+  if (policyFile === null) {
+    return "the built-in policy";
+  }
+  return version === null ? `${POLICY_FILE}, not committed` : `${POLICY_FILE} at ${version}`;
+}
+
 export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
   if (level === "full") {
     return `The queue to ${name} is full (${limit} messages): it refuses new sessions and messages until the workstation catches up.`;
@@ -136,6 +146,7 @@ export class Hub implements ChannelHub {
   readonly budget: Budget;
   readonly waiting: WaitingRequests;
   readonly backup: Backup | undefined;
+  readonly policies: Policies;
   #agent: Agent;
   #memory: Memory;
   #configFile: string | undefined;
@@ -181,6 +192,7 @@ export class Hub implements ChannelHub {
     rotation?: Rotation;
     backup?: Backup;
     voice?: Voice;
+    policy?: { file: PolicyFile; projects: readonly Project[]; version: string | null };
     now?: () => number;
   }) {
     this.#now = options.now ?? Date.now;
@@ -198,6 +210,11 @@ export class Hub implements ChannelHub {
     this.waiting = options.router.waiting;
     this.waiting.onChange(() => this.#toLive(this.waitingOutput()));
     this.backup = options.backup;
+    this.policies = new Policies({ registry: this.registry, alert: (text) => this.alert(text) });
+    this.policies.onChange(() => this.#toLive(this.policiesOutput()));
+    if (options.policy) {
+      this.policies.configure(options.policy.file, options.policy.projects, options.policy.version);
+    }
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
@@ -246,6 +263,19 @@ export class Hub implements ChannelHub {
     };
   }
 
+  policiesOutput(): Output {
+    return { type: "policies", changes: this.policies.pending() };
+  }
+
+  // The owner's click on a loosening, from a browser that confirmed with a passkey: the same
+  // path as an approval answer, past the LLM.
+  approvePolicy(conversation: Conversation, workstation: string, approval: PolicyApproval): void {
+    const result = this.policies.approve(workstation, approval);
+    if (!result.ok) {
+      conversation.send({ type: "error", text: result.error });
+    }
+  }
+
   waitingOutput(): Output {
     return { type: "waiting", requests: this.waiting.summaries() };
   }
@@ -270,6 +300,7 @@ export class Hub implements ChannelHub {
     }
     conversation.send(this.sessionsOutput());
     conversation.send(this.waitingOutput());
+    conversation.send(this.policiesOutput());
     conversation.send(this.#budgetOutput());
     if (this.#history) {
       conversation.send({ type: "history", entries: this.#history.recent(HISTORY_ON_CONNECT) });
@@ -559,6 +590,14 @@ export class Hub implements ChannelHub {
   }
 
   workerEvent(worker: string, event: WorkerEvent): void {
+    if (event.type === "policy.applied") {
+      this.policies.reported(worker, event.body);
+      return;
+    }
+    if (event.type === "policy.refused") {
+      this.policies.refused(worker, event.body);
+      return;
+    }
     if (event.type === "approval.grants") {
       const record = this.registry.workers.get(worker);
       if (record) {
@@ -990,14 +1029,16 @@ export class Hub implements ChannelHub {
     this.backup?.configure(backup);
     void this.backup?.runIfDue();
     this.#agent.setRules(rules);
-    log.info("config.reloaded", { projects: projects.length, rulesFile });
+    const policyVersion = await this.#memory.version(POLICY_FILE);
+    this.policies.configure(result.settings.policy, projects, policyVersion);
+    log.info("config.reloaded", { projects: projects.length, rulesFile, policyVersion });
     this.#toLive(this.#budgetOutput());
     this.releaseNotices();
     this.checkWaiting();
     const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
     conversation.send({
       type: "notice",
-      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}.`,
+      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}, ${policyText(result.settings.policyFile, policyVersion)}.`,
     });
   }
 

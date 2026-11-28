@@ -9,11 +9,20 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
 import { ApprovalView } from "./approval.tsx";
-import { type AuthState, fetchAuthState, recovering, SignIn, signOut, useHash } from "./auth.tsx";
+import {
+  type AuthState,
+  confirmThenSend,
+  fetchAuthState,
+  recovering,
+  SignIn,
+  signOut,
+  useHash,
+} from "./auth.tsx";
 import { chatReducer, hubReplies, initialChat } from "./chat.ts";
 import { LiveView } from "./live.tsx";
 import { followed } from "./model.ts";
 import { OverviewView, ReplyView } from "./overview.tsx";
+import { type ApprovePolicy, PolicyView } from "./policy.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
 import { type Decide, EnrolView, MachinesView, type RevokeGrant } from "./workstations.tsx";
@@ -117,6 +126,8 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const answer = (reply: ApprovalAnswer) => {
     send({ type: "approval.answer", ...reply });
   };
+  const approvePolicy: ApprovePolicy = ({ workstation, from, to }) =>
+    confirmThenSend(() => send({ type: "policy.approve", workstation, from, to }));
   const sendToSession = (sessionId: string, text: string, delivery: Delivery) => {
     send({ type: "session.send", sessionId, text, delivery });
   };
@@ -149,6 +160,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <OverviewView
           approvals={state.approvals}
           workstations={state.workstations}
+          policies={state.policies}
           sessions={state.sessions}
           budget={state.budget}
           replies={replies}
@@ -195,6 +207,9 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         />
       );
       break;
+    case "policy":
+      view = <PolicyView workstation={route.id} changes={state.policies} approve={approvePolicy} />;
+      break;
     case "enrol":
       view = (
         <EnrolView
@@ -224,6 +239,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           route={route}
           approvals={state.approvals}
           workstations={state.workstations}
+          policies={state.policies}
           sessions={state.sessions}
         />
         <main className="main">{view}</main>

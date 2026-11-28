@@ -183,6 +183,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     for (const envelope of resend) {
       socket.send(envelope);
     }
+    // After the welcome, so an update it pushes goes out behind what was already queued.
+    hub.policies.reported(name, hello.policy);
     for (const session of lost) {
       hub.announce(`Session ${session.sessionId} on ${name} is lost: ${name} no longer has it.`);
     }
@@ -486,6 +488,17 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             );
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
+          } else if (input.data.type === "policy.approve") {
+            // A loosening spends a passkey assertion made for it.
+            if (auth.takeConfirmation(data.session)) {
+              const { workstation, from, to } = input.data;
+              hub.approvePolicy(conversation, workstation, { workstation, from, to });
+            } else {
+              conversation.send({
+                type: "error",
+                text: "Confirm with your passkey to loosen a workstation's policy.",
+              });
+            }
           } else if (input.data.type === "waiting.cancel") {
             hub.cancelWaiting(conversation, input.data.id);
           } else {
