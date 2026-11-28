@@ -92,6 +92,15 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
 | `PI_LOT_LOG_FORMAT`       | `--log-format`    | no       | `text`                             | Same as the hub                                                         |
 
+**Terminal** (`packages/terminal/src/main.ts`)
+
+| Variable                     | Flag           | Required | Default                                  | Description                                                                    |
+| ---------------------------- | -------------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `PI_LOT_PUBLIC_URL`          | `--public-url` | yes      | —                                        | The hub's address as the browser opens it                                      |
+| `PI_LOT_TERMINAL_TOKEN_FILE` | `--token-file` | no       | `$XDG_CONFIG_HOME/pi-lot/terminal-token` | File holding the terminal token; refused when others can read it               |
+| `PI_LOT_TERMINAL_TOKEN`      | —              | no       | —                                        | The terminal token itself; environment only. Used instead of the file when set |
+| —                            | `--follow-up`  | no       | off                                      | Deliver each line when the session settles, not after its current tool calls   |
+
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
 `hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation, when the hub starts a new LLM session how long a request waits for an offline workstation and an encrypted daily backup. Without it, the hub knows no project and starts sessions in the directories it is given.
@@ -263,7 +272,7 @@ The web interface asks for a passkey. A browser only offers passkeys on `localho
 
 #### Behind a reverse proxy
 
-[`deploy/Caddyfile`](deploy/Caddyfile) is the whole proxy configuration: the web interface, `/client` (the browser's WebSocket) and `/worker` (the workstations' WebSocket) share one site, and Caddy obtains its certificate and upgrades WebSockets by itself.
+[`deploy/Caddyfile`](deploy/Caddyfile) is the whole proxy configuration: the web interface, `/client` (the browser's WebSocket), `/worker` (the workstations' WebSocket) and `/terminal` (the terminal client's WebSocket) share one site, and Caddy obtains its certificate and upgrades WebSockets by itself.
 
 ```sh
 PI_LOT_SITE=pilot.example.com PI_LOT_UPSTREAM=127.0.0.1:8484 caddy run --config deploy/Caddyfile --adapter caddyfile
@@ -272,9 +281,9 @@ PI_LOT_HUB_URL=wss://pilot.example.com/worker bun packages/worker/src/main.ts  #
 ```
 
 - `PI_LOT_PUBLIC_URL` is the address the browser opens, scheme and host exactly as the proxy serves them (a non-default port included). The hub never reads `X-Forwarded-*` headers: it takes the session cookie's `Secure` attribute from this `https://` scheme, and compares the `Origin` header of every `/client` upgrade and of every `/auth` request with this URL's origin. A proxy that rewrites or drops `Origin`, or a public URL that differs from the address in the address bar, makes the hub answer 403.
-- `/worker` carries no cookie and no origin check: a workstation proves itself with its key, so the proxy needs no extra rule for it.
+- `/worker` carries no cookie and no origin check: a workstation proves itself with its key, so the proxy needs no extra rule for it. `/terminal` neither: a terminal proves itself with its token in the `Authorization` header, which the proxy must pass through.
 - The hub listens on `127.0.0.1` by default. Keep it there, so the proxy is the only way in.
-- Another proxy has to forward the WebSocket upgrade for `/client` and `/worker` and leave `Origin` alone; Caddy does both with `reverse_proxy` alone.
+- Another proxy has to forward the WebSocket upgrade for `/client`, `/worker` and `/terminal` and leave `Origin` and `Authorization` alone; Caddy does both with `reverse_proxy` alone.
 
 ### Usage
 
@@ -338,6 +347,35 @@ read -rs PI_LOT_MISTRAL_API_KEY && export PI_LOT_MISTRAL_API_KEY
 The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message, and a transcript is never read as a command (`/reload`, `/new`, `/rule`, `@<workstation>`). Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
 
 Mistral receives the audio of your voice messages and the text of the replies it speaks, under [its terms](https://mistral.ai/terms); see [ADR 0002](docs/adr/0002-transcribe-and-speak-voice-messages-through-mistral.md).
+
+### Terminal
+
+At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot answer approvals, enrol workstations, or change passkeys, terminal tokens, grants or the policy.
+
+1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey. The token is shown once.
+2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
+
+```sh
+mkdir -p ~/.config/pi-lot
+```
+
+```sh
+(umask 077 && read -rs token && printf '%s\n' "$token" > ~/.config/pi-lot/terminal-token)
+```
+
+3. List the sessions, then follow one:
+
+```sh
+PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts list
+```
+
+```sh
+PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts follow <session>
+```
+
+`follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. An approval shows as a line pointing to the web interface or Discord. Session output is printed with its control characters as codes, under a `│` margin.
+
+**Machines → Terminals** lists each token with when it was created and last used, and whether its terminal is connected. **Revoke…** disconnects it at once and refuses the token from then on; create a new one to connect again. The client does not reconnect after the hub restarts: run it again.
 
 ## Contributing
 
