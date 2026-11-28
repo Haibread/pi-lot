@@ -1,0 +1,105 @@
+import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+export interface StoredPasskey {
+  id: string;
+  publicKey: Uint8Array<ArrayBuffer>;
+  counter: number;
+  transports: string[];
+}
+
+const MIGRATIONS = [
+  `CREATE TABLE passkeys (
+     id TEXT PRIMARY KEY,
+     public_key BLOB NOT NULL,
+     counter INTEGER NOT NULL,
+     transports TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   );
+   CREATE TABLE web_sessions (
+     token_hash TEXT PRIMARY KEY,
+     expires_at INTEGER NOT NULL
+   );`,
+];
+
+// The hub's durable state, one SQLite file in its state directory.
+export class Store {
+  readonly #db: Database;
+
+  constructor(path: string) {
+    if (path !== ":memory:") {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    }
+    this.#db = new Database(path, { create: true, strict: true });
+    this.#db.run("PRAGMA journal_mode = WAL");
+    this.#migrate();
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #migrate(): void {
+    const version =
+      this.#db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
+    for (let next = version; next < MIGRATIONS.length; next++) {
+      this.#db.transaction(() => {
+        this.#db.run(MIGRATIONS[next] ?? "");
+        this.#db.run(`PRAGMA user_version = ${next + 1}`);
+      })();
+    }
+  }
+
+  passkeys(): StoredPasskey[] {
+    return this.#db
+      .query<{ id: string; public_key: Uint8Array; counter: number; transports: string }, []>(
+        "SELECT id, public_key, counter, transports FROM passkeys",
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        publicKey: new Uint8Array(row.public_key),
+        counter: row.counter,
+        transports: JSON.parse(row.transports) as string[],
+      }));
+  }
+
+  addPasskey(passkey: StoredPasskey): void {
+    this.#db
+      .query(
+        "INSERT INTO passkeys (id, public_key, counter, transports, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        passkey.id,
+        passkey.publicKey,
+        passkey.counter,
+        JSON.stringify(passkey.transports),
+        Date.now(),
+      );
+  }
+
+  updateCounter(id: string, counter: number): void {
+    this.#db.query("UPDATE passkeys SET counter = ? WHERE id = ?").run(counter, id);
+  }
+
+  addWebSession(tokenHash: string, expiresAt: number): void {
+    this.#db.query("DELETE FROM web_sessions WHERE expires_at <= ?").run(Date.now());
+    this.#db
+      .query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)")
+      .run(tokenHash, expiresAt);
+  }
+
+  webSessionValid(tokenHash: string): boolean {
+    const row = this.#db
+      .query<{ expires_at: number }, [string]>(
+        "SELECT expires_at FROM web_sessions WHERE token_hash = ?",
+      )
+      .get(tokenHash);
+    return row !== null && row.expires_at > Date.now();
+  }
+
+  removeWebSession(tokenHash: string): void {
+    this.#db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+  }
+}

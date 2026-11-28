@@ -64,14 +64,16 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable              | Flag           | Required | Default     | Description                                                       |
-| --------------------- | -------------- | -------- | ----------- | ----------------------------------------------------------------- |
-| `PI_LOT_WORKER_TOKEN` | —              | yes      | —           | Token workers present                                             |
-| `PI_LOT_MODEL`        | `--model`      | yes      | —           | Model of the hub session, as Pi names it: `<provider>/<model id>` |
-| `PI_LOT_HOST`         | `--host`       | no       | `127.0.0.1` | Address to listen on                                              |
-| `PI_LOT_PORT`         | `--port`       | no       | `8484`      | Port to listen on                                                 |
-| `PI_LOT_LOG_LEVEL`    | `--log-level`  | no       | `info`      | `trace`, `debug`, `info`, `warning`, `error` or `fatal`           |
-| `PI_LOT_LOG_FORMAT`   | `--log-format` | no       | `text`      | `text` (logfmt) or `json`                                         |
+| Variable              | Flag           | Required | Default                   | Description                                                                               |
+| --------------------- | -------------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------- |
+| `PI_LOT_WORKER_TOKEN` | —              | yes      | —                         | Token workers present                                                                     |
+| `PI_LOT_MODEL`        | `--model`      | yes      | —                         | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
+| `PI_LOT_HOST`         | `--host`       | no       | `127.0.0.1`               | Address to listen on                                                                      |
+| `PI_LOT_PORT`         | `--port`       | no       | `8484`                    | Port to listen on                                                                         |
+| `PI_LOT_PUBLIC_URL`   | `--public-url` | no       | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
+| `PI_LOT_STATE_DIR`    | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, web sessions)                                 |
+| `PI_LOT_LOG_LEVEL`    | `--log-level`  | no       | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
+| `PI_LOT_LOG_FORMAT`   | `--log-format` | no       | `text`                    | `text` (logfmt) or `json`                                                                 |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -86,7 +88,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_LOG_LEVEL`    | `--log-level`    | no       | `info`                             | Same as the hub                                                     |
 | `PI_LOT_LOG_FORMAT`   | `--log-format`   | no       | `text`                             | Same as the hub                                                     |
 
-The web interface has no authentication: keep the hub on `127.0.0.1`, and reach it from another machine only through a tunnel you control, such as `ssh -L 8484:127.0.0.1:8484 <hub host>`.
+The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS and set `PI_LOT_PUBLIC_URL` to its `https://` address.
 
 ### Usage
 
@@ -102,7 +104,9 @@ Start a worker on a workstation, with the same token in `PI_LOT_WORKER_TOKEN`:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-Open <http://127.0.0.1:8484> and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on the passkey is the only way in.
+
+Open <http://localhost:8484>, sign in, and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits and the web interface shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it.
 

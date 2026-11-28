@@ -29,4 +29,20 @@ describe("loadHubConfig", () => {
   test("refuses a short worker token", () => {
     expect(loadHubConfig([], { ...env, PI_LOT_WORKER_TOKEN: "short" }).kind).toBe("error");
   });
+
+  test("the public URL defaults to localhost on the hub's port", () => {
+    expect(loadHubConfig(["--port", "9000"], env)).toMatchObject({
+      kind: "config",
+      config: { publicUrl: "http://localhost:9000" },
+    });
+  });
+
+  test("refuses a public URL whose host is an IP address, which passkeys cannot use", () => {
+    expect(loadHubConfig(["--public-url", "http://127.0.0.1:8484"], env).kind).toBe("error");
+    expect(loadHubConfig(["--public-url", "http://[::1]:8484"], env).kind).toBe("error");
+    expect(loadHubConfig(["--public-url", "https://hub.example.org/"], env)).toMatchObject({
+      kind: "config",
+      config: { publicUrl: "https://hub.example.org" },
+    });
+  });
 });

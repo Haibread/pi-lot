@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
@@ -9,6 +11,12 @@ export const HubConfig = z.object({
   port: z.coerce.number().int().min(0).max(65535),
   workerToken: z.string().min(16),
   model: z.string().regex(/^[^/]+\/.+$/, "expected <provider>/<model id>"),
+  publicUrl: z
+    .url({ protocol: /^https?$/ })
+    .refine((url) => !/^\[|^\d+\.\d+\.\d+\.\d+$/.test(new URL(url).hostname), {
+      message: "passkeys need a host name, not an IP address: use localhost or a domain",
+    }),
+  stateDir: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
 });
@@ -20,6 +28,10 @@ Options (each one also reads the environment variable in brackets):
   --host <host>           Address to listen on (default: 127.0.0.1) [PI_LOT_HOST]
   --port <port>           Port to listen on (default: 8484) [PI_LOT_PORT]
   --model <provider/id>   Model of the hub session, as Pi names it (required) [PI_LOT_MODEL]
+  --public-url <url>      URL the browser opens; passkeys are bound to its host name
+                          (default: http://localhost:<port>) [PI_LOT_PUBLIC_URL]
+  --state-dir <dir>       Where the hub keeps its database
+                          (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   -h, --help              Show this help
@@ -43,6 +55,8 @@ export function loadHubConfig(
         host: { type: "string" },
         port: { type: "string" },
         model: { type: "string" },
+        "public-url": { type: "string" },
+        "state-dir": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -59,11 +73,21 @@ export function loadHubConfig(
     const value = values[key];
     return typeof value === "string" ? value : undefined;
   };
+  const port = flag("port") ?? env.PI_LOT_PORT ?? "8484";
   const parsed = HubConfig.safeParse({
     host: flag("host") ?? env.PI_LOT_HOST ?? "127.0.0.1",
-    port: flag("port") ?? env.PI_LOT_PORT ?? "8484",
+    port,
     workerToken: env.PI_LOT_WORKER_TOKEN,
     model: flag("model") ?? env.PI_LOT_MODEL,
+    publicUrl: (flag("public-url") ?? env.PI_LOT_PUBLIC_URL ?? `http://localhost:${port}`).replace(
+      /\/$/,
+      "",
+    ),
+    stateDir: resolve(
+      flag("state-dir") ??
+        env.PI_LOT_STATE_DIR ??
+        join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot"),
+    ),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
   });
