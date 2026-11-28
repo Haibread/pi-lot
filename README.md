@@ -162,7 +162,7 @@ archive:
   retentionDays: 30
 ```
 
-The hub keeps your messages, its replies and notices, and every session's result, and its LLM searches them by word with `search_archive` when you refer to something earlier. Entries older than `archive.retentionDays` (a whole number of days, 90 by default, at most 3650) are deleted, on start-up, every hour and on `/reload`. The last 200 entries of the conversation are what the web interface shows when it connects.
+The hub keeps your messages, its replies and notices, and every session's result, and its LLM searches them by word with `search_archive` when you refer to something earlier. Entries older than `archive.retentionDays` (a whole number of days, 90 by default, at most 3650) are deleted, on start-up, every hour and on `/reload`. The last 200 entries of the conversation are what the web interface shows when it connects. Under each reply of the hub in the chat, a thumbs up or down rates it, a second click on the same thumb withdraws the rating, and a rated reply takes an optional comment; `status` prints how many up and down you gave over the last seven days. A rating stays with the reply for as long as the archive keeps it.
 
 **Rotation**
 

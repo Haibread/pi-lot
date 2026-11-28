@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { HistoryEntry } from "@pi-lot/protocol";
+import type { Feedback, HistoryEntry } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
 import type { ArchivedResult, ArchiveHit, ArchiveStore } from "./archive.ts";
 import type { SpendLedger } from "./budget.ts";
@@ -127,6 +127,9 @@ const MIGRATIONS = [
      read_only INTEGER NOT NULL,
      conversation TEXT
    );`,
+  `ALTER TABLE messages ADD COLUMN rating INTEGER CHECK (rating IN (-1, 1));
+   ALTER TABLE messages ADD COLUMN rating_comment TEXT;
+   ALTER TABLE messages ADD COLUMN rated_at INTEGER;`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -269,23 +272,49 @@ export class Store
       .all(at);
   }
 
-  append(entry: HistoryEntry): void {
-    this.#db
+  append(entry: HistoryEntry): number {
+    const { lastInsertRowid } = this.#db
       .query("INSERT INTO messages (at, kind, channel, text) VALUES (?, ?, ?, ?)")
       .run(entry.at, entry.kind, entry.channel, entry.text);
+    return Number(lastInsertRowid);
+  }
+
+  // The owner's verdict on a reply, or none to withdraw it; false when `id` is not a reply.
+  rate(id: number, feedback: Feedback | null, at: number): boolean {
+    const rating = feedback === null ? null : feedback.rating === "up" ? 1 : -1;
+    const { changes } = this.#db
+      .query(
+        "UPDATE messages SET rating = ?, rating_comment = ?, rated_at = ? WHERE id = ? AND kind = 'reply'",
+      )
+      .run(rating, feedback?.comment ?? null, feedback === null ? null : at, id);
+    return changes > 0;
+  }
+
+  // The verdicts given from `since` (milliseconds since the epoch) on.
+  feedbackSince(since: number): { up: number; down: number } {
+    const row = this.#db
+      .query<{ up: number | null; down: number | null }, [number]>(
+        `SELECT SUM(rating = 1) AS up, SUM(rating = -1) AS down FROM messages
+         WHERE rated_at >= ?`,
+      )
+      .get(since);
+    return { up: row?.up ?? 0, down: row?.down ?? 0 };
   }
 
   // The last `limit` entries, oldest first.
   recent(limit: number): HistoryEntry[] {
-    return this.#entries("SELECT at, kind, channel, text FROM messages ORDER BY id DESC LIMIT ?", [
-      limit,
-    ]).reverse();
+    return this.#entries(
+      `SELECT id, at, kind, channel, text, rating, rating_comment FROM messages
+       ORDER BY id DESC LIMIT ?`,
+      [limit],
+    ).reverse();
   }
 
   // Entries from `from` (inclusive) to `to` (exclusive), in milliseconds since the epoch, oldest first.
   between(from: number, to: number): HistoryEntry[] {
     return this.#entries(
-      "SELECT at, kind, channel, text FROM messages WHERE at >= ? AND at < ? ORDER BY id",
+      `SELECT id, at, kind, channel, text, rating, rating_comment FROM messages
+       WHERE at >= ? AND at < ? ORDER BY id`,
       [from, to],
     );
   }
@@ -373,7 +402,20 @@ export class Store
   }
 
   #entries(sql: string, params: number[]): HistoryEntry[] {
-    return this.#db.query<HistoryEntry, number[]>(sql).all(...params);
+    return this.#db
+      .query<
+        Omit<HistoryEntry, "feedback"> & { rating: 1 | -1 | null; rating_comment: string | null },
+        number[]
+      >(sql)
+      .all(...params)
+      .map(({ rating, rating_comment, ...entry }) =>
+        rating === null
+          ? entry
+          : {
+              ...entry,
+              feedback: { rating: rating === 1 ? "up" : "down", comment: rating_comment },
+            },
+      );
   }
 
   // A consistent copy of the whole database, in memory: nothing of it touches the disk.

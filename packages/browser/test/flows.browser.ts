@@ -152,6 +152,18 @@ describe("the web interface in a real browser", () => {
     await page.keyboard.press("Escape");
   });
 
+  test("a rating on a hub reply is kept across a reload", async () => {
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByRole("button", { name: "Bad reply" }).first().click();
+    await page.getByPlaceholder("Comment (optional)").fill("not what I meant");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByRole("button", { name: "Bad reply", pressed: true }).first().waitFor();
+    await page.getByPlaceholder("Comment (optional)").first().waitFor();
+    await page.keyboard.press("Escape");
+  });
+
   test("a message steers the followed session from Live", async () => {
     await page.getByLabel(/Message to/).fill("rerun the tests");
     await page.getByRole("button", { name: "Steer" }).click();
