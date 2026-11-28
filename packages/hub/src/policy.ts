@@ -144,6 +144,13 @@ interface Pending {
 
 export type PolicyResult = { ok: true } | { ok: false; error: string };
 
+export interface PolicyState {
+  workstation: string;
+  version: string | null;
+  upToDate: boolean;
+  refused: string | null;
+}
+
 export class Policies {
   #registry: Registry;
   #alert: (text: string) => void;
@@ -157,7 +164,7 @@ export class Policies {
   // The last update each workstation refused, by the hash of the policy sent, with what it found
   // loosening once its directories resolved: sent again, it would be refused again, so the owner
   // decides instead.
-  #refused = new Map<string, { to: string; changes: PolicyChange[] }>();
+  #refused = new Map<string, { to: string; changes: PolicyChange[]; reason: string }>();
   #listeners: Array<() => void> = [];
 
   constructor(options: { registry: Registry; alert: (text: string) => void }) {
@@ -208,12 +215,23 @@ export class Policies {
     this.#alert(
       `${workstation} refused the policy${body.version === null ? "" : ` at ${body.version}`}: ${body.reason}.`,
     );
-    this.#refused.set(workstation, { to: body.to, changes: body.changes });
+    this.#refused.set(workstation, { to: body.to, changes: body.changes, reason: body.reason });
     this.reported(workstation, body.current);
   }
 
   current(workstation: string): AppliedPolicy | undefined {
     return this.#expected.get(workstation);
+  }
+
+  // Each workstation that reported its policy: the version it holds once what was sent to it is
+  // applied, whether that is what the file asks for, and why it refused the last update it did.
+  states(): PolicyState[] {
+    return [...this.#expected].map(([workstation, current]) => ({
+      workstation,
+      version: current.version,
+      upToDate: current.hash === policyHash(this.desired(workstation)),
+      refused: this.#refused.get(workstation)?.reason ?? null,
+    }));
   }
 
   // Called by the hub's code for the owner's click in a signed-in browser, never by a tool. It
@@ -268,7 +286,9 @@ export class Policies {
     const desired = this.desired(workstation);
     const to = policyHash(desired);
     if (to === current.hash) {
+      // The workstation holds what the file asks for: what it refused before no longer applies.
       this.#pending.delete(workstation);
+      this.#refused.delete(workstation);
       return;
     }
     const refused = this.#refused.get(workstation);

@@ -5,11 +5,12 @@
 import { chmodSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { ApprovalGrant, ClientWaiting } from "@pi-lot/protocol";
+import type { ApprovalGrant, ClientBudget, ClientWaiting } from "@pi-lot/protocol";
 import type { LinkStore } from "@pi-lot/protocol/link";
 import { defaultStateDir } from "./config.ts";
 import type { Hub } from "./hub.ts";
 import { activeSessions } from "./routing.ts";
+import { oneLine } from "./untrusted.ts";
 import type { Workstations } from "./workstations.ts";
 
 const WEEK_MS = 7 * 24 * 3_600_000;
@@ -37,7 +38,7 @@ export interface StatusReport {
   approvals: ReturnType<Hub["pendingApprovals"]>;
   waiting: ClientWaiting[];
   limits: { perWorkstation: number | null; total: number | null; active: number };
-  budget: { spent: number; daily: number | null };
+  budget: ClientBudget;
   // ISO time of the last successful backup; null when none ran yet or backups are off.
   backup: { enabled: boolean; lastSuccess: string | null };
   // The verdicts on the hub's replies over the last seven days.
@@ -84,7 +85,7 @@ export function buildStatus({
     approvals: hub.pendingApprovals(),
     waiting: hub.waiting.summaries(),
     limits: { ...budget.sessionLimits, active: active.length },
-    budget: { spent: budget.spentToday(), daily: budget.status().daily },
+    budget: budget.status(),
     backup: {
       enabled: hub.backup?.enabled ?? false,
       lastSuccess:
@@ -133,67 +134,89 @@ export async function readStatus(path: string): Promise<StatusReport> {
 
 const count = (n: number | null): string => (n === null ? "-" : String(n));
 
-export function formatStatus(report: StatusReport): string {
+// A heading and its lines, at most `max` of them followed by how many more there are; every
+// line when `max` is null.
+export function section(
+  heading: string,
+  lines: readonly string[],
+  max: number | null,
+  bullet: string,
+): string[] {
+  const shown = max === null ? lines : lines.slice(0, max);
+  const more = lines.length - shown.length;
+  return [
+    heading,
+    ...(lines.length === 0 ? [`${bullet}none`] : shown),
+    ...(more > 0 ? [`${bullet}… ${more} more`] : []),
+  ];
+}
+
+// Workstations and sessions write the free text here: each field stays on its line.
+// `maxLines` bounds each list, for the hub's LLM, and puts the summary first, since what the LLM
+// reads is cut at its end; the owner's `status` prints the lists whole, then the summary.
+export function formatStatus(report: StatusReport, maxLines: number | null = null): string {
   const { limits, budget } = report;
-  const lines = ["Workstations"];
-  for (const w of report.workstations) {
-    const state = w.status === "pending" ? "pending" : w.online ? "online" : "offline";
-    lines.push(
-      `  ${w.name}  ${state}  ${w.activeSessions} active  queue out ${count(w.outbound)}, in ${count(w.inbound)}`,
-    );
-  }
-  if (report.workstations.length === 0) {
-    lines.push("  none");
-  }
-  lines.push("Sessions");
-  for (const s of report.sessions) {
-    lines.push(
-      `  ${s.sessionId}  ${s.workstation}  ${s.status}  $${s.cost.toFixed(2)}${s.label === null ? "" : `  "${s.label}"`}`,
-    );
-  }
-  if (report.sessions.length === 0) {
-    lines.push("  none");
-  }
-  lines.push("Approvals waiting");
-  for (const a of report.approvals) {
-    lines.push(`  ${a.requestId}  ${a.sessionId} on ${a.worker}: ${a.rule}`);
-  }
-  if (report.approvals.length === 0) {
-    lines.push("  none");
-  }
-  lines.push("Waiting for a workstation");
-  for (const w of report.waiting) {
-    const title = w.label ?? w.prompt.trim().split("\n")[0] ?? "";
-    lines.push(
-      `  ${w.id}  ${w.workstations.join(" or ")}  since ${new Date(w.createdAt).toISOString()}, until ${new Date(w.expiresAt).toISOString()}  "${title}"${w.held === null ? "" : `  held: ${w.held}`}`,
-    );
-  }
-  if (report.waiting.length === 0) {
-    lines.push("  none");
-  }
-  lines.push("Grants");
-  for (const w of report.workstations) {
-    for (const g of w.grants) {
-      const scope = g.sessionId === null ? "always" : `session ${g.sessionId}`;
-      lines.push(
-        `  ${w.name}  ${g.rule.id}  ${scope}  since ${g.grantedAt}: ${g.rule.description}`,
-      );
-    }
-  }
-  if (report.workstations.every((w) => w.grants.length === 0)) {
-    lines.push("  none");
-  }
-  lines.push(
+  const summary = [
     `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
     `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
+    budget.quietHours === null
+      ? "Quiet hours: none"
+      : `Quiet hours: ${budget.quietHours.from} to ${budget.quietHours.to} ${budget.timezone}, ${budget.quietHours.on ? "on now" : "off now"}`,
     `Feedback this week: ${report.feedback.up} up, ${report.feedback.down} down`,
-  );
-  lines.push(
     !report.backup.enabled
       ? "Backup: off"
       : `Last backup: ${report.backup.lastSuccess === null ? "none yet" : report.backup.lastSuccess}`,
-  );
-  return lines.join("\n");
+  ];
+  const lists = [
+    ...section(
+      "Workstations",
+      report.workstations.map((w) => {
+        const state = w.status === "pending" ? "pending" : w.online ? "online" : "offline";
+        return `  ${w.name}  ${state}  ${w.activeSessions} active  queue out ${count(w.outbound)}, in ${count(w.inbound)}`;
+      }),
+      maxLines,
+      "  ",
+    ),
+    ...section(
+      "Sessions",
+      report.sessions.map(
+        (s) =>
+          `  ${oneLine(s.sessionId)}  ${s.workstation}  ${s.status}  $${s.cost.toFixed(2)}${s.label === null ? "" : `  "${oneLine(s.label)}"`}`,
+      ),
+      maxLines,
+      "  ",
+    ),
+    ...section(
+      "Approvals waiting",
+      report.approvals.map(
+        (a) =>
+          `  ${oneLine(a.requestId)}  ${oneLine(a.sessionId)} on ${a.worker}: ${oneLine(a.rule)}`,
+      ),
+      maxLines,
+      "  ",
+    ),
+    ...section(
+      "Waiting for a workstation",
+      report.waiting.map((w) => {
+        const title = oneLine(w.label ?? w.prompt.trim().split("\n")[0] ?? "");
+        return `  ${w.id}  ${w.workstations.join(" or ")}  since ${new Date(w.createdAt).toISOString()}, until ${new Date(w.expiresAt).toISOString()}  "${title}"${w.held === null ? "" : `  held: ${oneLine(w.held)}`}`;
+      }),
+      maxLines,
+      "  ",
+    ),
+    ...section(
+      "Grants",
+      report.workstations.flatMap((w) =>
+        w.grants.map((g) => {
+          const scope = g.sessionId === null ? "always" : `session ${oneLine(g.sessionId)}`;
+          return `  ${w.name}  ${oneLine(g.rule.id)}  ${scope}  since ${oneLine(g.grantedAt)}: ${oneLine(g.rule.description)}`;
+        }),
+      ),
+      maxLines,
+      "  ",
+    ),
+  ];
+  return (maxLines === null ? [...lists, ...summary] : [...summary, ...lists]).join("\n");
 }
 
 // `pi-lot-hub status [--state-dir <dir>]`: returns the exit code.

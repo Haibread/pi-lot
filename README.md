@@ -158,7 +158,9 @@ The hub adds up what sessions cost per local day. Past the budget, or when the s
 bun packages/hub/src/main.ts status
 ```
 
-prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the requests waiting for a workstation, each workstation's grants, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
+prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the requests waiting for a workstation, each workstation's grants, the session limits, the day's spend and the quiet hours of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
+
+The same questions can go to the hub in the chat, from Discord, the terminal or the web: its LLM reads this report, the sessions (directory, current turn and how long it has run, context use, last result) and the configuration (`hub.yaml` and `policy.yaml` as last loaded, the rules you accepted, the policy each workstation holds or refused, and the loosenings waiting for your passkey), and answers without asking you to confirm anything. These reads change nothing, and they show no API key, token or workstation key; the backup's age recipient, a public key, is shown.
 
 **Recovering access**
 

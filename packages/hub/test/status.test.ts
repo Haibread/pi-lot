@@ -144,7 +144,12 @@ describe("formatStatus", () => {
         },
       ],
       limits: { perWorkstation: null, total: 8, active: 1 },
-      budget: { spent: 1.25, daily: 10 },
+      budget: {
+        spent: 1.25,
+        daily: 10,
+        quietHours: { on: true, from: "22:00", to: "07:00" },
+        timezone: "Europe/Paris",
+      },
       backup: { enabled: false, lastSuccess: null },
       feedback: { up: 3, down: 1 },
     });
@@ -164,6 +169,7 @@ describe("formatStatus", () => {
         "  dev-1  docker-run  session s-1  since 2026-11-28T10:00:00.000Z: run a docker container",
         "Active sessions: 1 (limit 8 in total, - per workstation)",
         "Spent today: $1.25 of $10.00",
+        "Quiet hours: 22:00 to 07:00 Europe/Paris, on now",
         "Feedback this week: 3 up, 1 down",
         "Backup: off",
       ].join("\n"),
@@ -171,16 +177,21 @@ describe("formatStatus", () => {
   });
 });
 
-describe("formatStatus backup line", () => {
+describe("formatStatus quiet hours and backup lines", () => {
   const base = {
     workstations: [],
     sessions: [],
     approvals: [],
     waiting: [],
     limits: { perWorkstation: null, total: null, active: 0 },
-    budget: { spent: 0, daily: null },
+    budget: { spent: 0, daily: null, quietHours: null, timezone: null },
     feedback: { up: 0, down: 0 },
   };
+  test("says when no quiet hours are set", () => {
+    expect(formatStatus({ ...base, backup: { enabled: false, lastSuccess: null } })).toContain(
+      "\nQuiet hours: none\n",
+    );
+  });
   test("shows the last success, or that none ran yet", () => {
     const last = (backup: { enabled: boolean; lastSuccess: string | null }) =>
       formatStatus({ ...base, backup })
