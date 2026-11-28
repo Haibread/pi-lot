@@ -19,8 +19,10 @@ import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
 import { loadSettings } from "./settings.ts";
+import { MistralSpeech } from "./speech.ts";
 import { buildStatus, runStatus, startStatusServer, statusSocketPath } from "./status.ts";
 import { Store } from "./store.ts";
+import { Voice } from "./voice.ts";
 import { WaitingRequests } from "./waiting.ts";
 import { Workstations } from "./workstations.ts";
 
@@ -99,6 +101,14 @@ const agent = await createHubAgent({
   modelRuntime,
   model,
 });
+const voice = config.voice
+  ? new Voice({ speech: new MistralSpeech({ ...config.voice }) })
+  : undefined;
+log.info(voice ? "voice.on" : "voice.off", {
+  ...(config.voice
+    ? { transcriptionModel: config.voice.transcriptionModel, speechModel: config.voice.speechModel }
+    : { reason: "PI_LOT_MISTRAL_API_KEY is not set" }),
+});
 const hub = new Hub({
   router,
   agent,
@@ -108,6 +118,7 @@ const hub = new Hub({
   archive,
   rotation: settings.rotation,
   backup,
+  ...(voice ? { voice } : {}),
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);

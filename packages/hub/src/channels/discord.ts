@@ -45,7 +45,14 @@ export interface DiscordMessage {
   direct: boolean;
   authorId: string;
   content: string;
-  attachments: { name: string; contentType: string | null; url: string }[];
+  attachments: {
+    name: string;
+    contentType: string | null;
+    url: string;
+    size: number;
+    // Discord's duration of a voice message; null for any other file.
+    seconds: number | null;
+  }[];
 }
 
 export interface DiscordClick {

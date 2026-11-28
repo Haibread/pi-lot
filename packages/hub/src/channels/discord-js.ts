@@ -82,6 +82,8 @@ export class DiscordJsGateway implements DiscordGateway {
           name: attachment.name,
           contentType: attachment.contentType,
           url: attachment.url,
+          size: attachment.size,
+          seconds: attachment.duration,
         })),
       });
     });
