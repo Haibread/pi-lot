@@ -6,6 +6,7 @@ import {
   parseWorkerEvent,
   type WorkerEvent,
 } from "@pi-lot/protocol";
+import { samePiVersion } from "@pi-lot/protocol/pi";
 import { CONTROL_TYPES, encodeEnvelope, type LinkStore } from "@pi-lot/protocol/link";
 import index from "@pi-lot/web/index.html";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
@@ -14,6 +15,7 @@ import { z } from "zod";
 import type { Auth, AuthResult } from "./auth.ts";
 import type { Hub } from "./hub.ts";
 import { log } from "./log.ts";
+import { PI_VERSION } from "./pi.ts";
 import type { Workstations } from "./workstations.ts";
 
 export const CLOSE_INVALID = 4400;
@@ -89,18 +91,22 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     workstations: workstations
       .list()
       .filter((w) => w.status !== "revoked")
-      .map((w) => ({
-        publicKey: w.publicKey,
-        name: w.name,
-        code: w.code,
-        role: w.role,
-        status: w.status,
-        online: w.status === "approved" && hub.registry.workers.get(w.name)?.online === true,
-        piVersion:
+      .map((w) => {
+        const piVersion =
           (w.status === "approved" ? hub.registry.workers.get(w.name)?.piVersion : undefined) ??
           pendingHello(w.publicKey)?.piVersion ??
-          null,
-      })),
+          null;
+        return {
+          publicKey: w.publicKey,
+          name: w.name,
+          code: w.code,
+          role: w.role,
+          status: w.status,
+          online: w.status === "approved" && hub.registry.workers.get(w.name)?.online === true,
+          piVersion,
+          piMismatch: piVersion !== null && !samePiVersion(piVersion, PI_VERSION),
+        };
+      }),
   });
   const announceWorkstations = () => hub.broadcast(workstationsOutput());
   const acceptWorker = (socket: ServerWebSocket<SocketData>, name: string, hello: Hello) => {

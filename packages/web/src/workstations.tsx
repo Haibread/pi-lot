@@ -17,6 +17,15 @@ import { Empty, SectionHead, StatusGlyph, Word } from "./ui.tsx";
 
 export type Decide = (publicKey: string, decision: "approve" | "reject" | "revoke") => void;
 
+function PiVersion({ workstation }: { workstation: ClientWorkstation }) {
+  return (
+    <span className={workstation.piMismatch ? "cell c-pi amber" : "cell c-pi"}>
+      {workstation.piVersion ?? "—"}
+      {workstation.piMismatch ? " ≠ hub" : ""}
+    </span>
+  );
+}
+
 function RevokeConfirm({
   workstation,
   sessions,
@@ -74,7 +83,7 @@ function WorkstationRows({
           <span className="cell c-nm">{workstation.name}</span>
           <span className="cell c-st amber">{status.word}</span>
           <span className="cell c-ro muted">—</span>
-          <span className="cell c-pi">{workstation.piVersion ?? "—"}</span>
+          <PiVersion workstation={workstation} />
           <span className="cell c-se r muted">—</span>
           <span className="cell c-sp r muted">—</span>
           <span className="cell c-ac">
@@ -94,7 +103,7 @@ function WorkstationRows({
           <span className="cell c-nm">{workstation.name}</span>
           <span className="cell c-st">{status.word}</span>
           <span className="cell c-ro">Dev</span>
-          <span className="cell c-pi">{workstation.piVersion ?? "—"}</span>
+          <PiVersion workstation={workstation} />
           <span className="cell c-se r">{on.length}</span>
           <span className="cell c-sp r">{spent}</span>
           <span className="cell c-ac">

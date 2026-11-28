@@ -30,6 +30,7 @@ export const ClientWorkstation = z.object({
   status: z.enum(["pending", "approved", "revoked"]),
   online: z.boolean(),
   piVersion: z.string().min(1).nullable(),
+  piMismatch: z.boolean(),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
 
