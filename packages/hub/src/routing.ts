@@ -17,6 +17,11 @@ export interface Started {
   skipped: string[];
 }
 
+// A session is active while it starts or runs a turn; one waiting for a message loads nothing.
+export function activeSessions(sessions: Iterable<SessionRecord>): SessionRecord[] {
+  return [...sessions].filter((s) => s.status === "starting" || s.status === "running");
+}
+
 // `@<workstation>` at the start of a message, then whitespace and the message itself.
 const DESIGNATION = /^@([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+([\s\S]*))?$/;
 
@@ -97,6 +102,10 @@ export class Router {
     if (workstation === undefined) {
       return { ok: false, error: "give a workstation with the cwd" };
     }
+    const overLimit = this.#sessionRefusal(workstation);
+    if (overLimit !== null) {
+      return { ok: false, error: overLimit };
+    }
     const result = this.registry.createSession({
       worker: workstation,
       cwd,
@@ -106,6 +115,20 @@ export class Router {
       baseBranch: project?.baseBranch,
     });
     return result.ok ? { ok: true, value: { session: result.value, skipped } } : result;
+  }
+
+  // The reason a session may not start on this workstation, written for the hub's LLM to relay.
+  #sessionRefusal(workstation: string): string | null {
+    const { perWorkstation, total } = this.budget.sessionLimits;
+    const active = activeSessions(this.registry.sessions.values());
+    if (total !== null && active.length >= total) {
+      return `${active.length} sessions are active, the limit is ${total}: wait for one to finish, or the owner raises sessions.total in hub.yaml and sends /reload`;
+    }
+    const here = active.filter((session) => session.worker === workstation).length;
+    if (perWorkstation !== null && here >= perWorkstation) {
+      return `${here} sessions are active on ${workstation}, the limit is ${perWorkstation}: wait for one to finish, start it on another workstation, or the owner raises sessions.perWorkstation in hub.yaml and sends /reload`;
+    }
+    return null;
   }
 
   sendToSession(sessionId: string, text: string): RegistryResult<SessionRecord> {

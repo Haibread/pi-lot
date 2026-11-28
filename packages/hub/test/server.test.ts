@@ -9,6 +9,7 @@ import {
   type ClientOutput,
   type WorkerEvent,
 } from "@pi-lot/protocol";
+import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
 import { loadIdentity, Worker } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
@@ -475,7 +476,7 @@ describe("hub server", () => {
   });
 
   test("an approval travels from the session to the browser and its answer back, past the LLM", async () => {
-    const { registry, script, prompts, signIn, connect, startWorker } = await startHub();
+    const { script, prompts, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
     await startWorker(repo);
@@ -601,6 +602,93 @@ describe("hub server", () => {
       requestId: approval.approval.requestId,
       outcome: "approved",
     });
+  }, 30_000);
+
+  test("a full queue to an offline workstation refuses new commands and warns the browsers", async () => {
+    const { registry, signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { worker } = await startWorker(repo);
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    await worker.stop();
+    await until(() => registry.workers.get("dev-1")?.online === false);
+
+    const send = registry.workers.get("dev-1")?.send;
+    const abort = { type: "session.abort", body: { sessionId: "s-none" } } as const;
+    for (let queued = 0; queued < DEFAULT_QUEUE_LIMIT; queued++) {
+      expect(send?.(abort)).toBe(true);
+    }
+    expect(send?.(abort)).toBe(false);
+    expect(registry.createSession({ worker: "dev-1", cwd: repo, prompt: "go" })).toEqual({
+      ok: false,
+      error: expect.stringContaining("is offline"),
+    });
+    await until(() =>
+      received.some((o) => o.type === "notice" && o.text.includes("queue to dev-1 is full")),
+    );
+    expect(received.filter((o) => o.type === "workstations").at(-1)).toMatchObject({
+      workstations: [{ name: "dev-1", outbound: DEFAULT_QUEUE_LIMIT }],
+    });
+  });
+
+  test("an approval pending when its worker restarts is withdrawn from the browsers", async () => {
+    const { hub, registry, script, signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { worker, relaunch } = await startWorker(repo);
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: repo,
+          prompt: "bash: git push origin fix:main",
+        }),
+      ),
+      fauxAssistantMessage("Started s-1."),
+    ]);
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
+    await until(() => received.some((o) => o.type === "approval"));
+    const approval = received.find((o) => o.type === "approval");
+    if (approval?.type !== "approval") {
+      throw new Error("no approval received");
+    }
+    const { requestId, commandHash } = approval.approval;
+    expect(hub.pendingApprovals()).toHaveLength(1);
+
+    await worker.stop();
+    await until(() => registry.workers.get("dev-1")?.online === false);
+    relaunch();
+    await until(() => registry.workers.get("dev-1")?.online === true, 15_000);
+
+    await until(() => received.some((o) => o.type === "approval.resolved"));
+    const resolved = received.find((o) => o.type === "approval.resolved");
+    expect(resolved).toMatchObject({
+      requestId,
+      outcome: expect.stringMatching(/cancelled|interrupted/),
+    });
+    expect(hub.pendingApprovals()).toEqual([]);
+
+    client.send(
+      JSON.stringify({
+        type: "approval.answer",
+        requestId,
+        commandHash,
+        decision: "approve",
+        scope: "once",
+      }),
+    );
+    await until(() =>
+      received.some((o) => o.type === "error" && o.text.includes("no longer pending")),
+    );
   }, 30_000);
 
   test("an event a workstation sends while the hub is down arrives once the hub is back", async () => {

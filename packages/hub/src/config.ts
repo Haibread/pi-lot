@@ -33,7 +33,12 @@ export type HubConfig = Omit<z.infer<typeof HubConfig>, "discordOwnerId" | "disc
   discord: { token: string; ownerId: string; channelIds: string[] } | null;
 };
 
+export function defaultStateDir(env: Record<string, string | undefined>): string {
+  return join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot");
+}
+
 export const USAGE = `Usage: pi-lot-hub [options]
+       pi-lot-hub status [--state-dir <dir>]
 
 Options (each one also reads the environment variable in brackets):
   --host <host>           Address to listen on (default: 127.0.0.1) [PI_LOT_HOST]
@@ -55,6 +60,9 @@ Options (each one also reads the environment variable in brackets):
                           Comma-separated server channels the hub answers in, besides
                           direct messages (default: none) [PI_LOT_DISCORD_CHANNEL_IDS]
   -h, --help              Show this help
+
+status prints the workstations, sessions, queue sizes and approvals of the running hub that
+keeps its database in the state directory.
 
 The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag.`;
 
@@ -111,11 +119,7 @@ export function loadHubConfig(
       /\/$/,
       "",
     ),
-    stateDir: resolve(
-      flag("state-dir") ??
-        env.PI_LOT_STATE_DIR ??
-        join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot"),
-    ),
+    stateDir: resolve(flag("state-dir") ?? env.PI_LOT_STATE_DIR ?? defaultStateDir(env)),
     configFile,
     memoryDir: resolve(flag("memory-dir") ?? env.PI_LOT_MEMORY_DIR ?? dirname(configFile)),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",

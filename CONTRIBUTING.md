@@ -57,6 +57,7 @@ Tests live in each package's `test/` directory and use `bun:test`. None needs a 
 
 - the hub's tests sign in with a software passkey ([`authenticator.ts`](packages/hub/test/authenticator.ts)) that builds real WebAuthn attestations and assertions, so the hub's verification runs unchanged;
 - the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension and reports tool calls, assistant text, a written file and context use as Pi does;
+- the server tests also break a link on purpose: a full queue to an offline workstation, and a worker that restarts with an approval pending ([`server.test.ts`](packages/hub/test/server.test.ts));
 - the Discord adapter's tests drive it through a fake gateway in place of discord.js ([`discord.test.ts`](packages/hub/test/discord.test.ts)), so no test reaches Discord or needs a bot token;
 - the worker tests that start the `pi` mise installs are skipped when no `pi` is on the `PATH`: one talks RPC to it, the others give it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer, and that a `pi -p` the session runs from `bash` loads it through the wrapper and asks as that session ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts));
 - the worker's session tests and the hub's memory tests create throwaway git repositories, so `git` must be installed.

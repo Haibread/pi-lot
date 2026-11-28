@@ -90,7 +90,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget and quiet hours. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits and quiet hours. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -115,24 +115,37 @@ projects:
 | `baseBranch`   | no       | Branch a session's worktree is cut from (default: the remote's default branch)                      |
 | `offline`      | no       | `fallback` (default) takes the next online workstation of the list; `refuse` only runs on the first |
 
-**Daily budget and quiet hours**
+**Daily budget, session limits and quiet hours**
 
 ```yaml
 timezone: Europe/Paris
 budget:
   daily: 20
+sessions:
+  perWorkstation: 3
+  total: 8
 quietHours:
   from: "22:00"
   to: "07:00"
 ```
 
-| Key            | Description                                                                                             |
-| -------------- | ------------------------------------------------------------------------------------------------------- |
-| `timezone`     | IANA zone the day and the quiet hours are read in; required with `budget` or `quietHours`               |
-| `budget.daily` | Dollars a day: once the day's spend reaches it, the hub refuses to start a session until local midnight |
-| `quietHours`   | `from` and `to`, `HH:MM`, 24-hour; the window may cross midnight                                        |
+| Key                       | Description                                                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `timezone`                | IANA zone the day and the quiet hours are read in; required with `budget` or `quietHours`               |
+| `budget.daily`            | Dollars a day: once the day's spend reaches it, the hub refuses to start a session until local midnight |
+| `sessions.perWorkstation` | Most sessions starting or running at once on one workstation                                            |
+| `sessions.total`          | Most sessions starting or running at once, over all workstations                                        |
+| `quietHours`              | `from` and `to`, `HH:MM`, 24-hour; the window may cross midnight                                        |
 
-The hub adds up what sessions cost per local day. Past the budget, `create_session` is refused by the hub's code with the reason, which the hub relays; messages to running sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
+The hub adds up what sessions cost per local day. Past the budget, or when the session limits are reached, `create_session` is refused by the hub's code with the reason, which the hub relays; a session waiting for a message does not count against the limits, and messages to sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
+
+**Status**
+
+```sh
+bun packages/hub/src/main.ts status
+```
+
+prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 

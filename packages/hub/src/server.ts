@@ -44,6 +44,8 @@ export interface ServerOptions {
   publicOrigin: string;
   workstations: Workstations;
   link: LinkStore;
+  // Filled with what each connected workstation says it still has queued for the hub.
+  inboundQueued?: Map<string, number>;
   development?: boolean;
 }
 
@@ -69,10 +71,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   // Connections from keys waiting for approval stay open, so an approval lets them in at once.
   const pendingSockets = new Map<string, ServerWebSocket<SocketData>>();
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
-  // What each connected workstation last said it still has queued for the hub.
-  const inboundQueued = new Map<string, number>();
-
   const { auth, publicOrigin, workstations, link } = options;
+  const inboundQueued = options.inboundQueued ?? new Map<string, number>();
   const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
     socket.send(encodeEnvelope(command.type, command.body));
   };

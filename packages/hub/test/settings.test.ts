@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SYSTEM_PROMPT } from "../src/agent.ts";
+import { NO_LIMITS } from "../src/budget.ts";
 import { loadSettings } from "../src/settings.ts";
 
 const dirs: string[] = [];
@@ -28,7 +29,7 @@ describe("loadSettings", () => {
       ok: true,
       settings: {
         projects: [],
-        limits: { timezone: null, dailyBudget: null, quietHours: null },
+        limits: NO_LIMITS,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
       },
@@ -116,6 +117,29 @@ describe("loadSettings", () => {
         },
       },
     });
+  });
+
+  test("reads the session limits, each one optional", () => {
+    const limits = (yaml: string) => {
+      const result = loadSettings(configDir({ "hub.yaml": yaml }));
+      return result.ok ? result.settings.limits.sessions : result.error;
+    };
+    expect(limits("sessions:\n  perWorkstation: 3\n  total: 8\n")).toEqual({
+      perWorkstation: 3,
+      total: 8,
+    });
+    expect(limits("sessions:\n  total: 8\n")).toEqual({ perWorkstation: null, total: 8 });
+  });
+
+  test("refuses session limits that are not positive whole numbers, or unknown keys", () => {
+    for (const yaml of [
+      "sessions:\n  total: 0\n",
+      "sessions:\n  perWorkstation: 1.5\n",
+      "sessions:\n  perWorkstation: -1\n",
+      "sessions:\n  perHour: 4\n",
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
   });
 
   test("refuses a budget or quiet hours without a zone, and values that make no sense", () => {

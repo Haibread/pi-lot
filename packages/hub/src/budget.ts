@@ -1,5 +1,5 @@
-// The owner's limits from `hub.yaml`: a daily budget the router enforces and quiet hours the
-// hub holds notices for, both read in one time zone, with the spend per day kept as dated deltas.
+// The owner's limits from `hub.yaml`: a daily budget and session limits the router enforces and
+// quiet hours the hub holds notices for, both read in one time zone, with the spend per day kept as dated deltas.
 import type { ClientBudget } from "@pi-lot/protocol";
 
 export interface QuietHours {
@@ -7,13 +7,25 @@ export interface QuietHours {
   to: string;
 }
 
+// Sessions starting or running, counted per workstation and over all of them; null is no limit.
+export interface SessionLimits {
+  perWorkstation: number | null;
+  total: number | null;
+}
+
 export interface Limits {
   timezone: string | null;
   dailyBudget: number | null;
   quietHours: QuietHours | null;
+  sessions: SessionLimits;
 }
 
-export const NO_LIMITS: Limits = { timezone: null, dailyBudget: null, quietHours: null };
+export const NO_LIMITS: Limits = {
+  timezone: null,
+  dailyBudget: null,
+  quietHours: null,
+  sessions: { perWorkstation: null, total: null },
+};
 
 export interface SpendLedger {
   addSpend(at: number, amount: number): void;
@@ -78,6 +90,10 @@ export class Budget {
 
   configure(limits: Limits): void {
     this.#limits = limits;
+  }
+
+  get sessionLimits(): SessionLimits {
+    return this.#limits.sessions;
   }
 
   record(amount: number): void {
