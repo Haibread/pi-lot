@@ -14,7 +14,7 @@ pi-lot is a hub you talk to from any channel. It answers simple requests itself 
 
 - **One hub, many workstations.** Each workstation runs a small worker service that opens an outbound connection to the hub: no VPN, no open port on the workstation.
 - **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages, and it never answers an approval.
-- **Sessions work in worktrees, and risky commands wait for you.** A session that can write gets a git worktree of its own, never your checkout; a push to a protected branch waits until you approve it in the web interface.
+- **Sessions work in worktrees, and risky commands wait for you.** A session that can write gets a git worktree of its own, never your checkout; a push to a protected branch waits until you approve it in the web interface or on Discord.
 - **Plain Pi.** The hub embeds the Pi SDK; workstations run the `pi` binary they already have.
 
 pi-lot serves one user per instance. It is not a multi-user service.
@@ -58,16 +58,19 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable             | Flag            | Required | Default                            | Description                                                                               |
-| -------------------- | --------------- | -------- | ---------------------------------- | ----------------------------------------------------------------------------------------- |
-| `PI_LOT_MODEL`       | `--model`       | yes      | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
-| `PI_LOT_HOST`        | `--host`        | no       | `127.0.0.1`                        | Address to listen on                                                                      |
-| `PI_LOT_PORT`        | `--port`        | no       | `8484`                             | Port to listen on                                                                         |
-| `PI_LOT_PUBLIC_URL`  | `--public-url`  | no       | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
-| `PI_LOT_STATE_DIR`   | `--state-dir`   | no       | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)       |
-| `PI_LOT_CONFIG_FILE` | `--config-file` | no       | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects; `RULES.md` in the same directory is the hub's system prompt           |
-| `PI_LOT_LOG_LEVEL`   | `--log-level`   | no       | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
-| `PI_LOT_LOG_FORMAT`  | `--log-format`  | no       | `text`                             | `text` (logfmt) or `json`                                                                 |
+| Variable                     | Flag                    | Required       | Default                            | Description                                                                                                  |
+| ---------------------------- | ----------------------- | -------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `PI_LOT_MODEL`               | `--model`               | yes            | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                                            |
+| `PI_LOT_HOST`                | `--host`                | no             | `127.0.0.1`                        | Address to listen on                                                                                         |
+| `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
+| `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
+| `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects; `RULES.md` in the same directory is the hub's system prompt                              |
+| `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
+| `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
+| `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                                  | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID` |
+| `PI_LOT_DISCORD_OWNER_ID`    | `--discord-owner-id`    | with the token | —                                  | Your Discord user id: the only user the bot answers                                                          |
+| `PI_LOT_DISCORD_CHANNEL_IDS` | `--discord-channel-ids` | no             | —                                  | Comma-separated server channel ids the bot answers you in, besides direct messages                           |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -151,9 +154,30 @@ Open <http://localhost:8484>, sign in, open **Chat** and ask something about a r
 
 Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
-A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves.
+A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
 
 **Overview** shows what needs you, the active sessions and what they spent; **Live** follows one session, with its last result, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
+
+### Discord
+
+The hub can answer you on Discord too, as a bot that connects out to Discord: the hub still needs no public address.
+
+1. In the [Discord developer portal](https://discord.com/developers/applications), create an application, then under **Bot** reset its token and turn on **Message Content Intent**.
+2. Under **OAuth2 → URL Generator**, tick the `bot` scope and the **View Channels**, **Send Messages**, **Attach Files** and **Read Message History** permissions, open the URL it gives and add the bot to a server of yours. A private server with only you in it keeps the bot's channels yours.
+3. In Discord, turn on **Settings → Advanced → Developer Mode**, then right-click your name and **Copy User ID**.
+4. Put the token in the hub's environment, typed at a prompt that does not echo it, so it stays out of your shell history (bash or zsh):
+
+```sh
+read -rs PI_LOT_DISCORD_TOKEN && export PI_LOT_DISCORD_TOKEN
+```
+
+5. Start the hub with your id:
+
+```sh
+bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5 --discord-owner-id <your user id>
+```
+
+Write to the bot in a direct message: it answers there. To use a server channel too, list its id (**Copy Channel ID**) in `PI_LOT_DISCORD_CHANNEL_IDS`; replies and approvals show to everyone who can read that channel. The bot ignores everyone else, and you in any other channel, without a reply. Session notices and approvals go to the channel you last wrote in; an approval raised while you were elsewhere shows when you next write there. An approval shows the command with a button per answer; a command too long for a Discord message is answered in the web interface.
 
 ## Contributing
 

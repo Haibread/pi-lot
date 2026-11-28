@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
 import { Auth } from "./auth.ts";
+import { DiscordChannel } from "./channels/discord.ts";
+import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
@@ -74,6 +76,17 @@ if (auth.setupToken !== null) {
   });
 }
 
+// A Discord that cannot be reached leaves the hub running for the web interface.
+const discord = config.discord
+  ? new DiscordChannel({
+      hub,
+      gateway: new DiscordJsGateway(config.discord.token),
+      ownerId: config.discord.ownerId,
+      channelIds: config.discord.channelIds,
+    })
+  : null;
+discord?.start().catch((error: unknown) => log.error("discord.start_failed", { error }));
+
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) {
@@ -83,6 +96,7 @@ async function shutdown(signal: string): Promise<void> {
   log.info("hub.stopping", { signal });
   await server.stop();
   await hub.idle();
+  await discord?.stop();
   agent.dispose();
   store.close();
   process.exit(0);

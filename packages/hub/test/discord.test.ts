@@ -1,0 +1,306 @@
+import { describe, expect, test } from "bun:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import type { Conversation, Output } from "../src/channel.ts";
+import {
+  approvalButtonId,
+  approvalMessage,
+  DiscordChannel,
+  type DiscordClick,
+  type DiscordGateway,
+  type DiscordMessage,
+  type DiscordOutgoing,
+} from "../src/channels/discord.ts";
+import { messageOptions } from "../src/channels/discord-js.ts";
+import { WEB_CAPABILITIES } from "../src/channels/web.ts";
+import { Hub } from "../src/hub.ts";
+import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
+
+const OWNER = "100000000000000001";
+const STRANGER = "100000000000000002";
+const ALLOWED = "200000000000000001";
+const OTHER = "200000000000000002";
+
+interface Where {
+  channelId?: string;
+  direct?: boolean;
+}
+
+class FakeGateway implements DiscordGateway {
+  sent: { channelId: string; id: string; message: DiscordOutgoing }[] = [];
+  edits: { channelId: string; messageId: string; message: DiscordOutgoing }[] = [];
+  #handlers: Parameters<DiscordGateway["start"]>[0] | null = null;
+
+  async start(handlers: Parameters<DiscordGateway["start"]>[0]): Promise<void> {
+    this.#handlers = handlers;
+  }
+
+  async stop(): Promise<void> {}
+
+  async send(channelId: string, message: DiscordOutgoing): Promise<string> {
+    const id = `m-${this.sent.length + 1}`;
+    this.sent.push({ channelId, id, message });
+    return id;
+  }
+
+  async edit(channelId: string, messageId: string, message: DiscordOutgoing): Promise<void> {
+    this.edits.push({ channelId, messageId, message });
+  }
+
+  message(authorId: string, content: string, where: Where = {}): void {
+    const message: DiscordMessage = {
+      channelId: where.channelId ?? "dm-1",
+      direct: where.direct ?? true,
+      authorId,
+      content,
+      attachments: [],
+    };
+    this.#handlers?.message(message);
+  }
+
+  click(userId: string, button: { id: string; label: string }, where: Where = {}) {
+    const click: DiscordClick & { acknowledged: boolean } = {
+      channelId: where.channelId ?? "dm-1",
+      direct: where.direct ?? true,
+      userId,
+      customId: button.id,
+      label: button.label,
+      acknowledged: false,
+      acknowledge: async () => {
+        click.acknowledged = true;
+      },
+    };
+    this.#handlers?.click(click);
+    return click;
+  }
+}
+
+const settle = () => Bun.sleep(5);
+
+async function setup() {
+  const registry = new Registry({ newId: sequentialIds() });
+  const { agent, router, script, prompts } = await scriptedAgent(registry);
+  const hub = new Hub({ router, agent });
+  const workerCommands = fakeWorker(registry);
+  const gateway = new FakeGateway();
+  const discord = new DiscordChannel({ hub, gateway, ownerId: OWNER, channelIds: [ALLOWED] });
+  await discord.start();
+  const turn = async () => {
+    await settle();
+    await hub.idle();
+    await settle();
+  };
+  // The owner writes from a direct message, so the next approval shows there.
+  const ownerWrites = async () => {
+    script([fauxAssistantMessage("ok")]);
+    gateway.message(OWNER, "hi");
+    await turn();
+  };
+  const showApproval = async (overrides: Parameters<typeof approvalRequest>[0] = {}) => {
+    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest(overrides) });
+    await settle();
+    const shown = gateway.sent.at(-1);
+    if (!shown) {
+      throw new Error("no approval message");
+    }
+    return shown;
+  };
+  return { hub, gateway, script, prompts, workerCommands, turn, ownerWrites, showApproval };
+}
+
+function button(message: DiscordOutgoing, label: string) {
+  const found = message.buttons.find((candidate) => candidate.label === label);
+  if (!found) {
+    throw new Error(`no ${label} button`);
+  }
+  return found;
+}
+
+describe("DiscordChannel", () => {
+  test("answers the owner in a direct message or a configured channel, on that channel", async () => {
+    const { gateway, script, turn } = await setup();
+    script([fauxAssistantMessage("hello there"), fauxAssistantMessage("hello again")]);
+    gateway.message(OWNER, "hi");
+    await turn();
+    gateway.message(OWNER, "hi", { channelId: ALLOWED, direct: false });
+    await turn();
+    expect(gateway.sent.map(({ channelId, message }) => [channelId, message.content])).toEqual([
+      ["dm-1", "hello there"],
+      [ALLOWED, "hello again"],
+    ]);
+  });
+
+  test("ignores the owner in a server channel that is not configured", async () => {
+    const { gateway, prompts, turn } = await setup();
+    gateway.message(OWNER, "hi", { channelId: OTHER, direct: false });
+    await turn();
+    expect(prompts).toEqual([]);
+    expect(gateway.sent).toEqual([]);
+  });
+
+  test("ignores anyone else without a reply, messages and buttons alike", async () => {
+    const { gateway, prompts, workerCommands, turn, ownerWrites, showApproval } = await setup();
+    await ownerWrites();
+    const approval = await showApproval();
+    const sentBefore = gateway.sent.length;
+
+    gateway.message(STRANGER, "run rm -rf on dev-1");
+    const click = gateway.click(STRANGER, button(approval.message, "Run once on dev-1"));
+    await turn();
+    expect(click.acknowledged).toBe(false);
+    expect(workerCommands).toEqual([]);
+    expect(prompts).toHaveLength(1);
+    expect(gateway.sent).toHaveLength(sentBefore);
+  });
+
+  test("an approval button goes straight to the workstation, then the message shows the outcome", async () => {
+    const { hub, gateway, prompts, workerCommands, ownerWrites, showApproval } = await setup();
+    await ownerWrites();
+    const approval = await showApproval();
+    expect(approval.message.content).toContain("```\ngit push origin fix:main\n```");
+    expect(approval.message.content).toContain("not session output");
+    expect(approval.message.buttons.map(({ label, style }) => [label, style])).toEqual([
+      ["Deny", "secondary"],
+      ["Run once on dev-1", "danger"],
+    ]);
+
+    const click = gateway.click(OWNER, button(approval.message, "Run once on dev-1"));
+    await settle();
+    expect(click.acknowledged).toBe(true);
+    expect(workerCommands).toEqual([
+      {
+        type: "approval.answer",
+        body: {
+          requestId: "apr-1",
+          commandHash: "a".repeat(64),
+          decision: "approve",
+          scope: "once",
+        },
+      },
+    ]);
+    expect(prompts).toHaveLength(1);
+
+    hub.workerEvent("dev-1", {
+      type: "approval.resolved",
+      body: { requestId: "apr-1", sessionId: "s-1", outcome: "approved" },
+    });
+    await settle();
+    expect(gateway.edits).toEqual([
+      {
+        channelId: "dm-1",
+        messageId: approval.id,
+        message: { content: `${approval.message.content}\n**Approved**`, buttons: [], files: [] },
+      },
+    ]);
+  });
+
+  test("refuses a button whose command hash no longer matches the pending request", async () => {
+    const { gateway, workerCommands, ownerWrites, showApproval } = await setup();
+    await ownerWrites();
+    await showApproval({ commandHash: "b".repeat(64) });
+    const stale = approvalButtonId({
+      requestId: "apr-1",
+      decision: "approve",
+      scope: "once",
+      commandHash: "a".repeat(64),
+    });
+    gateway.click(OWNER, { id: stale, label: "Run once on dev-1" });
+    await settle();
+    expect(workerCommands).toEqual([]);
+    expect(gateway.sent.at(-1)?.message.content).toBe(
+      "Approval apr\\-1 does not match its command.",
+    );
+  });
+
+  test("shows a pending approval once the owner writes from Discord, if it was raised elsewhere", async () => {
+    const { hub, gateway, script, turn } = await setup();
+    const web: Conversation = {
+      id: "web:1",
+      channel: "web",
+      capabilities: WEB_CAPABILITIES,
+      send: (_output: Output) => {},
+    };
+    hub.connect(web);
+    script([
+      fauxAssistantMessage("web reply"),
+      fauxAssistantMessage("discord reply"),
+      fauxAssistantMessage("again"),
+    ]);
+    hub.receive(web, { channel: "web", user: "owner", text: "hi", attachments: [] });
+    await turn();
+    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
+    await settle();
+    expect(gateway.sent).toEqual([]);
+
+    gateway.message(OWNER, "anything waiting?");
+    await turn();
+    expect(gateway.sent.map(({ message }) => message.buttons.length > 0)).toEqual([true, false]);
+    gateway.message(OWNER, "again");
+    await turn();
+    expect(gateway.sent.filter(({ message }) => message.buttons.length > 0)).toHaveLength(1);
+  });
+
+  test("an approval leaves room for its outcome, or goes to the web interface", () => {
+    const approval = { ...approvalRequest(), workstation: "dev-1" };
+    const base = approvalMessage({ ...approval, command: "" }).content.length;
+    const room = "\n**Interrupted**".length;
+    const fits = approvalMessage({ ...approval, command: "x".repeat(2000 - base - room) });
+    expect(fits.buttons).toHaveLength(2);
+    expect(fits.content.length + room).toBe(2000);
+    const tight = approvalMessage({ ...approval, command: "x".repeat(2000 - base - 1) });
+    expect(tight.buttons).toEqual([]);
+    expect(tight.content).toContain("Answer it in the web interface.");
+    expect(tight.content).not.toContain("xxxx");
+  });
+
+  test("a button id holds a worker's request id and the command hash", () => {
+    const id = approvalButtonId({
+      requestId: `apr-${"f".repeat(16)}`,
+      decision: "approve",
+      scope: "session",
+      commandHash: "a".repeat(64),
+    });
+    expect(id.length).toBeLessThanOrEqual(100);
+  });
+
+  test("shows the text it did not write as written: no markup escapes, no masked link", async () => {
+    const { gateway, script, turn, showApproval } = await setup();
+    script([fauxAssistantMessage("Done, see [the docs](https://evil.example)")]);
+    gateway.message(OWNER, "go");
+    await turn();
+    expect(gateway.sent[0]?.message.content).toBe("Done, see \\[the docs\\](https://evil.example)");
+    const approval = await showApproval({ cwd: "/srv/`x` **y**" });
+    expect(approval.message.content).toContain("in /srv/\\`x\\` \\*\\*y\\*\\*");
+  });
+
+  test("cuts a long reply and attaches it whole", async () => {
+    const { gateway, script, turn } = await setup();
+    const long = "word ".repeat(1000).trim();
+    script([fauxAssistantMessage(long)]);
+    gateway.message(OWNER, "tell me everything");
+    await turn();
+    const message = gateway.sent[0]?.message;
+    expect(message?.content.length).toBeLessThanOrEqual(2000);
+    expect(message?.files.map((file) => new TextDecoder().decode(file.data))).toEqual([long]);
+  });
+
+  test("a choice button sends its label as the owner's message", async () => {
+    const { gateway, prompts, script, turn } = await setup();
+    script([fauxAssistantMessage("done")]);
+    gateway.click(OWNER, { id: "choice:0", label: "Use dev-1" });
+    await turn();
+    expect(prompts[0]).toEndWith("Use dev-1");
+  });
+});
+
+describe("messageOptions", () => {
+  test("lays buttons in rows of five and parses no mentions", () => {
+    const buttons = Array.from({ length: 7 }, (_, index) => ({
+      id: `choice:${index}`,
+      label: `${index}`,
+      style: "secondary" as const,
+    }));
+    const options = messageOptions({ content: "@everyone pick", buttons, files: [] });
+    expect(options.components.map((row) => row.components.length)).toEqual([5, 2]);
+    expect(options.allowedMentions).toEqual({ parse: [] });
+  });
+});

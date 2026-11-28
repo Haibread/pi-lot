@@ -77,6 +77,7 @@ describe("Approvals", () => {
     const { approvals, ask, nextRequest } = setup();
     const decision = ask();
     const request = await nextRequest();
+    expect(request.requestId).toMatch(/^apr-[0-9a-f]{16}$/);
     approvals.answer({
       requestId: request.requestId,
       commandHash: "0".repeat(64),

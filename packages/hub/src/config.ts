@@ -19,8 +19,18 @@ export const HubConfig = z.object({
   configFile: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
+  discordOwnerId: z
+    .string()
+    .regex(/^\d{17,20}$/, "expected a Discord user id")
+    .optional(),
+  discordChannelIds: z
+    .array(z.string().regex(/^\d{17,20}$/, "expected Discord channel ids"))
+    .optional(),
 });
-export type HubConfig = z.infer<typeof HubConfig>;
+
+export type HubConfig = Omit<z.infer<typeof HubConfig>, "discordOwnerId" | "discordChannelIds"> & {
+  discord: { token: string; ownerId: string; channelIds: string[] } | null;
+};
 
 export const USAGE = `Usage: pi-lot-hub [options]
 
@@ -36,7 +46,14 @@ Options (each one also reads the environment variable in brackets):
                           (default: $XDG_CONFIG_HOME/pi-lot/hub.yaml) [PI_LOT_CONFIG_FILE]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
-  -h, --help              Show this help`;
+  --discord-owner-id <id> The only Discord user the hub answers; needs
+                          PI_LOT_DISCORD_TOKEN [PI_LOT_DISCORD_OWNER_ID]
+  --discord-channel-ids <ids>
+                          Comma-separated server channels the hub answers in, besides
+                          direct messages (default: none) [PI_LOT_DISCORD_CHANNEL_IDS]
+  -h, --help              Show this help
+
+The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag.`;
 
 export type ConfigResult =
   | { kind: "config"; config: HubConfig }
@@ -60,6 +77,8 @@ export function loadHubConfig(
         "config-file": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
+        "discord-owner-id": { type: "string" },
+        "discord-channel-ids": { type: "string" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -95,9 +114,35 @@ export function loadHubConfig(
     ),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
+    discordOwnerId: flag("discord-owner-id") ?? env.PI_LOT_DISCORD_OWNER_ID,
+    discordChannelIds: (flag("discord-channel-ids") ?? env.PI_LOT_DISCORD_CHANNEL_IDS)
+      ?.split(",")
+      .map((id) => id.trim())
+      .filter((id) => id !== ""),
   });
   if (!parsed.success) {
     return { kind: "error", message: z.prettifyError(parsed.error) };
   }
-  return { kind: "config", config: parsed.data };
+  // The token stays out of the schema, so no validation message can ever print it.
+  const token = env.PI_LOT_DISCORD_TOKEN ?? "";
+  const { discordOwnerId, discordChannelIds, ...rest } = parsed.data;
+  if (
+    (token === "") !== (discordOwnerId === undefined) ||
+    (token === "" && discordChannelIds !== undefined)
+  ) {
+    return {
+      kind: "error",
+      message:
+        "PI_LOT_DISCORD_TOKEN and PI_LOT_DISCORD_OWNER_ID are set together, or not at all; PI_LOT_DISCORD_CHANNEL_IDS needs both",
+    };
+  }
+  return {
+    kind: "config",
+    config: {
+      ...rest,
+      discord: discordOwnerId
+        ? { token, ownerId: discordOwnerId, channelIds: discordChannelIds ?? [] }
+        : null,
+    },
+  };
 }
