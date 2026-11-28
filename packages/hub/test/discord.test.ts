@@ -84,8 +84,8 @@ const settle = () => Bun.sleep(5);
 
 async function setup() {
   const registry = new Registry({ newId: sequentialIds() });
-  const { agent, router, script, prompts } = await scriptedAgent(registry);
-  const hub = new Hub({ router, agent });
+  const { agent, router, memory, script, prompts } = await scriptedAgent(registry);
+  const hub = new Hub({ router, agent, memory });
   const workerCommands = fakeWorker(registry);
   const gateway = new FakeGateway();
   const discord = new DiscordChannel({ hub, gateway, ownerId: OWNER, channelIds: [ALLOWED] });
@@ -319,8 +319,8 @@ describe("DiscordChannel", () => {
 describe("DiscordChannel.connect", () => {
   async function unreachable(failStarts: number) {
     const registry = new Registry({ newId: sequentialIds() });
-    const { agent, router } = await scriptedAgent(registry);
-    const hub = new Hub({ router, agent });
+    const { agent, router, memory } = await scriptedAgent(registry);
+    const hub = new Hub({ router, agent, memory });
     const gateway = new FakeGateway();
     gateway.failStarts = failStarts;
     const statuses: boolean[] = [];

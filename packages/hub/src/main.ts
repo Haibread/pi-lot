@@ -11,6 +11,7 @@ import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
+import { Memory } from "./memory.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
@@ -30,7 +31,14 @@ if (result.kind === "error") {
 const { config } = result;
 await configureLogging(config.logLevel, config.logFormat);
 
-const loaded = loadSettings(config.configFile);
+let memory: Memory;
+try {
+  memory = await Memory.open(config.memoryDir, { configFile: config.configFile });
+} catch (error) {
+  log.fatal("memory.unavailable", { dir: config.memoryDir, error });
+  process.exit(2);
+}
+const loaded = loadSettings(config.configFile, memory.dir);
 if (!loaded.ok) {
   log.fatal("config.invalid", { error: loaded.error });
   process.exit(2);
@@ -38,6 +46,7 @@ if (!loaded.ok) {
 const { settings } = loaded;
 log.info("config.loaded", {
   configFile: config.configFile,
+  memoryDir: memory.dir,
   projects: settings.projects.length,
   rulesFile: settings.rulesFile,
 });
@@ -57,8 +66,15 @@ const registry = new Registry({ persistence: store });
 const budget = new Budget(store);
 budget.configure(settings.limits);
 const router = new Router(registry, settings.projects, budget);
-const agent = await createHubAgent({ router, rules: settings.rules, cwd, modelRuntime, model });
-const hub = new Hub({ router, agent, configFile: config.configFile, history: store });
+const agent = await createHubAgent({
+  router,
+  memory,
+  rules: settings.rules,
+  cwd,
+  modelRuntime,
+  model,
+});
+const hub = new Hub({ router, agent, memory, configFile: config.configFile, history: store });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();

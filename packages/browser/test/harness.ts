@@ -30,7 +30,12 @@ export async function startTestHub() {
   probe.stop(true);
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
-  const hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
+  const hub = new Hub({
+    router: scripted.router,
+    agent: scripted.agent,
+    memory: scripted.memory,
+    history: store,
+  });
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
   const server = startServer({

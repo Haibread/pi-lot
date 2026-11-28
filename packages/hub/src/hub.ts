@@ -11,9 +11,11 @@ import type { Agent } from "./agent.ts";
 import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import { log } from "./log.ts";
+import type { Memory, MemoryEvent } from "./memory.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
 import { loadSettings } from "./settings.ts";
+import { untrusted } from "./untrusted.ts";
 
 interface Turn {
   conversation: Conversation;
@@ -39,15 +41,14 @@ export interface ConversationHistory {
   between(from: number, to: number): HistoryEntry[];
 }
 
+// `/rule accept <id>` or `/rule reject <id>`: the owner's answer to a proposed rule, read by
+// code. The LLM's tool only proposes; nothing else writes RULES.md.
+const RULE_COMMAND = /^\/rule(?:\s+(accept|reject)\s+([0-9a-f]{6}))?\s*$/i;
+
 interface PendingApproval {
   request: ApprovalRequest;
   worker: string;
   shownIn: Set<string>;
-}
-
-export function untrusted(source: string, text: string): string {
-  const escapeMarkup = (value: string) => value.replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-  return `<untrusted source="${escapeMarkup(source)}">\n${escapeMarkup(text)}\n</untrusted>`;
 }
 
 function unavailableText(channel: string): string {
@@ -56,6 +57,18 @@ function unavailableText(channel: string): string {
 
 function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
+}
+
+function memoryNotice(event: MemoryEvent): string {
+  if (event.type === "note") {
+    const name = event.project === null ? "its own note" : `the note on ${event.project}`;
+    return `The hub changed ${name} (commit ${event.commit}).`;
+  }
+  const quoted = event.text
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  return `The hub proposes adding a rule to RULES.md (${event.id}):\n${quoted}\nSend "/rule accept ${event.id}" to add it, or "/rule reject ${event.id}".`;
 }
 
 export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
@@ -73,6 +86,7 @@ export class Hub implements ChannelHub {
   readonly router: Router;
   readonly budget: Budget;
   #agent: Agent;
+  #memory: Memory;
   #configFile: string | undefined;
   #conversations = new Map<string, Conversation>();
   #lastActive: string | null = null;
@@ -94,6 +108,7 @@ export class Hub implements ChannelHub {
   constructor(options: {
     router: Router;
     agent: Agent;
+    memory: Memory;
     configFile?: string;
     history?: ConversationHistory;
   }) {
@@ -102,8 +117,12 @@ export class Hub implements ChannelHub {
     this.registry = options.router.registry;
     this.budget = options.router.budget;
     this.#agent = options.agent;
+    this.#memory = options.memory;
     this.#configFile = options.configFile;
     this.registry.onSpend((delta) => this.budget.record(delta));
+    // Notes and proposals come from a turn the owner started: they show with its reply, quiet
+    // hours or not.
+    this.#memory.onChange((event) => this.#send({ text: memoryNotice(event), to: "last" }));
     // A worker's hello saves every session it reports: one list per tick, not one per session.
     this.registry.onChange(() => {
       if (this.#sessionsDirty) {
@@ -460,15 +479,19 @@ export class Hub implements ChannelHub {
     }
   }
 
-  #compose(text: string): string {
+  async #compose(text: string): Promise<string> {
     const budget = this.budget.describe();
+    const notes = await this.#memory.excerpt([...this.router.projects], text);
+    const proposals = this.#memory.proposals();
     const state = [
       this.registry.describe(),
       this.router.describe(),
       ...(budget === null ? [] : [budget]),
       this.#describeApprovals(),
+      notes.summary,
+      `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.join(", ") : "none"}`,
     ];
-    const parts = [`<state>\n${state.join("\n")}\n</state>`];
+    const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
@@ -484,8 +507,11 @@ export class Hub implements ChannelHub {
     try {
       let turn = this.#queue.shift();
       while (turn) {
+        const rule = RULE_COMMAND.exec(turn.text.trim());
         if (turn.text.trim() === RELOAD_COMMAND) {
-          this.#reload(turn.conversation);
+          await this.#reload(turn.conversation);
+        } else if (rule) {
+          await this.#answerRule(turn.conversation, rule[1]?.toLowerCase(), rule[2]?.toLowerCase());
         } else {
           await this.#turn(turn);
         }
@@ -498,12 +524,15 @@ export class Hub implements ChannelHub {
   }
 
   // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
-  #reload(conversation: Conversation): void {
+  async #reload(conversation: Conversation): Promise<void> {
     if (this.#configFile === undefined) {
       conversation.send({ type: "error", text: "This hub has no configuration file to reload." });
       return;
     }
-    const result = loadSettings(this.#configFile);
+    await this.#memory.recordOwnerChanges().catch((error: unknown) => {
+      log.error("memory.owner_changes.failed", { error });
+    });
+    const result = loadSettings(this.#configFile, this.#memory.dir);
     if (!result.ok) {
       log.error("config.reload.failed", { error: result.error });
       conversation.send({
@@ -526,6 +555,42 @@ export class Hub implements ChannelHub {
     });
   }
 
+  async #answerRule(
+    conversation: Conversation,
+    answer: string | undefined,
+    id: string | undefined,
+  ): Promise<void> {
+    if (answer === undefined || id === undefined) {
+      const waiting = this.#memory.proposals();
+      conversation.send({
+        type: "notice",
+        text:
+          waiting.length > 0
+            ? `Rule proposals waiting: ${waiting.join(", ")}. Send "/rule accept <id>" or "/rule reject <id>".`
+            : "No rule proposal is waiting.",
+      });
+      return;
+    }
+    if (answer === "reject") {
+      if (!this.#memory.reject(id)) {
+        conversation.send({ type: "error", text: `No rule proposal ${id} is waiting.` });
+        return;
+      }
+      this.#pending.push(`The user rejected rule proposal ${id}.`);
+      conversation.send({ type: "notice", text: `Rejected rule ${id}; RULES.md is unchanged.` });
+      return;
+    }
+    const result = await this.#memory.accept(id);
+    if (!result.ok) {
+      conversation.send({ type: "error", text: result.error });
+      return;
+    }
+    this.#agent.setRules(result.value.rules);
+    this.#pending.push(`The user accepted rule proposal ${id}: it is now part of your rules.`);
+    const commit = result.value.commit === null ? "" : ` (commit ${result.value.commit})`;
+    conversation.send({ type: "notice", text: `Added rule ${id} to RULES.md${commit}.` });
+  }
+
   async #turn(turn: Turn): Promise<void> {
     const designation = parseDesignation(turn.text);
     if (designation !== null && !this.registry.workers.has(designation.workstation)) {
@@ -545,7 +610,7 @@ export class Hub implements ChannelHub {
     const started = performance.now();
     this.router.designate(designation?.workstation ?? null);
     try {
-      const reply = await this.#agent.ask(this.#compose(designation?.text ?? turn.text));
+      const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
       this.#record("reply", turn.conversation.channel, reply);
       turn.conversation.send({ type: "reply", text: reply });
       log.info("turn.done", {

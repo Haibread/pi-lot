@@ -1,5 +1,6 @@
-// What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget, quiet hours), and
-// `RULES.md` next to it as the hub agent's system prompt. Read at start-up and on `/reload`.
+// What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
+// quiet hours), and `RULES.md` in the memory directory as the hub agent's system prompt. Read at
+// start-up and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
@@ -7,8 +8,10 @@ import { z } from "zod";
 import { SYSTEM_PROMPT } from "./agent.ts";
 import { isTimezone, type Limits } from "./budget.ts";
 
+export const ProjectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
 export const Project = z.strictObject({
-  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+  name: ProjectName,
   description: z.string().min(1).optional(),
   keywords: z.array(z.string().min(1)).default([]),
   repository: z.string().min(1).optional(),
@@ -65,15 +68,14 @@ function readOptional(path: string): string | null {
   }
 }
 
-export function rulesPath(configFile: string): string {
-  return join(dirname(configFile), "RULES.md");
-}
-
 // A missing hub.yaml declares no project, and a missing RULES.md keeps the built-in prompt.
-export function loadSettings(configFile: string): SettingsResult {
+export function loadSettings(
+  configFile: string,
+  memoryDir: string = dirname(configFile),
+): SettingsResult {
   let yaml: string | null;
   let rules: string | null;
-  const rulesFile = rulesPath(configFile);
+  const rulesFile = join(memoryDir, "RULES.md");
   try {
     yaml = readOptional(configFile);
     rules = readOptional(rulesFile);
