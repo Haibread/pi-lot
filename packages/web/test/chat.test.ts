@@ -34,6 +34,23 @@ describe("chatReducer", () => {
   });
 });
 
+describe("budget", () => {
+  test("the hub's budget replaces the previous one", () => {
+    const budget = {
+      spent: 3.2,
+      daily: 20,
+      quietHours: { on: true, from: "22:00", to: "07:00" },
+      timezone: "Europe/Paris",
+    };
+    const state = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "budget", budget },
+    });
+    expect(state.budget).toEqual(budget);
+    expect(state.entries).toEqual([]);
+  });
+});
+
 describe("approvals", () => {
   const approval = {
     requestId: "apr-5d21",

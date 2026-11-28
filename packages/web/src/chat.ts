@@ -1,6 +1,7 @@
 import type {
   ApprovalOutcome,
   ClientApproval,
+  ClientBudget,
   ClientOutput,
   ClientSession,
   ClientWorkstation,
@@ -23,6 +24,7 @@ export interface ChatState {
   resolved: ResolvedApproval[];
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
+  budget: ClientBudget | null;
   waiting: number;
   connected: boolean;
   chatOpen: boolean;
@@ -41,6 +43,7 @@ export const initialChat: ChatState = {
   resolved: [],
   workstations: [],
   sessions: [],
+  budget: null,
   waiting: 0,
   connected: false,
   chatOpen: false,
@@ -101,6 +104,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, workstations: output.workstations };
         case "sessions":
           return { ...state, sessions: output.sessions };
+        case "budget":
+          return { ...state, budget: output.budget };
         case "approval":
           return {
             ...state,

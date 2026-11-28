@@ -6,6 +6,7 @@ import type {
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
 import type { Agent } from "./agent.ts";
+import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import { log } from "./log.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
@@ -19,6 +20,12 @@ interface Turn {
 
 export const RELOAD_COMMAND = "/reload";
 
+// A notice kept for the end of quiet hours, and who it goes to when they end.
+interface HeldNotice {
+  text: string;
+  to: "last" | "live" | "all";
+}
+
 interface PendingApproval {
   request: ApprovalRequest;
   worker: string;
@@ -30,11 +37,8 @@ export function untrusted(source: string, text: string): string {
   return `<untrusted source="${escapeMarkup(source)}">\n${escapeMarkup(text)}\n</untrusted>`;
 }
 
-function unavailableNotice(channel: string): Output {
-  return {
-    type: "notice",
-    text: `${channel} is unavailable: replies and approvals do not reach it until it reconnects.`,
-  };
+function unavailableText(channel: string): string {
+  return `${channel} is unavailable: replies and approvals do not reach it until it reconnects.`;
 }
 
 function sessionName(session: SessionRecord): string {
@@ -54,6 +58,7 @@ export function queueAlert(name: string, level: QueueLevel, size: number, limit:
 export class Hub implements ChannelHub {
   readonly registry: Registry;
   readonly router: Router;
+  readonly budget: Budget;
   #agent: Agent;
   #configFile: string | undefined;
   #conversations = new Map<string, Conversation>();
@@ -66,12 +71,16 @@ export class Hub implements ChannelHub {
   #markIdle: () => void = () => {};
   #sessionsDirty = false;
   #unavailable = new Set<string>();
+  #held: HeldNotice[] = [];
+  #quietShown = false;
 
   constructor(options: { router: Router; agent: Agent; configFile?: string }) {
     this.router = options.router;
     this.registry = options.router.registry;
+    this.budget = options.router.budget;
     this.#agent = options.agent;
     this.#configFile = options.configFile;
+    this.registry.onSpend((delta) => this.budget.record(delta));
     // A worker's hello saves every session it reports: one list per tick, not one per session.
     this.registry.onChange(() => {
       if (this.#sessionsDirty) {
@@ -80,12 +89,8 @@ export class Hub implements ChannelHub {
       this.#sessionsDirty = true;
       queueMicrotask(() => {
         this.#sessionsDirty = false;
-        const output = this.sessionsOutput();
-        for (const conversation of this.#conversations.values()) {
-          if (conversation.capabilities.live) {
-            conversation.send(output);
-          }
-        }
+        this.#toLive(this.sessionsOutput());
+        this.#toLive(this.#budgetOutput());
       });
     });
   }
@@ -105,14 +110,28 @@ export class Hub implements ChannelHub {
     };
   }
 
+  #toLive(output: Output): void {
+    for (const conversation of this.#conversations.values()) {
+      if (conversation.capabilities.live) {
+        conversation.send(output);
+      }
+    }
+  }
+
+  #budgetOutput(): Output {
+    this.#quietShown = this.budget.quiet();
+    return { type: "budget", budget: this.budget.status() };
+  }
+
   connect(conversation: Conversation): void {
     this.#conversations.set(conversation.id, conversation);
     if (!conversation.capabilities.live) {
       return;
     }
     conversation.send(this.sessionsOutput());
+    conversation.send(this.#budgetOutput());
     for (const channel of this.#unavailable) {
-      conversation.send(unavailableNotice(channel));
+      conversation.send({ type: "notice", text: unavailableText(channel) });
     }
     for (const pending of this.#approvals.values()) {
       this.#showApproval(conversation, pending);
@@ -129,14 +148,8 @@ export class Hub implements ChannelHub {
     } else {
       this.#unavailable.add(channel);
     }
-    const output: Output = available
-      ? { type: "notice", text: `${channel} is connected again.` }
-      : unavailableNotice(channel);
-    for (const conversation of this.#conversations.values()) {
-      if (conversation.capabilities.live) {
-        conversation.send(output);
-      }
-    }
+    const text = available ? `${channel} is connected again.` : unavailableText(channel);
+    this.#deliver({ text, to: "live" });
   }
 
   disconnect(id: string): void {
@@ -324,23 +337,65 @@ export class Hub implements ChannelHub {
 
   // A notice to every conversation, for what the owner must see wherever they are looking.
   alert(text: string): void {
-    for (const conversation of this.#conversations.values()) {
-      conversation.send({ type: "notice", text });
-    }
-    log.warning("alert", { text, conversations: this.#conversations.size });
+    this.#deliver({ text, to: "all" });
   }
 
   #notify(text: string): void {
+    this.#deliver({ text, to: "last" });
+  }
+
+  // During quiet hours a notice waits in memory for their end; approvals never come through
+  // here. A restart drops what waits.
+  #deliver(notice: HeldNotice): void {
+    if (this.budget.quiet()) {
+      this.#held.push(notice);
+      log.info("notice.held", { text: notice.text, held: this.#held.length });
+      return;
+    }
+    this.#send(notice);
+  }
+
+  #send({ text, to }: HeldNotice): void {
     const last = this.#last();
-    const targets = last ? [last] : [...this.#conversations.values()];
+    const targets =
+      to === "last" && last
+        ? [last]
+        : [...this.#conversations.values()].filter((c) => to !== "live" || c.capabilities.live);
     for (const conversation of targets) {
       conversation.send({ type: "notice", text });
     }
-    log.info("notice", { text, conversations: targets.length });
+    if (to === "all") {
+      log.warning("alert", { text, conversations: targets.length });
+    } else {
+      log.info("notice", { text, conversations: targets.length });
+    }
+  }
+
+  // Delivers what quiet hours held once they have ended, and tells the live conversations
+  // when they begin or end. Called on a timer and after a reload.
+  releaseNotices(): void {
+    if (this.budget.quiet()) {
+      if (!this.#quietShown) {
+        this.#toLive(this.#budgetOutput());
+      }
+      return;
+    }
+    if (this.#quietShown) {
+      this.#toLive(this.#budgetOutput());
+    }
+    for (const notice of this.#held.splice(0)) {
+      this.#send(notice);
+    }
   }
 
   #compose(text: string): string {
-    const state = [this.registry.describe(), this.router.describe(), this.#describeApprovals()];
+    const budget = this.budget.describe();
+    const state = [
+      this.registry.describe(),
+      this.router.describe(),
+      ...(budget === null ? [] : [budget]),
+      this.#describeApprovals(),
+    ];
     const parts = [`<state>\n${state.join("\n")}\n</state>`];
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
@@ -385,10 +440,13 @@ export class Hub implements ChannelHub {
       });
       return;
     }
-    const { projects, rules, rulesFile } = result.settings;
+    const { projects, limits, rules, rulesFile } = result.settings;
     this.router.setProjects(projects);
+    this.budget.configure(limits);
     this.#agent.setRules(rules);
     log.info("config.reloaded", { projects: projects.length, rulesFile });
+    this.#toLive(this.#budgetOutput());
+    this.releaseNotices();
     const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
     conversation.send({
       type: "notice",

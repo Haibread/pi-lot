@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { LinkStore } from "@pi-lot/protocol/link";
+import type { SpendLedger } from "./budget.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
 
 export type WorkstationStatus = "pending" | "approved" | "revoked";
@@ -53,10 +54,15 @@ const MIGRATIONS = [
      updated_at INTEGER NOT NULL
    );`,
   "ALTER TABLE sessions ADD COLUMN result TEXT;",
+  `CREATE TABLE spend (
+     at INTEGER NOT NULL,
+     amount REAL NOT NULL
+   );
+   CREATE INDEX spend_at ON spend (at);`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store implements SessionPersistence {
+export class Store implements SessionPersistence, SpendLedger {
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -118,6 +124,18 @@ export class Store implements SessionPersistence {
         session.result ?? null,
         Date.now(),
       );
+  }
+
+  addSpend(at: number, amount: number): void {
+    this.#db.query("INSERT INTO spend (at, amount) VALUES (?, ?)").run(at, amount);
+  }
+
+  spendSince(at: number): Array<{ at: number; amount: number }> {
+    return this.#db
+      .query<{ at: number; amount: number }, [number]>(
+        "SELECT at, amount FROM spend WHERE at >= ? ORDER BY at",
+      )
+      .all(at);
   }
 
   close(): void {

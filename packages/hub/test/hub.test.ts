@@ -24,8 +24,13 @@ function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
     capabilities,
     received,
     sessions,
-    send: (output) =>
-      output.type === "sessions" ? sessions.push(output.sessions) : received.push(output),
+    send: (output) => {
+      if (output.type === "sessions") {
+        sessions.push(output.sessions);
+      } else if (output.type !== "budget") {
+        received.push(output);
+      }
+    },
   };
 }
 

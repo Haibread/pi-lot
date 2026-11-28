@@ -433,6 +433,10 @@ pre,
   font-variant-numeric: tabular-nums;
 }
 
+.s-item.red b {
+  color: var(--red-text);
+}
+
 .s-item .s-word,
 .s-appr {
   position: absolute;
@@ -825,6 +829,10 @@ a.row:focus-visible {
   line-height: 28px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.spend-big .v.red {
+  color: var(--red-text);
 }
 
 .kv .row {
