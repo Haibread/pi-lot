@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -7,7 +7,7 @@ import type { ClientSession } from "@pi-lot/protocol";
 import { HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, queueAlert } from "../src/hub.ts";
+import { Hub, proposalNotice, queueAlert } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
 import { Store } from "../src/store.ts";
 import { untrusted } from "../src/untrusted.ts";
@@ -562,7 +562,7 @@ describe("notes and rules", () => {
     );
   });
 
-  test("a proposed rule changes RULES.md only when the owner accepts it, by command", async () => {
+  test("a proposed rule joins the rules only when the owner accepts it, by command", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
     writeFileSync(join(dir, "RULES.md"), "You route.\n");
     const { hub, script, prompts, agent } = await setup(join(dir, "hub.yaml"));
@@ -581,7 +581,7 @@ describe("notes and rules", () => {
     const text = notice?.type === "notice" ? notice.text : "";
     const id = /\(([0-9a-f]{6})\)/.exec(text)?.[1] ?? "";
     expect(text).toBe(
-      `The hub proposes adding a rule to RULES.md (${id}):\n> Answer in French.\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`,
+      `The hub proposes a rule (${id}):\n> Answer in French.\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`,
     );
     expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
     expect(agent.systemPrompt()).not.toContain("Answer in French.");
@@ -594,11 +594,12 @@ describe("notes and rules", () => {
       {
         type: "notice",
         text: expect.stringMatching(
-          new RegExp(`^Added rule ${id} to RULES.md \\(commit [0-9a-f]+\\)\\.$`),
+          new RegExp(`^Added rule ${id} to RULES.accepted.md \\(commit [0-9a-f]+\\)\\.$`),
         ),
       },
     ]);
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n\nAnswer in French.\n");
+    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
+    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Answer in French.\n");
     expect(agent.systemPrompt()).toContain("You route.\n\nAnswer in French.");
     expect(prompts).toHaveLength(1);
 
@@ -609,9 +610,21 @@ describe("notes and rules", () => {
     expect(prompts[1]).toContain("Rule proposals waiting for the user: none");
   });
 
-  test("the owner rejects a proposal or lists the waiting ones", async () => {
+  test("without RULES.md, an accepted rule follows the built-in prompt without copying it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
+    const { hub, memory, agent } = await setup(join(dir, "hub.yaml"));
+    const proposed = memory.propose("Be brief.");
+    const id = proposed.ok ? proposed.value : "";
+    say(hub, client(), `/rule accept ${id}`);
+    await hub.idle();
+    expect(agent.systemPrompt()).toContain(`${SYSTEM_PROMPT}\n\nBe brief.`);
+    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Be brief.\n");
+    expect(existsSync(join(dir, "RULES.md"))).toBe(false);
+  });
+
+  test("the owner rejects a proposal or lists the waiting ones in full", async () => {
     const { hub, memory, agent } = await setup();
-    const proposed = memory.propose("Never use read_only.");
+    const proposed = memory.propose("Never use read_only.\nAlways.");
     const id = proposed.ok ? proposed.value : "";
     const c = client();
     say(hub, c, "/rule");
@@ -619,13 +632,10 @@ describe("notes and rules", () => {
     say(hub, c, `/rule reject ${id}`);
     await hub.idle();
     expect(c.received).toEqual([
-      {
-        type: "notice",
-        text: `Rule proposals waiting: ${id}. Send "/rule accept <id>" or "/rule reject <id>".`,
-      },
+      { type: "notice", text: proposalNotice(id, "Never use read_only.\nAlways.") },
       { type: "queued", position: 1 },
       { type: "queued", position: 2 },
-      { type: "notice", text: `Rejected rule ${id}; RULES.md is unchanged.` },
+      { type: "notice", text: `Rejected rule ${id}; the rules are unchanged.` },
       { type: "error", text: `No rule proposal ${id} is waiting.` },
     ]);
     expect(agent.systemPrompt()).not.toContain("Never use read_only.");

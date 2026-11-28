@@ -14,7 +14,7 @@ import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
-import { loadSettings } from "./settings.ts";
+import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
 
 interface Turn {
@@ -59,16 +59,21 @@ function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
 }
 
+// The rule in full, every line quoted: the owner accepts exactly what this shows.
+export function proposalNotice(id: string, text: string): string {
+  const quoted = text
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  return `The hub proposes a rule (${id}):\n${quoted}\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`;
+}
+
 function memoryNotice(event: MemoryEvent): string {
   if (event.type === "note") {
     const name = event.project === null ? "its own note" : `the note on ${event.project}`;
     return `The hub changed ${name} (commit ${event.commit}).`;
   }
-  const quoted = event.text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `The hub proposes adding a rule to RULES.md (${event.id}):\n${quoted}\nSend "/rule accept ${event.id}" to add it, or "/rule reject ${event.id}".`;
+  return proposalNotice(event.id, event.text);
 }
 
 export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
@@ -489,7 +494,7 @@ export class Hub implements ChannelHub {
       ...(budget === null ? [] : [budget]),
       this.#describeApprovals(),
       notes.summary,
-      `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.join(", ") : "none"}`,
+      `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
     ];
     const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
     if (this.#pending.length > 0) {
@@ -562,13 +567,12 @@ export class Hub implements ChannelHub {
   ): Promise<void> {
     if (answer === undefined || id === undefined) {
       const waiting = this.#memory.proposals();
-      conversation.send({
-        type: "notice",
-        text:
-          waiting.length > 0
-            ? `Rule proposals waiting: ${waiting.join(", ")}. Send "/rule accept <id>" or "/rule reject <id>".`
-            : "No rule proposal is waiting.",
-      });
+      if (waiting.length === 0) {
+        conversation.send({ type: "notice", text: "No rule proposal is waiting." });
+      }
+      for (const proposal of waiting) {
+        conversation.send({ type: "notice", text: proposalNotice(proposal.id, proposal.text) });
+      }
       return;
     }
     if (answer === "reject") {
@@ -577,7 +581,7 @@ export class Hub implements ChannelHub {
         return;
       }
       this.#pending.push(`The user rejected rule proposal ${id}.`);
-      conversation.send({ type: "notice", text: `Rejected rule ${id}; RULES.md is unchanged.` });
+      conversation.send({ type: "notice", text: `Rejected rule ${id}; the rules are unchanged.` });
       return;
     }
     const result = await this.#memory.accept(id);
@@ -585,10 +589,22 @@ export class Hub implements ChannelHub {
       conversation.send({ type: "error", text: result.error });
       return;
     }
-    this.#agent.setRules(result.value.rules);
+    const commit = result.value === null ? "" : ` (commit ${result.value})`;
+    const rules = loadRules(this.#memory.dir);
+    if (!rules.ok) {
+      log.error("rules.load.failed", { error: rules.error });
+      conversation.send({
+        type: "error",
+        text: `Added rule ${id} to ${ACCEPTED_RULES_FILE}${commit}, but the rules could not be read; the previous ones stay until /reload.\n${rules.error}`,
+      });
+      return;
+    }
+    this.#agent.setRules(rules.value.rules);
     this.#pending.push(`The user accepted rule proposal ${id}: it is now part of your rules.`);
-    const commit = result.value.commit === null ? "" : ` (commit ${result.value.commit})`;
-    conversation.send({ type: "notice", text: `Added rule ${id} to RULES.md${commit}.` });
+    conversation.send({
+      type: "notice",
+      text: `Added rule ${id} to ${ACCEPTED_RULES_FILE}${commit}.`,
+    });
   }
 
   async #turn(turn: Turn): Promise<void> {

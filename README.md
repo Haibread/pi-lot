@@ -67,7 +67,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
 | `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, daily budget and quiet hours                                                             |
-| `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's `RULES.md` and notes, created when missing                                       |
+| `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
 | `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                                  | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID` |
@@ -88,7 +88,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
 | `PI_LOT_LOG_FORMAT`       | `--log-format`    | no       | `text`                             | Same as the hub                                                         |
 
-**Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `notes/`)
+**Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
 `hub.yaml` declares the projects the hub routes to, and optionally a daily budget and quiet hours. Without it, the hub knows no project and starts sessions in the directories it is given.
 
@@ -134,19 +134,19 @@ quietHours:
 
 The hub adds up what sessions cost per local day. Past the budget, `create_session` is refused by the hub's code with the reason, which the hub relays; messages to running sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
 
-`RULES.md`, in the memory directory, replaces the hub's built-in system prompt. Send `/reload` in the chat to read `hub.yaml` and `RULES.md` again: an invalid file is reported and the previous configuration stays.
+`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 
-The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes and `RULES.md` by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub` and without your global git configuration.
+The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes and both rule files by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor or filter the repository configures. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
 
-The hub never changes `RULES.md` on its own. When you ask for a lasting rule, it proposes the text, which you get word for word with an id:
+The hub never writes `RULES.md`, and adds a rule only when you accept it. When you ask for a lasting rule, it proposes the text, at most 400 characters, which you get word for word with an id:
 
 ```text
-The hub proposes adding a rule to RULES.md (3f9a1c):
+The hub proposes a rule (3f9a1c):
 > Answer in French.
 Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
 ```
 
-`/rule accept <id>` adds it at the end of `RULES.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` lists the waiting ones. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
+`/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
 

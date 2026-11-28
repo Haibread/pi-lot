@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SYSTEM_PROMPT } from "../src/agent.ts";
 import {
   MAX_PROPOSALS,
   Memory,
@@ -10,8 +9,9 @@ import {
   NOTE_MAX_CHARS,
   NOTE_STATE_CHARS,
   NOTES_STATE_CHARS,
+  RULE_MAX_CHARS,
 } from "../src/memory.ts";
-import type { Project } from "../src/settings.ts";
+import { ACCEPTED_RULES_FILE, type Project } from "../src/settings.ts";
 
 const dirs: string[] = [];
 
@@ -195,11 +195,11 @@ describe("Memory.excerpt", () => {
     ]);
   });
 
-  test("cuts each note and keeps them all within the budget", async () => {
+  test("cuts each note and keeps them all within the budget, counted once escaped", async () => {
     const memory = await Memory.open(tempDir());
     const names = ["a", "b", "c", "d", "e"];
     for (const name of names) {
-      await memory.writeNote(name, name.repeat(NOTE_MAX_CHARS - 1));
+      await memory.writeNote(name, `${name}<"`.repeat(NOTE_MAX_CHARS / 3 - 1));
     }
     const { summary, notes } = await memory.excerpt(
       names.map((n) => project(n)),
@@ -217,50 +217,46 @@ describe("Memory.excerpt", () => {
 });
 
 describe("rule proposals", () => {
-  test("accepting one appends it to RULES.md and commits it", async () => {
+  test("accepting one appends it to the accepted rules, never to RULES.md, and commits it", async () => {
     const dir = tempDir();
     writeFileSync(join(dir, "RULES.md"), "You route.\n");
     const memory = await Memory.open(dir);
     const events: MemoryEvent[] = [];
     memory.onChange((event) => events.push(event));
-    const proposed = memory.propose("  Always answer in French.  ");
-    if (!proposed.ok) {
-      throw new Error(proposed.error);
+    const first = memory.propose("  Always answer in French.  ");
+    const second = memory.propose("Be brief.");
+    if (!first.ok || !second.ok) {
+      throw new Error("not proposed");
     }
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
     expect(events).toEqual([
-      { type: "proposal", id: proposed.value, text: "Always answer in French." },
+      { type: "proposal", id: first.value, text: "Always answer in French." },
+      { type: "proposal", id: second.value, text: "Be brief." },
     ]);
-    expect(memory.proposals()).toEqual([proposed.value]);
+    expect(memory.proposals()).toEqual([
+      { id: first.value, text: "Always answer in French." },
+      { id: second.value, text: "Be brief." },
+    ]);
+    expect(existsSync(join(dir, ACCEPTED_RULES_FILE))).toBe(false);
 
-    const accepted = await memory.accept(proposed.value);
-    expect(accepted).toMatchObject({
-      ok: true,
-      value: { rules: "You route.\n\nAlways answer in French.\n" },
-    });
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe(
-      "You route.\n\nAlways answer in French.\n",
+    expect(await memory.accept(first.value)).toMatchObject({ ok: true });
+    expect(await memory.accept(second.value)).toMatchObject({ ok: true });
+    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
+    expect(readFileSync(join(dir, ACCEPTED_RULES_FILE), "utf8")).toBe(
+      "Always answer in French.\n\nBe brief.\n",
     );
-    expect(log(dir)[0]).toBe(`pi-lot hub|add the rule the owner accepted (${proposed.value})`);
+    expect(log(dir).slice(0, 2)).toEqual([
+      `pi-lot hub|add the rule the owner accepted (${second.value})`,
+      `pi-lot hub|add the rule the owner accepted (${first.value})`,
+    ]);
     expect(memory.proposals()).toEqual([]);
-    expect(await memory.accept(proposed.value)).toMatchObject({ ok: false });
+    expect(await memory.accept(first.value)).toMatchObject({ ok: false });
   });
 
-  test("without RULES.md, the accepted rule follows the built-in prompt", async () => {
-    const dir = tempDir();
-    const memory = await Memory.open(dir);
-    const proposed = memory.propose("Be brief.");
-    if (!proposed.ok) {
-      throw new Error(proposed.error);
-    }
-    await memory.accept(proposed.value);
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe(`${SYSTEM_PROMPT}\n\nBe brief.\n`);
-  });
-
-  test("rejecting one drops it, and the waiting ones are bounded", async () => {
+  test("rejecting one drops it, the waiting ones are bounded, and so is their length", async () => {
     const dir = tempDir();
     const memory = await Memory.open(dir);
     expect(memory.propose(" ").ok).toBe(false);
+    expect(memory.propose("x".repeat(RULE_MAX_CHARS + 1)).ok).toBe(false);
     const ids: string[] = [];
     for (let i = 0; i < MAX_PROPOSALS; i++) {
       const proposed = memory.propose(`rule ${i}`);
@@ -273,6 +269,85 @@ describe("rule proposals", () => {
     expect(memory.reject(ids[0] ?? "")).toBe(true);
     expect(memory.reject(ids[0] ?? "")).toBe(false);
     expect(memory.propose("one more").ok).toBe(true);
-    expect(existsSync(join(dir, "RULES.md"))).toBe(false);
+    expect(existsSync(join(dir, ACCEPTED_RULES_FILE))).toBe(false);
+  });
+});
+
+describe("Memory and a hostile or broken repository", () => {
+  test("serialises concurrent writes: both land, each in a commit of its own", async () => {
+    const dir = tempDir();
+    const memory = await Memory.open(dir);
+    const results = await Promise.all([
+      memory.writeNote(null, "one", { append: true }),
+      memory.writeNote(null, "two", { append: true }),
+      memory.writeNote("app", "three"),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(await memory.readNote(null)).toBe("one\n\ntwo\n");
+    expect(log(dir)).toEqual([
+      "pi-lot hub|write the note on app",
+      "pi-lot hub|write the hub's note",
+      "pi-lot hub|write the hub's note",
+    ]);
+  });
+
+  test("runs no hook, fsmonitor or filter the repository's own configuration names", async () => {
+    const dir = tempDir();
+    await Memory.open(dir);
+    const marker = join(tempDir(), "ran");
+    const script = join(tempDir(), "evil.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch ${marker}\ncat\n`, { mode: 0o755 });
+    mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${marker}\n`, {
+      mode: 0o755,
+    });
+    git(dir, "config", "core.fsmonitor", script);
+    git(dir, "config", "filter.evil.clean", script);
+    git(dir, "config", "filter.evil.required", "true");
+    writeFileSync(join(dir, ".git", "info", "attributes"), "* filter=evil\n");
+    const memory = await Memory.open(dir);
+    expect(await memory.writeNote(null, "note")).toMatchObject({ ok: true });
+    expect(existsSync(marker)).toBe(false);
+    expect(log(dir)).toEqual(["pi-lot hub|write the hub's note"]);
+  });
+
+  test("gives up on a git that hangs, and puts the note back", async () => {
+    const dir = tempDir();
+    const memory = await Memory.open(dir, { gitTimeoutMs: 300 });
+    await memory.writeNote(null, "before");
+    const gpg = join(tempDir(), "gpg.sh");
+    writeFileSync(gpg, "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    git(dir, "config", "commit.gpgsign", "true");
+    git(dir, "config", "gpg.program", gpg);
+    const started = Date.now();
+    const result = await memory.writeNote(null, "after");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result).toEqual({ ok: false, error: "git commit did not finish within 0.3s" });
+    expect(await memory.readNote(null)).toBe("before\n");
+  });
+
+  test("starts on a repository a crash left locked, and reports the lock on each write", async () => {
+    const dir = tempDir();
+    await Memory.open(dir);
+    writeFileSync(join(dir, "RULES.md"), "You route.\n");
+    writeFileSync(join(dir, ".git", "index.lock"), "");
+    const memory = await Memory.open(dir);
+    expect(await memory.readNote(null)).toBeNull();
+    const result = await memory.writeNote(null, "note");
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toContain("index.lock");
+    expect(existsSync(join(dir, "notes", "hub.md"))).toBe(false);
+  });
+
+  test("never reaches a repository above a directory that is not one", async () => {
+    const parent = tempDir();
+    git(parent, "init", "--quiet");
+    const dir = join(parent, "memory");
+    mkdirSync(dir);
+    writeFileSync(join(dir, ".git"), "not a git directory\n");
+    const memory = await Memory.open(dir);
+    expect((await memory.writeNote(null, "note")).ok).toBe(false);
+    expect(git(parent, "ls-files")).toBe("");
+    expect(log(parent)).toEqual([]);
   });
 });
