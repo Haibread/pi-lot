@@ -275,6 +275,30 @@ describe("the web interface in a real browser", () => {
     await page.getByText("No policy change waits for dev-4.").waitFor();
   });
 
+  test("a widening change the agent proposes waits on Overview and applies after the owner's passkey", async () => {
+    const proposed = hub.hub.proposals.propose({ kind: "terminal.create", name: "laptop-work" });
+    if (!proposed.ok) {
+      throw new Error(proposed.error);
+    }
+    await page.evaluate(`location.hash = "overview"`);
+    await page
+      .getByRole("link", { name: /Create a terminal token named laptop-work/ })
+      .first()
+      .click();
+    await page.getByText("whoever holds the token follows and messages your sessions").waitFor();
+    const terminals = () => hub.store.terminals().filter((t) => t.name === "laptop-work");
+    expect(terminals()).toEqual([]);
+    await page.getByRole("button", { name: "Apply with your passkey" }).click();
+    await page.getByText(/^pilot_t_/).waitFor();
+    expect(terminals()).toHaveLength(1);
+    await page.getByRole("button", { name: "Done" }).click();
+    await page.getByText("Applied.").waitFor();
+    expect(await page.getByText(/^pilot_t_/).count()).toBe(0);
+    for (const terminal of terminals()) {
+      hub.terminals.revoke(terminal.id);
+    }
+  });
+
   test("a request left waiting for an offline workstation shows on Overview and is cancelled there", async () => {
     const { identity, worker } = hub.startWorker("dev-3", repo);
     await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
