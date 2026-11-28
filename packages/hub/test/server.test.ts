@@ -303,8 +303,9 @@ describe("hub server", () => {
           o.workstations.some((w) => w.piVersion === "0.0.1" && w.piMismatch),
       ),
     );
-    const notice = received.find((o) => o.type === "notice");
-    expect(notice).toMatchObject({ text: expect.stringContaining("dev-1 runs Pi 0.0.1") });
+    await until(() =>
+      received.some((o) => o.type === "notice" && o.text.includes("dev-1 runs Pi 0.0.1")),
+    );
   });
 
   test("routes a chat message to a worker session and announces its end", async () => {

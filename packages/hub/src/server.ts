@@ -6,8 +6,8 @@ import {
   parseWorkerEvent,
   type WorkerEvent,
 } from "@pi-lot/protocol";
-import { samePiVersion } from "@pi-lot/protocol/pi";
 import { CONTROL_TYPES, encodeEnvelope, type LinkStore } from "@pi-lot/protocol/link";
+import { samePiVersion } from "@pi-lot/protocol/pi";
 import index from "@pi-lot/web/index.html";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Server, ServerWebSocket } from "bun";
@@ -137,6 +137,16 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     }
     for (const session of lost) {
       hub.announce(`Session ${session.sessionId} on ${name} is lost: ${name} no longer has it.`);
+    }
+    if (!samePiVersion(hello.piVersion, PI_VERSION)) {
+      log.warning("worker.pi_version_mismatch", {
+        worker: name,
+        piVersion: hello.piVersion,
+        expected: PI_VERSION,
+      });
+      hub.announce(
+        `${name} runs Pi ${hello.piVersion}, the hub is built for Pi ${PI_VERSION}: sessions there may misbehave.`,
+      );
     }
     announceWorkstations();
     log.info("worker.connected", {
