@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { constants, mkdirSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import {
   CHANGES_MAX_FILES,
@@ -8,8 +9,37 @@ import {
 } from "@pi-lot/protocol";
 import { log } from "./log.ts";
 
-export async function git(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
-  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+// A session can edit its repository's config, hooks and attributes without an approval, so
+// nothing git runs for the worker may start a program they name: no fsmonitor, no hook, and
+// (see `filterOverrides`) no clean, smudge or process filter. Textconv and external diff
+// drivers never apply to `--numstat`.
+const SAFE_CONFIG: Record<string, string> = {
+  "core.fsmonitor": "false",
+  "core.hooksPath": "/dev/null",
+};
+
+// Passed as GIT_CONFIG_* variables, not `-c`, so a key holding "=" cannot be misparsed.
+function configEnv(config: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(config);
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+export async function git(
+  cwd: string,
+  args: string[],
+  config: Record<string, string> = {},
+): Promise<{ ok: boolean; stdout: string }> {
+  const proc = Bun.spawn(["git", ...args], {
+    cwd,
+    env: { ...process.env, ...configEnv({ ...SAFE_CONFIG, ...config }) },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -19,6 +49,27 @@ export async function git(cwd: string, args: string[]): Promise<{ ok: boolean; s
     log.debug("git.failed", { cwd, args, code, stderr: stderr.trim() });
   }
   return { ok: code === 0, stdout: stdout.trim() };
+}
+
+// Every filter driver the config declares, its programs replaced by `false`: git then warns
+// and uses the content unfiltered instead of running what the session put there.
+async function filterOverrides(cwd: string): Promise<Record<string, string>> {
+  const listed = await git(cwd, ["config", "-z", "--name-only", "--get-regexp", "^filter\\."]);
+  const drivers = new Set<string>();
+  for (const name of listed.stdout.split("\0")) {
+    const last = name.lastIndexOf(".");
+    if (last > "filter.".length) {
+      drivers.add(name.slice("filter.".length, last));
+    }
+  }
+  const overrides: Record<string, string> = {};
+  for (const driver of drivers) {
+    for (const key of ["clean", "smudge", "process"]) {
+      overrides[`filter.${driver}.${key}`] = "false";
+    }
+    overrides[`filter.${driver}.required`] = "false";
+  }
+  return overrides;
 }
 
 export async function repoRoot(cwd: string): Promise<string | null> {
@@ -71,7 +122,11 @@ export async function createWorktree(options: {
   const path = join(options.root, basename(top), options.sessionId);
   const branch = `pi-lot/${options.sessionId}`;
   mkdirSync(dirname(path), { recursive: true });
-  const added = await git(top, ["worktree", "add", "-b", branch, path, base]);
+  const added = await git(
+    top,
+    ["worktree", "add", "-b", branch, path, base],
+    await filterOverrides(top),
+  );
   if (!added.ok) {
     throw new Error("git worktree add failed");
   }
@@ -85,13 +140,33 @@ const COUNTED_MAX_BYTES = 1 << 20;
 
 const PATH_MAX_CHARS = 1024;
 
-async function untrackedChange(top: string, name: string): Promise<FileChange> {
-  const file = Bun.file(join(top, name));
-  const path = truncateExcerpt(name, PATH_MAX_CHARS);
-  if (file.size > COUNTED_MAX_BYTES) {
-    return { path, added: null, removed: null };
+// Reads a regular file only, never through a symbolic link, so a session cannot point the
+// count at a FIFO, a device or a large file elsewhere; checked on the open descriptor, so the
+// file cannot be swapped between the check and the read.
+export async function regularFileBytes(path: string): Promise<Uint8Array | null> {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch(() => null);
+  if (handle === null) {
+    return null;
   }
-  const bytes = await file.bytes().catch(() => null);
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile() || stats.size > COUNTED_MAX_BYTES) {
+      return null;
+    }
+    const bytes = new Uint8Array(stats.size);
+    const { bytesRead } = await handle.read(bytes, 0, stats.size, 0);
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function untrackedChange(top: string, name: string): Promise<FileChange> {
+  const path = truncateExcerpt(name, PATH_MAX_CHARS);
+  const bytes = await regularFileBytes(join(top, name)).catch(() => null);
   if (bytes === null || bytes.includes(0)) {
     return { path, added: null, removed: null };
   }
@@ -112,7 +187,11 @@ export async function changedFiles(cwd: string, base: string): Promise<Changes |
   if (top === null) {
     return null;
   }
-  const diff = await git(top, ["diff", "--numstat", "--no-renames", "-z", base]);
+  const diff = await git(
+    top,
+    ["diff", "--numstat", "--no-renames", "-z", base],
+    await filterOverrides(top),
+  );
   const untracked = await git(top, ["ls-files", "--others", "--exclude-standard", "-z"]);
   if (!diff.ok || !untracked.ok) {
     return null;

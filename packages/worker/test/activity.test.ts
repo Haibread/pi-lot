@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
@@ -11,7 +20,7 @@ import {
   SessionActivity,
 } from "../src/activity.ts";
 import { READ_ONLY_TOOLS } from "../src/sessions.ts";
-import { changedFiles, git } from "../src/worktrees.ts";
+import { changedFiles, createWorktree, git, regularFileBytes } from "../src/worktrees.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -147,7 +156,92 @@ describe("what a tool call shows", () => {
   });
 });
 
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+
+function gitRepo(): { repo: string; run: (...args: string[]) => void } {
+  const repo = mkdtempSync(join(tmpdir(), "pi-lot-changes-"));
+  dirs.push(repo);
+  const run = (...args: string[]) => {
+    Bun.spawnSync(["git", ...args], { cwd: repo, env: GIT_ENV });
+  };
+  run("init", "-q", "-b", "main");
+  run("commit", "-q", "--allow-empty", "-m", "init");
+  return { repo, run };
+}
+
 describe("changedFiles", () => {
+  test("never reads through a link, nor a file past the size it counts", async () => {
+    const { repo } = gitRepo();
+    const outside = mkdtempSync(join(tmpdir(), "pi-lot-outside-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "big"), "x\n".repeat(1 << 20));
+    symlinkSync("/dev/zero", join(repo, "zero"));
+    symlinkSync(join(outside, "big"), join(repo, "big-link"));
+    writeFileSync(join(repo, "big-here"), "x\n".repeat(1 << 20));
+    const changes = await changedFiles(repo, "HEAD");
+    expect(changes?.files).toEqual([
+      { path: "big-here", added: null, removed: null },
+      { path: "big-link", added: null, removed: null },
+      { path: "zero", added: null, removed: null },
+    ]);
+  });
+
+  test("reads a regular file only, so a file swapped for a FIFO or a device is not read", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-special-"));
+    dirs.push(dir);
+    Bun.spawnSync(["mkfifo", join(dir, "fifo")]);
+    symlinkSync(join(dir, "plain"), join(dir, "link"));
+    writeFileSync(join(dir, "plain"), "a\n");
+    expect(await regularFileBytes(join(dir, "fifo"))).toBeNull();
+    expect(await regularFileBytes("/dev/zero")).toBeNull();
+    expect(await regularFileBytes(join(dir, "link"))).toBeNull();
+    expect(await regularFileBytes(join(dir, "plain"))).toEqual(new TextEncoder().encode("a\n"));
+  });
+
+  test("runs no hook, fsmonitor or filter the repository's config names", async () => {
+    const { repo, run } = gitRepo();
+    const marks = mkdtempSync(join(tmpdir(), "pi-lot-marks-"));
+    dirs.push(marks);
+    const mark = (name: string) => `sh -c 'touch ${marks}/${name}; cat'`;
+    writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n*.md filter=proc\n");
+    writeFileSync(join(repo, "a.txt"), "one\n");
+    writeFileSync(join(repo, "b.md"), "one\n");
+    run("add", ".");
+    run("commit", "-q", "-m", "files");
+    run("config", "filter.evil.clean", mark("clean"));
+    run("config", "filter.evil.smudge", mark("smudge"));
+    run("config", "filter.evil.required", "true");
+    run("config", "filter.proc.process", mark("process"));
+    run("config", "core.fsmonitor", mark("fsmonitor"));
+    for (const hook of ["post-checkout", "reference-transaction"]) {
+      const file = join(repo, ".git", "hooks", hook);
+      mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+      writeFileSync(file, `#!/bin/sh\ntouch ${marks}/${hook}\n`);
+      chmodSync(file, 0o755);
+    }
+
+    const worktree = await createWorktree({
+      cwd: repo,
+      root: join(repo, ".worktrees"),
+      sessionId: "s1",
+    });
+    expect(worktree).not.toBeNull();
+    const path = worktree?.path ?? "";
+    writeFileSync(join(path, "a.txt"), "one\ntwo\n");
+    expect(await changedFiles(path, worktree?.commit ?? "")).toEqual({
+      files: [{ path: "a.txt", added: 1, removed: 0 }],
+      total: 1,
+    });
+    expect(existsSync(join(path, "b.md"))).toBe(true);
+    expect(readdirSync(marks)).toEqual([]);
+  });
+
   test("counts committed, modified, untracked and binary files since the base", async () => {
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-changes-"));
     dirs.push(repo);

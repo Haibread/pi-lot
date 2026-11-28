@@ -207,6 +207,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - A worker never starts a session outside its allowed directories, whatever the hub sends.
 - A writing session in a git repository runs in its own worktree, never in the directory the hub named.
 - A session's activity reaches the browsers that follow the session, as text, and never the hub's LLM.
+- The worker's own git commands run no program a repository's config names (hook, fsmonitor, clean, smudge or process filter), since a session edits that config without an approval; counting a changed file reads a regular file only, never through a symbolic link.
 - Every message crossing a WebSocket is validated against its schema before it is acted on.
 - A worker connection is acted on only after its hello is signed for that connection's challenge by a key the owner approved.
 - The Pi version is the same for the hub's SDK and the workers' `pi`: Pi's RPC protocol changes between releases. Workers report theirs in `worker.hello`. The reference is the installed `@earendil-works/pi-coding-agent` version, read by [`pinnedPiVersion`](packages/protocol/src/pi.ts). A worker logs a warning at start when `pi --version` differs. The hub logs one, tells the browsers with a notice, and marks the workstation in the list when a connecting worker reports another version.
