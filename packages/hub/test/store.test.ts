@@ -93,6 +93,8 @@ describe("archive", () => {
     db.run(`DROP TRIGGER messages_fts_insert; DROP TRIGGER messages_fts_delete;
             DROP TRIGGER results_fts_insert; DROP TRIGGER results_fts_delete;
             DROP TABLE messages_fts; DROP TABLE results_fts; DROP TABLE results;
+            ALTER TABLE passkeys DROP COLUMN last_used_at;
+            ALTER TABLE web_sessions DROP COLUMN passkey_id;
             PRAGMA user_version = 6;`);
     db.run(
       "INSERT INTO messages (at, kind, channel, text) VALUES (10, 'user', 'web', 'kept cobalt')",
@@ -102,5 +104,47 @@ describe("archive", () => {
     expect(store.search('"cobalt"', 10).map((hit) => hit.text)).toEqual(["kept cobalt"]);
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("passkeys", () => {
+  test("a session opened before passkeys were recorded stays valid after the upgrade", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
+    const path = join(dir, "hub.db");
+    new Store(path).close();
+    const db = new Database(path);
+    db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
+            ALTER TABLE web_sessions DROP COLUMN passkey_id;
+            PRAGMA user_version = 7;`);
+    db.query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)").run(
+      "old",
+      Date.now() + 60_000,
+    );
+    db.close();
+    const store = new Store(path);
+    expect(store.webSession("old")).toEqual({ passkeyId: null });
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("removing a passkey removes the sessions it opened, and keeps the last one", () => {
+    const store = new Store(":memory:");
+    const passkey = (id: string) => ({
+      id,
+      publicKey: new Uint8Array(1),
+      counter: 0,
+      transports: [],
+    });
+    store.addPasskey(passkey("a"));
+    expect(store.removePasskey("a")).toBe("last");
+    store.addPasskey(passkey("b"));
+    store.addWebSession("by-a", Date.now() + 60_000, "a");
+    store.addWebSession("by-b", Date.now() + 60_000, "b");
+    expect(store.removePasskey("c")).toBe("unknown");
+    expect(store.removePasskey("a")).toBe("removed");
+    expect(store.webSession("by-a")).toBeUndefined();
+    expect(store.webSession("by-b")).toEqual({ passkeyId: "b" });
+    expect(store.passkeys().map((p) => p.id)).toEqual(["b"]);
+    store.close();
   });
 });

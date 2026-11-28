@@ -13,7 +13,7 @@ import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
 import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
-import { CLOSE_INVALID, startServer } from "../src/server.ts";
+import { CLOSE_INVALID, CLOSE_SIGNED_OUT, startServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { Workstations } from "../src/workstations.ts";
 import { SoftPasskey } from "./authenticator.ts";
@@ -83,12 +83,14 @@ async function startHub() {
       headers: { Origin: origin, "Content-Type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
+  const passkeys: SoftPasskey[] = [];
   // Registers a software passkey through the real HTTP routes and returns the session cookie.
   const signIn = async (): Promise<string> => {
     const setupToken = auth.setupToken ?? "";
     const optionsResponse = await post("/auth/register/options", { setupToken });
     const options = (await optionsResponse.json()) as { challenge: string };
     const passkey = new SoftPasskey(origin);
+    passkeys.push(passkey);
     const response = await post("/auth/register", {
       setupToken,
       response: passkey.register(options),
@@ -153,6 +155,7 @@ async function startHub() {
     origin,
     post,
     signIn,
+    passkeys,
     connect,
     workstations,
     startWorker,
@@ -162,6 +165,9 @@ async function startHub() {
     ...scripted,
   };
 }
+
+const ceremony = async (response: Promise<Response>) =>
+  (await (await response).json()) as { challenge: string };
 
 function until(check: () => boolean, timeoutMs = 5000): Promise<void> {
   const started = Date.now();
@@ -220,6 +226,101 @@ describe("hub server", () => {
     const cookie = await signIn();
     expect(await state(cookie)).toEqual({ registered: true, authenticated: true });
     expect(await state()).toEqual({ registered: true, authenticated: false });
+  });
+
+  test("a signed-in browser confirms with its passkey, then adds and removes another", async () => {
+    const { server, origin, post, signIn, passkeys } = await startHub();
+    const cookie = await signIn();
+    const first = passkeys[0] as SoftPasskey;
+    const asOwner = { Cookie: cookie };
+    const list = async () =>
+      (await (
+        await fetch(new URL("/auth/passkeys", server.url), { headers: asOwner })
+      ).json()) as Array<{ id: string; current: boolean }>;
+    expect((await fetch(new URL("/auth/passkeys", server.url))).status).toBe(401);
+    expect((await post("/auth/passkeys/options", {}, asOwner)).status).toBe(403);
+
+    const confirmOptions = await ceremony(post("/auth/confirm/options", {}, asOwner));
+    const confirmed = await post(
+      "/auth/confirm",
+      { response: first.authenticate(confirmOptions) },
+      asOwner,
+    );
+    expect(confirmed.status).toBe(204);
+    const addOptions = await ceremony(post("/auth/passkeys/options", {}, asOwner));
+    const second = new SoftPasskey(origin);
+    expect(
+      (await post("/auth/passkeys", { response: second.register(addOptions) }, asOwner)).status,
+    ).toBe(204);
+    expect((await list()).map((p) => [p.id, p.current])).toEqual([
+      [first.id, true],
+      [second.id, false],
+    ]);
+
+    const remove = (id: string, headers: Record<string, string> = {}) =>
+      fetch(new URL(`/auth/passkeys/${id}`, server.url), {
+        method: "DELETE",
+        headers: { Origin: origin, ...asOwner, ...headers },
+      });
+    expect((await remove(second.id, { Origin: "https://evil.example" })).status).toBe(403);
+    expect((await remove("unknown")).status).toBe(404);
+    expect((await remove(second.id)).status).toBe(204);
+    expect((await remove(first.id ?? "")).status).toBe(409);
+    expect((await list()).map((p) => p.id)).toEqual([first.id]);
+  });
+
+  test("removing the passkey of a browser signs it out and closes its connection", async () => {
+    const { server, origin, post, signIn, passkeys, connect } = await startHub();
+    const cookie = await signIn();
+    const first = passkeys[0] as SoftPasskey;
+    const confirm = async (session: string, passkey?: SoftPasskey) => {
+      const options = await ceremony(post("/auth/confirm/options", {}, { Cookie: session }));
+      await post(
+        "/auth/confirm",
+        { response: passkey?.authenticate(options) },
+        { Cookie: session },
+      );
+    };
+    await confirm(cookie, first);
+    const addOptions = await ceremony(post("/auth/passkeys/options", {}, { Cookie: cookie }));
+    const second = new SoftPasskey(origin);
+    await post("/auth/passkeys", { response: second.register(addOptions) }, { Cookie: cookie });
+    const loginOptions = await ceremony(post("/auth/login/options", {}));
+    const login = await post("/auth/login", { response: second.authenticate(loginOptions) });
+    const phone = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const client = connect(phone);
+    cleanups.push(() => client.close());
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const closed = new Promise<number>((resolve) =>
+      client.addEventListener("close", (event) => resolve(event.code)),
+    );
+
+    await confirm(phone, second);
+    const response = await fetch(new URL(`/auth/passkeys/${second.id}`, server.url), {
+      method: "DELETE",
+      headers: { Origin: origin, Cookie: phone },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(await closed).toBe(CLOSE_SIGNED_OUT);
+  });
+
+  test("registering through a recovery link signs out every connected browser", async () => {
+    const { auth, origin, post, signIn, connect } = await startHub();
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const closed = new Promise<number>((resolve) =>
+      client.addEventListener("close", (event) => resolve(event.code)),
+    );
+    const setupToken = auth.issueRecoveryToken();
+    const options = await ceremony(post("/auth/register/options", { setupToken }));
+    const response = await post("/auth/register", {
+      setupToken,
+      response: new SoftPasskey(origin).register(options),
+    });
+    expect(response.status).toBe(204);
+    expect(await closed).toBe(CLOSE_SIGNED_OUT);
   });
 
   test("a new workstation waits until the user approves it, then connects", async () => {
