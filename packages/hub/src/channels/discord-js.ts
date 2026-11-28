@@ -3,6 +3,7 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
@@ -73,6 +74,7 @@ export class DiscordJsGateway implements DiscordGateway {
     client.on(Events.MessageCreate, (message) => {
       handlers.message({
         channelId: message.channelId,
+        parentId: message.channel.isThread() ? message.channel.parentId : null,
         direct: !message.inGuild(),
         authorId: message.author.id,
         content: message.content,
@@ -125,6 +127,16 @@ export class DiscordJsGateway implements DiscordGateway {
     const sent = await (await this.#channel(channelId)).send(messageOptions(message));
     log.debug("discord.sent", { channel: channelId, message: sent.id });
     return sent.id;
+  }
+
+  async createThread(channelId: string, name: string): Promise<string> {
+    const channel = await this.#client.channels.fetch(channelId);
+    if (channel?.type !== ChannelType.GuildText) {
+      throw new Error(`channel ${channelId} cannot hold threads`);
+    }
+    const thread = await channel.threads.create({ name });
+    log.debug("discord.thread", { channel: channelId, thread: thread.id });
+    return thread.id;
   }
 
   async edit(channelId: string, messageId: string, message: DiscordOutgoing): Promise<void> {

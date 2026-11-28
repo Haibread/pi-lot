@@ -64,11 +64,24 @@ export type Output =
   | { type: "history"; entries: HistoryEntry[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
+// A session just started on behalf of a conversation, as an adapter that can give it a
+// place of its own needs to know it.
+export interface StartedSession {
+  sessionId: string;
+  label: string | undefined;
+  cwd: string;
+  worker: string;
+}
+
 export interface Conversation {
   id: string;
   channel: string;
   capabilities: Capabilities;
   send: (output: Output) => void;
+  // Gives a session started from this conversation a place of its own: the conversation
+  // that receives its notices and results, and whose messages go to the session. Null
+  // when the channel has no such place for it.
+  openSession?: (session: StartedSession) => Conversation | null;
 }
 
 // What an adapter may ask of the hub. An adapter passes on the owner's messages only.
@@ -76,6 +89,8 @@ export interface ChannelHub {
   connect: (conversation: Conversation) => void;
   disconnect: (id: string) => void;
   receive: (conversation: Conversation, message: Inbound) => void;
+  // The owner's message to one session, passed on by code: no LLM chooses the target.
+  sendToSession: (conversation: Conversation, sessionId: string, text: string) => void;
   answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
   // For a live conversation: the session whose activity it shows, or null for none.
   follow: (conversation: Conversation, sessionId: string | null) => void;
