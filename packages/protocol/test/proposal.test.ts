@@ -10,6 +10,7 @@ const proposal = {
   file: "hub.yaml",
   diff: "-  daily: 3\n+  daily: 5",
   widens: [],
+  policies: [],
   undoes: null,
   hash: HASH,
   createdAt: 0,

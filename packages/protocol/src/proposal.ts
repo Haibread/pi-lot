@@ -81,10 +81,14 @@ export const Proposal = z.object({
   diff: z.string(),
   // Why a `passkey` proposal needs one; empty for a `click` proposal.
   widens: z.array(z.string().min(1)),
+  // The policy each workstation is to hold once the change applies, by its hash, for every
+  // workstation whose policy it changes: a policy.yaml edit, or a hub.yaml edit that moves a
+  // project's directory. Empty when no policy changes.
+  policies: z.array(z.object({ workstation: z.string().min(1), to: Sha256 })),
   // The applied change this one undoes, by its journal id.
   undoes: z.number().int().positive().nullable(),
-  // SHA-256 of the change, the diff and the file's content it was computed from: a click names
-  // it, so it applies exactly what was shown or nothing.
+  // SHA-256 of the change, the diff, the policies and the file's content it was computed from:
+  // a click names it, so it applies exactly what was shown or nothing.
   hash: Sha256,
   createdAt: z.number().int().nonnegative(),
   change: ProposalChange,
