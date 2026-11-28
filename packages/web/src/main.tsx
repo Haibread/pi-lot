@@ -135,7 +135,9 @@ function App() {
       .then(setAuth)
       .catch(() => setAuth(null));
   }, []);
-  useEffect(refresh, []);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
 
   if (auth?.authenticated) {
     return <Chat onSignedOut={refresh} />;
