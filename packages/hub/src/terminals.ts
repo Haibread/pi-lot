@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { z } from "zod";
+import { TerminalName } from "@pi-lot/protocol";
 import { log } from "./log.ts";
 import type { Store, TerminalRecord } from "./store.ts";
 
@@ -7,13 +7,6 @@ import type { Store, TerminalRecord } from "./store.ts";
 // its hash only; the token is shown once, when it is created.
 export const TOKEN_PREFIX = "pilot_t_";
 export const MAX_TERMINALS = 20;
-
-export const TerminalName = z
-  .string()
-  .trim()
-  .min(1, "Name the terminal.")
-  .max(64, "A terminal name is at most 64 characters.")
-  .regex(/^[^\p{Cc}]+$/u, "A terminal name is one line of text.");
 
 export type CreateResult =
   | { ok: true; terminal: TerminalRecord; token: string }

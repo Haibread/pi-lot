@@ -42,3 +42,21 @@ describe("proposals", () => {
     expect(TERMINAL_INPUTS.has("proposal.apply")).toBe(true);
   });
 });
+
+describe("widening changes", () => {
+  test("a terminal token is proposed by its name, one line of at most 64 characters", () => {
+    expect(ProposalChange.safeParse({ kind: "terminal.create", name: " laptop " }).data).toEqual({
+      kind: "terminal.create",
+      name: "laptop",
+    });
+    expect(ProposalChange.safeParse({ kind: "terminal.create", name: "a\nb" }).success).toBe(false);
+    expect(
+      ProposalChange.safeParse({ kind: "terminal.create", name: "x".repeat(65) }).success,
+    ).toBe(false);
+  });
+
+  test("a passkey is removed by its id", () => {
+    expect(ProposalChange.safeParse({ kind: "passkey.remove", id: "Fq3k9a1c" }).success).toBe(true);
+    expect(ProposalChange.safeParse({ kind: "passkey.remove", id: "" }).success).toBe(false);
+  });
+});

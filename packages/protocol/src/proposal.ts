@@ -42,6 +42,13 @@ export const WaitingSnapshot = z.object({
 });
 export type WaitingSnapshot = z.infer<typeof WaitingSnapshot>;
 
+export const TerminalName = z
+  .string()
+  .trim()
+  .min(1, "Name the terminal.")
+  .max(64, "A terminal name is at most 64 characters.")
+  .regex(/^[^\p{Cc}]+$/u, "A terminal name is one line of text.");
+
 // A value given by the agent is checked against the file's own schema by the hub; null removes
 // the section, the project or the entry.
 export const ProposalChange = z.discriminatedUnion("kind", [
@@ -59,6 +66,9 @@ export const ProposalChange = z.discriminatedUnion("kind", [
   // Only the hub's code produces it, as the undo of a cancellation.
   z.object({ kind: z.literal("waiting.restore"), request: WaitingSnapshot }),
   z.object({ kind: z.literal("workstation.accept"), code: z.string().min(1) }),
+  // Its token is shown once, to the browser that applies it.
+  z.object({ kind: z.literal("terminal.create"), name: TerminalName }),
+  z.object({ kind: z.literal("passkey.remove"), id: z.string().min(1) }),
 ]);
 export type ProposalChange = z.infer<typeof ProposalChange>;
 
