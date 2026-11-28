@@ -41,14 +41,14 @@ export interface ConversationHistory {
   between(from: number, to: number): HistoryEntry[];
 }
 
-// `/rule accept <id>` or `/rule reject <id>`: the owner's answer to a proposed rule, read by
-// code. The LLM's tool only proposes; nothing else writes RULES.md.
 const SESSIONS_EVERY_MS = 1000;
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+// `/rule accept <id>` or `/rule reject <id>`: the owner's answer to a proposed rule, read by
+// code. The LLM's tool only proposes; nothing else writes RULES.md.
 const RULE_COMMAND = /^\/rule(?:\s+(accept|reject)\s+([0-9a-f]{6}))?\s*$/i;
 
 interface PendingApproval {
