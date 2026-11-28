@@ -242,6 +242,28 @@ describe("Policies", () => {
     ]);
   });
 
+  test("states say what each workstation holds against the file, and its last refusal", () => {
+    const { policies } = setup();
+    policies.reported("laptop", applied(DEFAULT_POLICY, null));
+    expect(policies.states()).toEqual([
+      { workstation: "laptop", version: null, upToDate: true, refused: null },
+    ]);
+    policies.configure(LOOSER, [], "abc1234");
+    expect(policies.states()).toEqual([
+      { workstation: "laptop", version: null, upToDate: false, refused: null },
+    ]);
+    policies.refused("laptop", {
+      version: "abc1234",
+      to: policyHash(resolvePolicy(LOOSER, [], "laptop")),
+      reason: "an unknown directory",
+      changes: [],
+      current: applied(DEFAULT_POLICY, null),
+    });
+    expect(policies.states()).toEqual([
+      { workstation: "laptop", version: null, upToDate: false, refused: "an unknown directory" },
+    ]);
+  });
+
   test("an update the workstation found loosening is not sent again, and waits for the owner", () => {
     const { policies, sent } = setup();
     const project = { ...INFRA, path: "/home/me/work/infra" };

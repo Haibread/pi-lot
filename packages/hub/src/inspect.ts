@@ -1,11 +1,11 @@
 // What the hub agent's read tools answer, built from what the hub already holds: the report
 // `status` prints, the sessions browsers see and the settings last loaded.
 import type { ClientPolicyChange, ClientSession, ClientTurn, ContextUse } from "@pi-lot/protocol";
-import { ENDED } from "./registry.ts";
+import type { PolicyState } from "./policy.ts";
 import { describeProjects } from "./routing.ts";
 import type { Settings } from "./settings.ts";
-import { buildStatus, type StatusReport, type StatusSources } from "./status.ts";
-import { fit } from "./untrusted.ts";
+import { buildStatus, type StatusReport, type StatusSources, section } from "./status.ts";
+import { fit, oneLine } from "./untrusted.ts";
 
 export interface HubFacts {
   status(): StatusReport;
@@ -13,6 +13,7 @@ export interface HubFacts {
   // Null for a hub started without a configuration file.
   settings(): Settings | null;
   policyChanges(): ClientPolicyChange[];
+  policyStates(): PolicyState[];
 }
 
 export function hubFacts(sources: StatusSources): HubFacts {
@@ -22,9 +23,14 @@ export function hubFacts(sources: StatusSources): HubFacts {
     sessions: () => hub.sessionSummaries(),
     settings: () => hub.settings,
     policyChanges: () => hub.policies.pending(),
+    policyStates: () => hub.policies.states(),
   };
 }
 
+// The registry keeps sessions, and a workstation sends grants and approvals, without a bound:
+// each list a read tool shows stops there, and the whole of a read stops at READ_CHARS.
+export const MAX_LINES = 30;
+export const READ_CHARS = 12_000;
 export const RESULT_CHARS = 4000;
 
 const MINUTE_MS = 60_000;
@@ -65,28 +71,31 @@ function describeContext(context: ContextUse | null): string | null {
 
 function describeSession(s: ClientSession, now: number): string {
   const parts = [
-    `- ${s.sessionId} on ${s.workstation} in ${s.cwd} [${s.status}, $${s.cost.toFixed(2)}]${s.label === null ? "" : ` "${s.label}"`}`,
+    `- ${s.sessionId} on ${s.workstation} in ${oneLine(s.cwd)} [${s.status}, $${s.cost.toFixed(2)}]${s.label === null ? "" : ` "${oneLine(s.label)}"`}`,
     describeTurn(s.turn, now),
     describeContext(s.context),
   ].filter((part) => part !== null);
   return parts.join("; ");
 }
 
-const ended = (s: ClientSession) => (ENDED as ReadonlySet<string>).has(s.status);
+// The same sessions as `status` and the state block: a lost session may come back.
+const ended = (s: ClientSession) => s.status === "exited" || s.status === "failed";
 
 export function formatSessions(
   sessions: readonly ClientSession[],
   options: { ended: boolean },
   now: number = Date.now(),
 ): string {
-  const shown = sessions.filter((s) => options.ended || !ended(s));
+  const shown = sessions.filter((s) => options.ended || !ended(s)).reverse();
   const heading = options.ended
-    ? "Sessions, ended ones included:"
-    : "Sessions (ended ones left out):";
-  return [
+    ? "Sessions, newest first, exited and failed ones included:"
+    : "Sessions, newest first (exited and failed ones left out):";
+  return section(
     heading,
-    ...(shown.length > 0 ? shown.map((s) => describeSession(s, now)) : ["- none"]),
-  ].join("\n");
+    shown.map((s) => describeSession(s, now)),
+    MAX_LINES,
+    "- ",
+  ).join("\n");
 }
 
 export function formatSession(session: ClientSession, now: number = Date.now()): string {
@@ -111,17 +120,32 @@ function describeLimits({ limits }: Settings): string[] {
   ];
 }
 
-function describeChange(change: ClientPolicyChange): string {
-  const loosens = change.loosens
-    .map((c) => `${c.directory === null ? "base" : c.directory}: ${c.text}`)
-    .join("; ");
-  return `- ${change.workstation}${change.version === null ? "" : ` to ${change.version}`}, loosens ${loosens}`;
+function describeState(state: PolicyState): string {
+  const version = state.version === null ? "the built-in policy" : `version ${state.version}`;
+  const file = state.upToDate ? "what policy.yaml asks for" : "not what policy.yaml asks for";
+  const refused =
+    state.refused === null ? "" : `; refused the last update: ${oneLine(state.refused)}`;
+  return `- ${state.workstation}: ${version}, ${file}${refused}`;
 }
 
-export function formatConfig(settings: Settings, changes: readonly ClientPolicyChange[]): string {
+// The directories and the texts come from a workstation's refusal, too.
+function describeChange(change: ClientPolicyChange): string {
+  const shown = change.loosens.slice(0, MAX_LINES);
+  const more = change.loosens.length - shown.length;
+  const loosens = shown
+    .map((c) => `${c.directory === null ? "base" : oneLine(c.directory)}: ${oneLine(c.text)}`)
+    .join("; ");
+  return `- ${change.workstation}${change.version === null ? "" : ` to ${change.version}`}, loosens ${loosens}${more > 0 ? `; … ${more} more` : ""}`;
+}
+
+export function formatConfig(
+  settings: Settings,
+  changes: readonly ClientPolicyChange[],
+  states: readonly PolicyState[],
+): string {
   const { rotation, backup } = settings;
   return [
-    "Configuration in effect: hub.yaml as last loaded, the rules and policy.yaml.",
+    "Configuration: hub.yaml, the rules and policy.yaml as last loaded, and the policy each workstation holds.",
     ...describeLimits(settings),
     `Archive retention: ${settings.retentionDays} days`,
     `Hub session renewed after ${rotation.idleHours} h without a message or at ${rotation.contextPercent}% of its context`,
@@ -135,9 +159,19 @@ export function formatConfig(settings: Settings, changes: readonly ClientPolicyC
       ? "Accepted rules: none"
       : `Accepted rules, at the end of your rules:\n${settings.accepted}`,
     settings.policyFile === null
-      ? "Policy: the built-in policy on every workstation"
-      : `Policy: ${settings.policyFile}\n${Bun.YAML.stringify(settings.policy, null, 2).trimEnd()}`,
-    "Policy changes waiting for the user's passkey on the web:",
-    ...(changes.length > 0 ? changes.map(describeChange) : ["- none"]),
+      ? "Policy file: none, the built-in policy for every workstation"
+      : `Policy file, as loaded: ${settings.policyFile}\n${Bun.YAML.stringify(settings.policy, null, 2).trimEnd()}`,
+    ...section(
+      "Policy each workstation holds, once what was sent to it is applied:",
+      states.map(describeState),
+      MAX_LINES,
+      "- ",
+    ),
+    ...section(
+      "Loosenings waiting for the user's passkey on the web, not applied until then:",
+      changes.map(describeChange),
+      MAX_LINES,
+      "- ",
+    ),
   ].join("\n");
 }
