@@ -56,6 +56,17 @@
         "zod": "4.6.7",
       },
     },
+    "packages/terminal": {
+      "name": "@pi-lot/terminal",
+      "version": "0.0.0",
+      "bin": {
+        "pi-lot-terminal": "./src/main.ts",
+      },
+      "dependencies": {
+        "@pi-lot/protocol": "workspace:*",
+        "zod": "4.6.7",
+      },
+    },
     "packages/web": {
       "name": "@pi-lot/web",
       "version": "0.0.0",
@@ -235,6 +246,8 @@
     "@pi-lot/hub": ["@pi-lot/hub@workspace:packages/hub"],
 
     "@pi-lot/protocol": ["@pi-lot/protocol@workspace:packages/protocol"],
+
+    "@pi-lot/terminal": ["@pi-lot/terminal@workspace:packages/terminal"],
 
     "@pi-lot/web": ["@pi-lot/web@workspace:packages/web"],
 

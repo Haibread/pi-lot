@@ -13,6 +13,7 @@ import { scriptedAgent } from "../../hub/test/support.ts";
 
 const root = join(import.meta.dir, "..", "..", "..");
 const WORKER = join(root, "packages", "worker", "src", "main.ts");
+const TERMINAL = join(root, "packages", "terminal", "src", "main.ts");
 
 function freePort(): number {
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -181,5 +182,25 @@ describe("the hub behind Caddy over https", () => {
       stderr: "inherit",
     });
     await until(() => workstations.list().some((w) => w.name === "behind-caddy"));
+  }, 30_000);
+
+  test("the terminal client reaches /terminal through wss://, its token in a header", async () => {
+    const created = terminals.create("behind-caddy");
+    if (!created.ok) {
+      throw new Error(created.error);
+    }
+    const terminal = Bun.spawn(["bun", TERMINAL, "list"], {
+      env: {
+        ...process.env,
+        NODE_EXTRA_CA_CERTS: ca,
+        PI_LOT_PUBLIC_URL: origin,
+        PI_LOT_TERMINAL_TOKEN: created.token,
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    expect(await terminal.exited).toBe(0);
+    expect(await new Response(terminal.stdout).text()).toBe("No session.\n");
+    expect(terminals.list()[0]?.lastUsedAt).not.toBeNull();
   }, 30_000);
 });
