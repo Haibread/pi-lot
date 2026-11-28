@@ -80,6 +80,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     workerSockets.get(name)?.send(queued.envelope);
     return true;
   };
+  const pendingHello = (publicKey: string): Hello | null => {
+    const data = pendingSockets.get(publicKey)?.data;
+    return data?.kind === "worker" ? data.pending : null;
+  };
   const workstationsOutput = (): ClientOutput => ({
     type: "workstations",
     workstations: workstations
@@ -92,6 +96,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         role: w.role,
         status: w.status,
         online: w.status === "approved" && hub.registry.workers.get(w.name)?.online === true,
+        piVersion:
+          (w.status === "approved" ? hub.registry.workers.get(w.name)?.piVersion : undefined) ??
+          pendingHello(w.publicKey)?.piVersion ??
+          null,
       })),
   });
   const announceWorkstations = () => hub.broadcast(workstationsOutput());
@@ -295,6 +303,17 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             hub.answerApproval(handle, answer);
           } else if (input.data.type === "workstation.decide") {
             const result = workstations.decide(input.data.publicKey, input.data.decision);
+            if (!result.ok) {
+              handle.send({ type: "error", text: result.error });
+            }
+          } else if (input.data.type === "session.send") {
+            const { sessionId, text, delivery } = input.data;
+            const result = hub.registry.sendToSession(sessionId, text, delivery);
+            if (!result.ok) {
+              handle.send({ type: "error", text: result.error });
+            }
+          } else if (input.data.type === "session.abort") {
+            const result = hub.registry.abortSession(input.data.sessionId);
             if (!result.ok) {
               handle.send({ type: "error", text: result.error });
             }

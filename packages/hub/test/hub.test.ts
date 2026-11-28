@@ -3,15 +3,26 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ApprovalRequest, ClientOutput } from "@pi-lot/protocol";
+import type { ApprovalRequest, ClientOutput, ClientSession } from "@pi-lot/protocol";
 import { HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
 import { type ClientHandle, Hub, untrusted } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
+import { Store } from "../src/store.ts";
 import { fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
-function client(id = "c1"): ClientHandle & { received: ClientOutput[] } {
+// Session lists go to `sessions`, so `received` holds what the hub said.
+function client(
+  id = "c1",
+): ClientHandle & { received: ClientOutput[]; sessions: ClientSession[][] } {
   const received: ClientOutput[] = [];
-  return { id, received, send: (output) => received.push(output) };
+  const sessions: ClientSession[][] = [];
+  return {
+    id,
+    received,
+    sessions,
+    send: (output) =>
+      output.type === "sessions" ? sessions.push(output.sessions) : received.push(output),
+  };
 }
 
 function toolResultOf(context: { messages: { role: string; content?: unknown }[] }): string {
@@ -281,6 +292,52 @@ describe("untrusted", () => {
   });
 });
 
+describe("Hub session list", () => {
+  test("a browser gets the sessions when it connects, then the list after each change", async () => {
+    const { registry, hub } = await setup();
+    fakeWorker(registry);
+    registry.createSession({ worker: "dev-1", cwd: "/srv/repos/app", prompt: "go", label: "app" });
+    const c = client();
+    hub.addClient(c);
+    expect(c.sessions).toEqual([
+      [
+        {
+          sessionId: "s-1",
+          workstation: "dev-1",
+          cwd: "/srv/repos/app",
+          label: "app",
+          status: "starting",
+          cost: 0,
+          result: null,
+        },
+      ],
+    ]);
+    hub.workerEvent("dev-1", {
+      type: "session.finished",
+      body: { sessionId: "s-1", excerpt: "Done.", cost: 0.25 },
+    });
+    await Promise.resolve();
+    expect(c.sessions.at(-1)).toMatchObject([
+      { sessionId: "s-1", status: "idle", cost: 0.25, result: "Done." },
+    ]);
+  });
+
+  test("a workstation reporting several sessions sends one list", async () => {
+    const { registry, hub } = await setup();
+    const c = client();
+    hub.addClient(c);
+    fakeWorker(registry, {
+      sessions: [
+        { sessionId: "s-a", cwd: "/srv/repos", status: "idle" },
+        { sessionId: "s-b", cwd: "/srv/repos", status: "running" },
+      ],
+    });
+    await Promise.resolve();
+    expect(c.sessions).toHaveLength(2);
+    expect(c.sessions.at(-1)?.map((s) => s.sessionId)).toEqual(["s-a", "s-b"]);
+  });
+});
+
 describe("Registry", () => {
   test("keeps sessions across a restart through its persistence", () => {
     const saved = new Map<string, SessionRecord>();
@@ -298,6 +355,32 @@ describe("Registry", () => {
       worker: "dev-1",
       label: "app",
       status: "starting",
+    });
+  });
+
+  test("keeps a session's last result through a restart of the store", () => {
+    const store = new Store(":memory:");
+    const before = new Registry({ newId: sequentialIds(), persistence: store });
+    fakeWorker(before);
+    before.createSession({ worker: "dev-1", cwd: "/srv/repos", prompt: "go" });
+    before.apply("dev-1", {
+      type: "session.finished",
+      body: { sessionId: "s-1", excerpt: "All tests pass." },
+    });
+    expect(new Registry({ persistence: store }).sessions.get("s-1")?.result).toBe(
+      "All tests pass.",
+    );
+    store.close();
+  });
+
+  test("passes the delivery of a message on to the workstation", () => {
+    const registry = new Registry({ newId: sequentialIds() });
+    const sent = fakeWorker(registry);
+    registry.createSession({ worker: "dev-1", cwd: "/srv/repos", prompt: "go" });
+    registry.sendToSession("s-1", "stop and rerun", "steer");
+    expect(sent.at(-1)).toEqual({
+      type: "session.send",
+      body: { sessionId: "s-1", text: "stop and rerun", delivery: "steer" },
     });
   });
 

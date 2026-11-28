@@ -1,5 +1,5 @@
 import { isAbsolute, normalize, relative } from "node:path";
-import type { HubCommand, SessionSummary, WorkerEvent } from "@pi-lot/protocol";
+import type { Delivery, HubCommand, SessionSummary, WorkerEvent } from "@pi-lot/protocol";
 
 export type HubSessionStatus =
   | "starting"
@@ -24,6 +24,8 @@ export interface SessionRecord {
   label: string | undefined;
   status: HubSessionStatus;
   cost: number;
+  // The last result the session reported, truncated: session output, untrusted.
+  result?: string | undefined;
 }
 
 export interface SessionPersistence {
@@ -45,6 +47,7 @@ export class Registry {
   readonly sessions = new Map<string, SessionRecord>();
   #newId: () => string;
   #persistence: SessionPersistence | undefined;
+  #listeners: Array<() => void> = [];
 
   constructor(options: { newId?: () => string; persistence?: SessionPersistence } = {}) {
     this.#newId = options.newId ?? (() => `s-${crypto.randomUUID().slice(0, 8)}`);
@@ -52,6 +55,10 @@ export class Registry {
     for (const session of this.#persistence?.load() ?? []) {
       this.sessions.set(session.sessionId, session);
     }
+  }
+
+  onChange(listener: () => void): void {
+    this.#listeners.push(listener);
   }
 
   // The workstation is the source of truth for its sessions: it reports them on every
@@ -81,6 +88,7 @@ export class Registry {
         label: known?.label,
         status: summary.status,
         cost: known?.cost ?? 0,
+        result: known?.result,
       });
     }
     const lost: SessionRecord[] = [];
@@ -121,6 +129,7 @@ export class Registry {
         break;
       case "session.finished":
         session.status = "idle";
+        session.result = event.body.excerpt;
         if (event.body.cost !== undefined) {
           session.cost = event.body.cost;
         }
@@ -187,12 +196,17 @@ export class Registry {
     return { ok: true, value: session };
   }
 
-  sendToSession(sessionId: string, text: string): RegistryResult<SessionRecord> {
+  sendToSession(
+    sessionId: string,
+    text: string,
+    delivery?: Delivery,
+  ): RegistryResult<SessionRecord> {
     const target = this.#live(sessionId);
     if (!target.ok) {
       return target;
     }
-    if (!target.value.worker.send({ type: "session.send", body: { sessionId, text } })) {
+    const body = { sessionId, text, ...(delivery === undefined ? {} : { delivery }) };
+    if (!target.value.worker.send({ type: "session.send", body })) {
       return { ok: false, error: `the queue to ${target.value.worker.name} is full` };
     }
     target.value.session.status = "running";
@@ -214,6 +228,9 @@ export class Registry {
   #save(session: SessionRecord): void {
     this.sessions.set(session.sessionId, session);
     this.#persistence?.save(session);
+    for (const listener of this.#listeners) {
+      listener();
+    }
   }
 
   #live(sessionId: string): RegistryResult<{ session: SessionRecord; worker: WorkerRecord }> {

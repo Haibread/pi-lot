@@ -1,27 +1,59 @@
-import { type ApprovalAnswer, ClientOutput } from "@pi-lot/protocol";
-import { type FormEvent, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import {
+  type ApprovalAnswer,
+  type ClientInput,
+  ClientOutput,
+  type Delivery,
+} from "@pi-lot/protocol";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
-import { ApprovalSheet } from "./approval.tsx";
+import { ApprovalView } from "./approval.tsx";
 import { type AuthState, fetchAuthState, SignIn, signOut } from "./auth.tsx";
-import { chatReducer, type Entry, initialChat } from "./chat.ts";
-import { type Decide, EnrolmentSheet, Machines } from "./workstations.tsx";
+import { chatReducer, hubReplies, initialChat } from "./chat.ts";
+import { LiveView } from "./live.tsx";
+import { OverviewView, ReplyView } from "./overview.tsx";
+import { parseRoute, type Route } from "./route.ts";
+import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
+import { type Decide, EnrolView, MachinesView } from "./workstations.tsx";
 
 const RECONNECT_MS = 2000;
+const THEME_KEY = "pi-lot-theme";
 
 function socketUrl(): string {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   return `${scheme}//${location.host}/client`;
 }
 
-function EntryView({ entry }: { entry: Entry }) {
-  return <li className={`entry entry-${entry.kind}`}>{entry.text}</li>;
+function applyTheme(theme: string | null) {
+  if (theme === "light" || theme === "dark") {
+    document.documentElement.dataset.theme = theme;
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
 }
 
-function Chat({ onSignedOut }: { onSignedOut: () => void }) {
+function toggleTheme() {
+  const set = document.documentElement.dataset.theme;
+  const dark = set ? set === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  const next = dark ? "light" : "dark";
+  localStorage.setItem(THEME_KEY, next);
+  applyTheme(next);
+}
+
+function useRoute(): Route {
+  const [route, setRoute] = useState(() => parseRoute(location.hash));
+  useEffect(() => {
+    const onHashChange = () => setRoute(parseRoute(location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  return route;
+}
+
+function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(chatReducer, initialChat);
-  const [draft, setDraft] = useState("");
   const socket = useRef<WebSocket | null>(null);
+  const route = useRoute();
 
   useEffect(() => {
     let closed = false;
@@ -57,85 +89,119 @@ function Chat({ onSignedOut }: { onSignedOut: () => void }) {
     };
   }, [onSignedOut]);
 
-  const decide: Decide = (publicKey, decision) => {
-    socket.current?.send(JSON.stringify({ type: "workstation.decide", publicKey, decision }));
-  };
-
-  const answer = (reply: ApprovalAnswer) => {
-    socket.current?.send(JSON.stringify({ type: "approval.answer", ...reply }));
-  };
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const text = draft.trim();
-    if (text.length === 0 || socket.current?.readyState !== WebSocket.OPEN) {
-      return;
+  const send = (input: ClientInput): boolean => {
+    if (socket.current?.readyState !== WebSocket.OPEN) {
+      return false;
     }
-    socket.current.send(JSON.stringify({ type: "message", text }));
-    dispatch({ type: "sent", text });
-    setDraft("");
+    socket.current.send(JSON.stringify(input));
+    return true;
   };
+  const decide: Decide = (publicKey, decision) => {
+    send({ type: "workstation.decide", publicKey, decision });
+  };
+  const answer = (reply: ApprovalAnswer) => {
+    send({ type: "approval.answer", ...reply });
+  };
+  const sendToSession = (sessionId: string, text: string, delivery: Delivery) => {
+    send({ type: "session.send", sessionId, text, delivery });
+  };
+  const abort = (sessionId: string) => {
+    send({ type: "session.abort", sessionId });
+  };
+  const message = (text: string): boolean => {
+    if (!send({ type: "message", text })) {
+      return false;
+    }
+    dispatch({ type: "sent", text });
+    return true;
+  };
+  const replies = hubReplies(state);
+  const closeChat = useCallback(() => dispatch({ type: "chat", open: false }), []);
+
+  let view: React.ReactNode;
+  switch (route.view) {
+    case "overview":
+      view = (
+        <OverviewView
+          approvals={state.approvals}
+          workstations={state.workstations}
+          sessions={state.sessions}
+          replies={replies}
+        />
+      );
+      break;
+    case "reply":
+      view = <ReplyView replies={replies} id={route.id} />;
+      break;
+    case "live":
+      view = (
+        <LiveView
+          id={route.id}
+          sessions={state.sessions}
+          approvals={state.approvals}
+          connected={state.connected}
+          send={sendToSession}
+          abort={abort}
+        />
+      );
+      break;
+    case "approval":
+      view = (
+        <ApprovalView
+          id={route.id}
+          approvals={state.approvals}
+          resolved={state.resolved}
+          sessions={state.sessions}
+          answer={answer}
+        />
+      );
+      break;
+    case "workstations":
+      view = (
+        <MachinesView
+          workstations={state.workstations}
+          sessions={state.sessions}
+          approvals={state.approvals}
+          decide={decide}
+        />
+      );
+      break;
+    case "enrol":
+      view = (
+        <EnrolView
+          code={route.id}
+          workstations={state.workstations}
+          sessions={state.sessions}
+          decide={decide}
+        />
+      );
+      break;
+  }
 
   return (
-    <main>
-      <header>
-        <h1 className="brand">
-          <img src={logo} alt="" />
-          pi-lot
-        </h1>
-        <div className="header-end">
-          <span className={state.connected ? "status online" : "status offline"}>
-            {state.connected ? "Connected" : "Reconnecting…"}
-          </span>
-          <button
-            type="button"
-            className="button-ghost"
-            onClick={async () => {
-              await signOut();
-              onSignedOut();
-            }}
-          >
-            Sign out
-          </button>
-        </div>
-      </header>
-      {state.workstations
-        .filter((w) => w.status === "pending")
-        .map((workstation) => (
-          <EnrolmentSheet key={workstation.publicKey} workstation={workstation} decide={decide} />
-        ))}
-      <Machines workstations={state.workstations} decide={decide} />
-      {state.approvals.length > 0 ? (
-        <div className="approvals">
-          {state.approvals.map((approval) => (
-            <ApprovalSheet key={approval.requestId} approval={approval} answer={answer} />
-          ))}
-        </div>
-      ) : null}
-      <ol className="entries">
-        {state.entries.map((entry, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only, so the index is stable
-          <EntryView key={index} entry={entry} />
-        ))}
-        {state.waiting > 0 ? <li className="entry entry-waiting">Thinking…</li> : null}
-      </ol>
-      <form onSubmit={submit}>
-        <textarea
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              submit(event);
-            }
+    <>
+      <div className="app" data-view={route.view}>
+        <Header
+          route={route}
+          state={state}
+          onChat={() => dispatch({ type: "chat", open: !state.chatOpen })}
+          onTheme={toggleTheme}
+          onSignOut={async () => {
+            await signOut();
+            onSignedOut();
           }}
-          placeholder="Message"
-          rows={2}
         />
-        <button type="submit" disabled={!state.connected || draft.trim().length === 0}>
-          Send
-        </button>
-      </form>
-    </main>
+        <Rail
+          route={route}
+          approvals={state.approvals}
+          workstations={state.workstations}
+          sessions={state.sessions}
+        />
+        <main className="main">{view}</main>
+        <TabLinks route={route} approvals={state.approvals.length} className="tabbar" />
+      </div>
+      {state.chatOpen ? <ChatDrawer state={state} onClose={closeChat} onSend={message} /> : null}
+    </>
   );
 }
 
@@ -151,21 +217,22 @@ function App() {
   }, [refresh]);
 
   if (auth?.authenticated) {
-    return <Chat onSignedOut={refresh} />;
+    return <Console onSignedOut={refresh} />;
   }
   return (
-    <main>
-      <header>
-        <h1 className="brand">
+    <div className="signed-out">
+      <header className="signed-out-top">
+        <span className="brand">
           <img src={logo} alt="" />
           pi-lot
-        </h1>
+        </span>
       </header>
-      {auth ? <SignIn state={auth} onSignedIn={refresh} /> : <p className="status">Loading…</p>}
-    </main>
+      {auth ? <SignIn state={auth} onSignedIn={refresh} /> : <p className="empty">Loading…</p>}
+    </div>
   );
 }
 
+applyTheme(localStorage.getItem(THEME_KEY));
 const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(<App />);

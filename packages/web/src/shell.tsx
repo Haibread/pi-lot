@@ -1,0 +1,372 @@
+import type { ClientApproval, ClientSession, ClientWorkstation } from "@pi-lot/protocol";
+import {
+  Activity,
+  Contrast,
+  LayoutGrid,
+  LogOut,
+  MessageSquare,
+  Send,
+  Server,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import logo from "../../../docs/images/logo.svg";
+import type { ChatState, Entry } from "./chat.ts";
+import {
+  enrolled,
+  isActive,
+  money,
+  NEEDS_APPROVAL,
+  pendingEnrolments,
+  type StatusView,
+  sessionStatus,
+  sessionTitle,
+  spend,
+  workstationStatus,
+} from "./model.ts";
+import { href, type Route, TAB_OF, type Tab } from "./route.ts";
+import { Badge, StatusGlyph } from "./ui.tsx";
+
+const TABS: Array<{ tab: Tab; label: string; icon: ReactNode }> = [
+  { tab: "overview", label: "Overview", icon: <LayoutGrid className="icon" aria-hidden="true" /> },
+  { tab: "live", label: "Live", icon: <Activity className="icon" aria-hidden="true" /> },
+  {
+    tab: "approval",
+    label: "Approvals",
+    icon: <ShieldCheck className="icon" aria-hidden="true" />,
+  },
+  { tab: "workstations", label: "Machines", icon: <Server className="icon" aria-hidden="true" /> },
+];
+
+const CONNECTED: StatusView = { glyph: "run", word: "Connected", tone: null, pulse: false };
+const RECONNECTING: StatusView = { glyph: "lost", word: "Reconnecting…", tone: "red", pulse: true };
+
+function current(route: Route, tab: Tab): "page" | undefined {
+  return TAB_OF[route.view] === tab ? "page" : undefined;
+}
+
+export function TabLinks({
+  route,
+  approvals,
+  className,
+}: {
+  route: Route;
+  approvals: number;
+  className: string;
+}) {
+  return (
+    <nav className={className} aria-label="Sections">
+      {TABS.map(({ tab, label, icon }) => (
+        <a key={tab} href={href(tab)} aria-current={current(route, tab)}>
+          {icon}
+          {label}
+          {tab === "approval" ? (
+            <Badge n={approvals} tone="amber" label={`${approvals} pending`} />
+          ) : null}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+export function Header({
+  route,
+  state,
+  onChat,
+  onTheme,
+  onSignOut,
+}: {
+  route: Route;
+  state: ChatState;
+  onChat: () => void;
+  onTheme: () => void;
+  onSignOut: () => void;
+}) {
+  const link = state.connected ? CONNECTED : RECONNECTING;
+  const spent = money(spend(state.sessions));
+  return (
+    <header className="top">
+      <div className="brand-zone">
+        <a className="brand" href={href("overview")} aria-label="pi-lot overview">
+          <img src={logo} alt="" />
+          pi-lot
+        </a>
+      </div>
+      <TabLinks route={route} approvals={state.approvals.length} className="tabs-top" />
+      <div className="status">
+        <span className={link.tone ? `s-item s-link ${link.tone}` : "s-item s-link"}>
+          <StatusGlyph status={link} />
+          <span className="s-word">{link.word}</span>
+        </span>
+        <a className="s-item s-spend" href={href("overview")}>
+          <span className="s-word">Spend</span> <b>{spent}</b>
+        </a>
+        <a className="s-item s-appr" href={href("approval")}>
+          Approvals <b>{state.approvals.length}</b>
+        </a>
+      </div>
+      <div className="top-actions">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon chat-btn"
+          aria-expanded={state.chatOpen}
+          aria-label={state.unread > 0 ? `Hub chat, ${state.unread} unread` : "Hub chat"}
+          onClick={onChat}
+        >
+          <MessageSquare className="icon" aria-hidden="true" />
+          <span className="lbl">Chat</span>
+          <Badge n={state.unread} />
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label="Switch theme"
+          onClick={onTheme}
+        >
+          <Contrast className="icon" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label="Sign out"
+          title="Sign out"
+          onClick={onSignOut}
+        >
+          <LogOut className="icon" aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function RailItem({
+  to,
+  status,
+  name,
+  meta,
+  metaTone,
+  active,
+  className,
+}: {
+  to: string;
+  status: StatusView;
+  name: string;
+  meta: string;
+  metaTone?: string | null;
+  active: boolean;
+  className?: string;
+}) {
+  return (
+    <a
+      className={className ? `ri ${className}` : "ri"}
+      href={to}
+      aria-current={active ? "page" : undefined}
+      title={`${name} · ${meta}`}
+    >
+      <StatusGlyph status={status} />
+      <span className="nm">{name}</span>
+      <span className={metaTone ? `rm ${metaTone}` : "rm"}>{meta}</span>
+    </a>
+  );
+}
+
+export function Rail({
+  route,
+  approvals,
+  workstations,
+  sessions,
+}: {
+  route: Route;
+  approvals: ClientApproval[];
+  workstations: ClientWorkstation[];
+  sessions: ClientSession[];
+}) {
+  const pending = pendingEnrolments(workstations);
+  const machines = enrolled(workstations);
+  const online = machines.filter((w) => w.online).length;
+  const at = (view: Route["view"], id: string) => route.view === view && route.id === id;
+  return (
+    <nav className="rail" aria-label="Needs you and workstations">
+      <div className="rail-scroll">
+        <div className="rail-sec">
+          <div className="rail-h">
+            <span>Needs you</span>
+            <Badge n={approvals.length + pending.length} tone="amber" />
+          </div>
+          {approvals.length + pending.length === 0 ? (
+            <p className="rail-empty">Nothing needs you.</p>
+          ) : null}
+          {approvals.map((a) => (
+            <RailItem
+              key={a.requestId}
+              to={href("approval", a.requestId)}
+              status={NEEDS_APPROVAL}
+              name={a.rule.description}
+              meta={a.sessionId}
+              active={at("approval", a.requestId)}
+            />
+          ))}
+          {pending.map((w) => (
+            <RailItem
+              key={w.publicKey}
+              to={href("enrol", w.code)}
+              status={workstationStatus(w)}
+              name={`Enrol ${w.name}`}
+              meta={w.code}
+              active={at("enrol", w.code)}
+            />
+          ))}
+        </div>
+        <div className="rail-sec">
+          <div className="rail-h">
+            <span>Workstations</span>
+            <span className="num">
+              {online} of {machines.length} online
+            </span>
+          </div>
+          {machines.length === 0 ? <p className="rail-empty">No workstation is enrolled.</p> : null}
+          {machines.map((w) => {
+            const status = workstationStatus(w);
+            const on = sessions.filter((s) => s.workstation === w.name && isActive(s));
+            return (
+              <div key={w.publicKey}>
+                <RailItem
+                  to={href("workstations")}
+                  status={status}
+                  name={w.name}
+                  meta={
+                    w.online
+                      ? money(spend(sessions.filter((s) => s.workstation === w.name)))
+                      : status.word
+                  }
+                  active={false}
+                  className={w.online ? "ws" : "ws off"}
+                />
+                {on.length > 0 ? (
+                  <div className="kids">
+                    {on.map((s) => {
+                      const st = sessionStatus(s, approvals);
+                      return (
+                        <RailItem
+                          key={s.sessionId}
+                          to={href("live", s.sessionId)}
+                          status={st}
+                          name={sessionTitle(s)}
+                          meta={st.word}
+                          metaTone={st.tone}
+                          active={at("live", s.sessionId)}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+function EntryView({ entry }: { entry: Entry }) {
+  if (entry.kind === "notice" || entry.kind === "error") {
+    return <li className={`notice notice-${entry.kind}`}>{entry.text}</li>;
+  }
+  return (
+    <li className={entry.kind === "user" ? "msg me" : "msg"}>
+      <span className="who">{entry.kind === "user" ? "You" : "Hub"}</span>
+      <p className="tx">{entry.text}</p>
+    </li>
+  );
+}
+
+export function ChatDrawer({
+  state,
+  onClose,
+  onSend,
+}: {
+  state: ChatState;
+  onClose: () => void;
+  onSend: (text: string) => boolean;
+}) {
+  const [draft, setDraft] = useState("");
+  const log = useRef<HTMLOListElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const entries = state.entries.length;
+  useEffect(() => {
+    input.current?.focus();
+    // An Esc the approval sheet already took as a denial does not also close the chat.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+  useEffect(() => {
+    if (entries >= 0 && log.current) {
+      log.current.scrollTop = log.current.scrollHeight;
+    }
+  }, [entries]);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const text = draft.trim();
+    if (text.length > 0 && onSend(text)) {
+      setDraft("");
+    }
+  };
+  return (
+    <aside className="drawer" aria-labelledby="h-chat">
+      <div className="drawer-h">
+        <h2 id="h-chat">Hub chat</h2>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          aria-label="Close chat"
+          onClick={onClose}
+        >
+          <X className="icon" aria-hidden="true" />
+        </button>
+      </div>
+      <ol className="log" ref={log}>
+        {state.entries.length === 0 ? (
+          <li className="notice">Ask the hub about a repository on a workstation.</li>
+        ) : null}
+        {state.entries.map((entry, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only, so the index is stable
+          <EntryView key={index} entry={entry} />
+        ))}
+        {state.waiting > 0 ? <li className="notice">Thinking…</li> : null}
+      </ol>
+      <form className="chat-compose" onSubmit={submit}>
+        <label className="sr" htmlFor="chat-input">
+          Message the hub
+        </label>
+        <textarea
+          id="chat-input"
+          ref={input}
+          rows={1}
+          value={draft}
+          placeholder="Message"
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              submit(event);
+            }
+          }}
+        />
+        <button
+          type="submit"
+          className="btn btn-secondary"
+          disabled={!state.connected || draft.trim().length === 0}
+        >
+          <Send className="icon" aria-hidden="true" />
+          Send
+        </button>
+      </form>
+    </aside>
+  );
+}

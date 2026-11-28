@@ -233,6 +233,9 @@ describe("hub server", () => {
           o.type === "workstations" && o.workstations.some((w) => w.online && w.role === "dev"),
       ),
     );
+    const lists = received.flatMap((o) => (o.type === "workstations" ? [o.workstations] : []));
+    expect(lists.find((list) => list[0]?.status === "pending")?.[0]?.piVersion).toBe("1.7.0");
+    expect(lists.at(-1)?.[0]?.piVersion).toBe("1.7.0");
 
     client.send(
       JSON.stringify({
@@ -300,7 +303,9 @@ describe("hub server", () => {
     client.send(JSON.stringify({ type: "message", text: "list the repo files" }));
 
     await until(() => received.some((output) => output.type === "notice"));
-    expect(received.filter((output) => output.type !== "workstations")).toEqual([
+    expect(
+      received.filter((output) => output.type !== "workstations" && output.type !== "sessions"),
+    ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
       { type: "notice", text: "Session s-1 on dev-1 finished." },
     ]);
