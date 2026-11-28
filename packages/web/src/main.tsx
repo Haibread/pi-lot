@@ -5,6 +5,7 @@ import logo from "../../../docs/images/logo.svg";
 import { ApprovalSheet } from "./approval.tsx";
 import { type AuthState, fetchAuthState, SignIn, signOut } from "./auth.tsx";
 import { chatReducer, type Entry, initialChat } from "./chat.ts";
+import { type Decide, EnrolmentSheet, Machines } from "./workstations.tsx";
 
 const RECONNECT_MS = 2000;
 
@@ -56,6 +57,10 @@ function Chat({ onSignedOut }: { onSignedOut: () => void }) {
     };
   }, [onSignedOut]);
 
+  const decide: Decide = (publicKey, decision) => {
+    socket.current?.send(JSON.stringify({ type: "workstation.decide", publicKey, decision }));
+  };
+
   const answer = (reply: ApprovalAnswer) => {
     socket.current?.send(JSON.stringify({ type: "approval.answer", ...reply }));
   };
@@ -94,6 +99,12 @@ function Chat({ onSignedOut }: { onSignedOut: () => void }) {
           </button>
         </div>
       </header>
+      {state.workstations
+        .filter((w) => w.status === "pending")
+        .map((workstation) => (
+          <EnrolmentSheet key={workstation.publicKey} workstation={workstation} decide={decide} />
+        ))}
+      <Machines workstations={state.workstations} decide={decide} />
       {state.approvals.length > 0 ? (
         <div className="approvals">
           {state.approvals.map((approval) => (

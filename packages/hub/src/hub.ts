@@ -129,7 +129,7 @@ export class Hub {
 
   #approvalRequested(worker: string, request: ApprovalRequest): void {
     this.#approvals.set(request.requestId, { request, worker });
-    this.#broadcast({ type: "approval", approval: { ...request, workstation: worker } });
+    this.broadcast({ type: "approval", approval: { ...request, workstation: worker } });
     this.#notify(
       `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`,
     );
@@ -141,14 +141,14 @@ export class Hub {
       return;
     }
     this.#approvals.delete(body.requestId);
-    this.#broadcast({
+    this.broadcast({
       type: "approval.resolved",
       requestId: body.requestId,
       outcome: body.outcome,
     });
   }
 
-  #broadcast(output: ClientOutput): void {
+  broadcast(output: ClientOutput): void {
     for (const client of this.#clients.values()) {
       client.send(output);
     }

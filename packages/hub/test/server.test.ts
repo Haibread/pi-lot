@@ -4,15 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ClientOutput } from "@pi-lot/protocol";
-import { Worker } from "@pi-lot/worker";
+import { loadIdentity, Worker } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
-import { startServer, tokenMatches } from "../src/server.ts";
+import { CLOSE_INVALID, startServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
+import { Workstations } from "../src/workstations.ts";
 import { SoftPasskey } from "./authenticator.ts";
 import { Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
-const TOKEN = "test-token-0123456789";
 const FAKE_PI = join(import.meta.dir, "..", "..", "worker", "test", "fixtures", "fake-pi.ts");
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -37,13 +37,14 @@ async function startHub() {
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
   const auth = new Auth({ store, origin, rpID: "localhost" });
+  const workstations = new Workstations(store);
   const server = startServer({
     hub,
     auth,
     host: "127.0.0.1",
     port,
     publicOrigin: origin,
-    workerToken: TOKEN,
+    workstations,
   });
   cleanups.push(() => {
     server.stop(true);
@@ -73,7 +74,48 @@ async function startHub() {
   };
   const connect = (cookie: string) =>
     new WebSocket(`ws://127.0.0.1:${port}/client`, { headers: { Origin: origin, Cookie: cookie } });
-  return { registry, hub, server, auth, origin, post, signIn, connect, ...scripted };
+  // Starts a real worker with its own key; approves it unless told not to.
+  const startWorker = async (repo: string, options: { approve?: boolean; name?: string } = {}) => {
+    const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-worker-state-"));
+    cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+    const identity = loadIdentity(stateDir);
+    const name = options.name ?? "dev-1";
+    const worker = new Worker(
+      {
+        hubUrl: `ws://127.0.0.1:${port}/worker`,
+        name,
+        allowedDirs: [repo],
+        piBin: FAKE_PI,
+        worktreeDir: join(repo, ".worktrees"),
+        stateDir,
+        logLevel: "info",
+        logFormat: "text",
+      },
+      "1.7.0",
+      identity,
+    );
+    worker.start();
+    cleanups.push(() => worker.stop());
+    await until(() => workstations.list().some((w) => w.publicKey === identity.publicKey));
+    if (options.approve !== false) {
+      workstations.decide(identity.publicKey, "approve");
+      await until(() => registry.workers.get(name)?.online === true, 10_000);
+    }
+    return { worker, identity };
+  };
+  return {
+    registry,
+    hub,
+    server,
+    auth,
+    origin,
+    post,
+    signIn,
+    connect,
+    workstations,
+    startWorker,
+    ...scripted,
+  };
 }
 
 function until(check: () => boolean, timeoutMs = 5000): Promise<void> {
@@ -91,15 +133,6 @@ function until(check: () => boolean, timeoutMs = 5000): Promise<void> {
     tick();
   });
 }
-
-describe("tokenMatches", () => {
-  test("accepts the bearer token only", () => {
-    expect(tokenMatches(`Bearer ${TOKEN}`, TOKEN)).toBe(true);
-    expect(tokenMatches("Bearer nope", TOKEN)).toBe(false);
-    expect(tokenMatches(TOKEN, TOKEN)).toBe(false);
-    expect(tokenMatches(null, TOKEN)).toBe(false);
-  });
-});
 
 describe("hub server", () => {
   test("serves the chat page with its icon", async () => {
@@ -144,35 +177,91 @@ describe("hub server", () => {
     expect(await state()).toEqual({ registered: true, authenticated: false });
   });
 
-  test("rejects a worker with a wrong token", async () => {
+  test("a new workstation waits until the user approves it, then connects", async () => {
+    const { registry, signIn, connect, startWorker, workstations } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+
+    const { identity } = await startWorker(repo, { approve: false });
+    await until(() =>
+      received.some(
+        (o) => o.type === "workstations" && o.workstations.some((w) => w.status === "pending"),
+      ),
+    );
+    expect(registry.workers.get("dev-1")).toBeUndefined();
+    expect(workstations.list()).toMatchObject([
+      { name: "dev-1", code: identity.code, status: "pending" },
+    ]);
+
+    client.send(
+      JSON.stringify({
+        type: "workstation.decide",
+        publicKey: identity.publicKey,
+        decision: "approve",
+      }),
+    );
+    await until(() => registry.workers.get("dev-1")?.online === true, 10_000);
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "workstations" && o.workstations.some((w) => w.online && w.role === "dev"),
+      ),
+    );
+
+    client.send(
+      JSON.stringify({
+        type: "workstation.decide",
+        publicKey: identity.publicKey,
+        decision: "revoke",
+      }),
+    );
+    await until(() => registry.workers.get("dev-1")?.online === false);
+    expect(workstations.list()).toMatchObject([{ status: "revoked" }]);
+  });
+
+  test("closes a worker whose hello is not signed for this challenge", async () => {
     const { server } = await startHub();
-    const worker = await fetch(new URL("/worker", server.url), {
-      headers: { Authorization: "Bearer wrong", Upgrade: "websocket" },
+    const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-forged-"));
+    cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
+    const identity = loadIdentity(stateDir);
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}/worker`);
+    const closed = new Promise<number>((resolve) =>
+      socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    socket.addEventListener("message", () => {
+      socket.send(
+        JSON.stringify({
+          v: 1,
+          id: "x",
+          seq: 0,
+          type: "worker.hello",
+          body: {
+            name: "intruder",
+            publicKey: identity.publicKey,
+            signature: identity.signHello("a nonce recorded earlier", "intruder"),
+            allowedDirs: [],
+            piVersion: "1.7.0",
+            sessions: [],
+          },
+        }),
+      );
     });
-    expect(worker.status).toBe(401);
+    expect(await closed).toBe(CLOSE_INVALID);
   });
 
   test("routes a chat message to a worker session and announces its end", async () => {
-    const { registry, server, script, signIn, connect } = await startHub();
+    const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 
-    const worker = new Worker(
-      {
-        hubUrl: `ws://${server.hostname}:${server.port}/worker`,
-        token: TOKEN,
-        name: "dev-1",
-        allowedDirs: [repo],
-        piBin: FAKE_PI,
-        worktreeDir: join(repo, ".worktrees"),
-        logLevel: "info",
-        logFormat: "text",
-      },
-      "1.7.0",
-    );
-    worker.start();
-    cleanups.push(() => worker.stop());
-    await until(() => registry.workers.get("dev-1")?.online === true);
+    await startWorker(repo);
 
     script([
       fauxAssistantMessage(
@@ -191,7 +280,7 @@ describe("hub server", () => {
     client.send(JSON.stringify({ type: "message", text: "list the repo files" }));
 
     await until(() => received.some((output) => output.type === "notice"));
-    expect(received).toEqual([
+    expect(received.filter((output) => output.type !== "workstations")).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
       { type: "notice", text: "Session s-1 on dev-1 finished." },
     ]);
@@ -199,25 +288,10 @@ describe("hub server", () => {
   });
 
   test("an approval travels from the session to the browser and its answer back, past the LLM", async () => {
-    const { registry, server, script, prompts, signIn, connect } = await startHub();
+    const { registry, script, prompts, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const worker = new Worker(
-      {
-        hubUrl: `ws://${server.hostname}:${server.port}/worker`,
-        token: TOKEN,
-        name: "dev-1",
-        allowedDirs: [repo],
-        piBin: FAKE_PI,
-        worktreeDir: join(repo, ".worktrees"),
-        logLevel: "info",
-        logFormat: "text",
-      },
-      "1.7.0",
-    );
-    worker.start();
-    cleanups.push(() => worker.stop());
-    await until(() => registry.workers.get("dev-1")?.online === true);
+    await startWorker(repo);
 
     script([
       fauxAssistantMessage(

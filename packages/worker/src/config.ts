@@ -8,11 +8,17 @@ const LogFormat = z.enum(["text", "json"]);
 
 export const WorkerConfig = z.object({
   hubUrl: z.url({ protocol: /^wss?$/ }),
-  token: z.string().min(16),
-  name: z.string().min(1),
+  name: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, {
+      message: "letters, digits, dots, dashes and underscores",
+    }),
   allowedDirs: z.array(z.string().min(1)).min(1),
   piBin: z.string().min(1),
   worktreeDir: z.string().min(1),
+  stateDir: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
 });
@@ -27,11 +33,11 @@ Options (each one also reads the environment variable in brackets):
   --pi-bin <path>         Pi binary to launch (default: pi) [PI_LOT_PI_BIN]
   --worktree-dir <dir>    Where sessions get their git worktrees
                           (default: $XDG_CACHE_HOME/pi-lot/worktrees) [PI_LOT_WORKTREE_DIR]
+  --state-dir <dir>       Where the workstation keeps its key
+                          (default: $XDG_STATE_HOME/pi-lot-worker) [PI_LOT_WORKER_STATE_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
-  -h, --help              Show this help
-
-The shared secret the hub expects is read from PI_LOT_WORKER_TOKEN only.`;
+  -h, --help              Show this help`;
 
 export type ConfigResult =
   | { kind: "config"; config: WorkerConfig }
@@ -52,6 +58,7 @@ export function loadWorkerConfig(
         "allowed-dirs": { type: "string" },
         "pi-bin": { type: "string" },
         "worktree-dir": { type: "string" },
+        "state-dir": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -71,7 +78,6 @@ export function loadWorkerConfig(
   const dirs = flag("allowed-dirs") ?? env.PI_LOT_ALLOWED_DIRS;
   const parsed = WorkerConfig.safeParse({
     hubUrl: flag("hub-url") ?? env.PI_LOT_HUB_URL,
-    token: env.PI_LOT_WORKER_TOKEN,
     name: flag("name") ?? env.PI_LOT_WORKER_NAME ?? hostname(),
     allowedDirs: dirs
       ?.split(",")
@@ -83,6 +89,11 @@ export function loadWorkerConfig(
       flag("worktree-dir") ??
         env.PI_LOT_WORKTREE_DIR ??
         join(env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-lot", "worktrees"),
+    ),
+    stateDir: resolve(
+      flag("state-dir") ??
+        env.PI_LOT_WORKER_STATE_DIR ??
+        join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot-worker"),
     ),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",

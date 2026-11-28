@@ -35,7 +35,13 @@ export class Registry {
     this.#newId = newId;
   }
 
-  connectWorker(hello: WorkerEvent<"worker.hello">["body"], send: WorkerRecord["send"]): void {
+  connectWorker(
+    hello: Pick<
+      WorkerEvent<"worker.hello">["body"],
+      "name" | "allowedDirs" | "piVersion" | "sessions"
+    >,
+    send: WorkerRecord["send"],
+  ): void {
     this.workers.set(hello.name, {
       name: hello.name,
       allowedDirs: hello.allowedDirs,
