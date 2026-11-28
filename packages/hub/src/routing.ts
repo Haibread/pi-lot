@@ -304,19 +304,7 @@ export class Router {
   }
 
   describe(): string {
-    const lines = this.#projects.map((p) => {
-      const details = [
-        p.description,
-        p.keywords.length > 0 ? `keywords ${p.keywords.join(", ")}` : undefined,
-        p.repository ? `repository ${p.repository}` : undefined,
-        `in ${p.path}`,
-        `on ${p.workstations.join(", ")}`,
-        p.baseBranch ? `base branch ${p.baseBranch}` : undefined,
-        p.offline === "refuse" ? `only on ${p.workstations[0]}` : undefined,
-      ].filter((part) => part !== undefined);
-      return `- ${p.name}: ${details.join("; ")}`;
-    });
-    const parts = ["Projects:", ...(lines.length > 0 ? lines : ["- none declared"])];
+    const parts = [describeProjects(this.#projects)];
     if (this.#designated !== null) {
       parts.push(
         `The user designated workstation ${this.#designated} for this message: start and message sessions there only.`,
@@ -324,4 +312,20 @@ export class Router {
     }
     return parts.join("\n");
   }
+}
+
+export function describeProjects(projects: readonly Project[]): string {
+  const lines = projects.map((p) => {
+    const details = [
+      p.description,
+      p.keywords.length > 0 ? `keywords ${p.keywords.join(", ")}` : undefined,
+      p.repository ? `repository ${p.repository}` : undefined,
+      `in ${p.path}`,
+      `on ${p.workstations.join(", ")}`,
+      p.baseBranch ? `base branch ${p.baseBranch}` : undefined,
+      p.offline === "refuse" ? `only on ${p.workstations[0]}` : undefined,
+    ].filter((part) => part !== undefined);
+    return `- ${p.name}: ${details.join("; ")}`;
+  });
+  return ["Projects:", ...(lines.length > 0 ? lines : ["- none declared"])].join("\n");
 }

@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   ApprovalRevoke,
   ClientActivity,
+  ClientSession,
   Delivery,
   Feedback,
   HistoryEntry,
@@ -38,7 +39,7 @@ import type { Memory, MemoryEvent } from "./memory.ts";
 import { POLICY_FILE, Policies, type PolicyFile } from "./policy.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
-import type { Project } from "./settings.ts";
+import type { Project, Settings } from "./settings.ts";
 import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
 import { TRANSCRIBED, type Voice } from "./voice.ts";
@@ -152,6 +153,7 @@ export class Hub implements ChannelHub {
   #agent: Agent;
   #memory: Memory;
   #configFile: string | undefined;
+  #settings: Settings | null;
   #conversations = new Map<string, Conversation>();
   #lastActive: string | null = null;
   #queue: Turn[] = [];
@@ -195,6 +197,7 @@ export class Hub implements ChannelHub {
     backup?: Backup;
     voice?: Voice;
     policy?: { file: PolicyFile; projects: readonly Project[]; version: string | null };
+    settings?: Settings;
     now?: () => number;
   }) {
     this.#now = options.now ?? Date.now;
@@ -220,6 +223,7 @@ export class Hub implements ChannelHub {
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
+    this.#settings = options.settings ?? null;
     // A restart starts a new session too: it gets the last exchanges the archive kept.
     const kept = this.#history?.recent(1) ?? [];
     if (kept.length > 0) {
@@ -245,24 +249,30 @@ export class Hub implements ChannelHub {
     });
   }
 
+  // The settings last loaded, at start-up or by /reload; null without a configuration file.
+  get settings(): Settings | null {
+    return this.#settings;
+  }
+
+  sessionSummaries(): ClientSession[] {
+    return [...this.registry.sessions.values()].map((s) => {
+      const { turn, context } = this.#activity.snapshot(s.sessionId);
+      return {
+        sessionId: s.sessionId,
+        workstation: s.worker,
+        cwd: s.cwd,
+        label: s.label ?? null,
+        status: s.status,
+        cost: s.cost,
+        result: s.result ?? null,
+        turn,
+        context,
+      };
+    });
+  }
+
   sessionsOutput(): Output {
-    return {
-      type: "sessions",
-      sessions: [...this.registry.sessions.values()].map((s) => {
-        const { turn, context } = this.#activity.snapshot(s.sessionId);
-        return {
-          sessionId: s.sessionId,
-          workstation: s.worker,
-          cwd: s.cwd,
-          label: s.label ?? null,
-          status: s.status,
-          cost: s.cost,
-          result: s.result ?? null,
-          turn,
-          context,
-        };
-      }),
-    };
+    return { type: "sessions", sessions: this.sessionSummaries() };
   }
 
   policiesOutput(): Output {
@@ -1035,6 +1045,7 @@ export class Hub implements ChannelHub {
     }
     const { projects, limits, retentionDays, rotation, waitHours, backup, rules, rulesFile } =
       result.settings;
+    this.#settings = result.settings;
     this.#rotation = rotation;
     this.waiting.configure(waitHours);
     this.router.setProjects(projects);
@@ -1097,6 +1108,9 @@ export class Hub implements ChannelHub {
       return;
     }
     this.#agent.setRules(rules.value.rules);
+    if (this.#settings !== null) {
+      this.#settings = { ...this.#settings, ...rules.value };
+    }
     this.#pending.push(`The user accepted rule proposal ${id}: it is now part of your rules.`);
     conversation.send({
       type: "notice",

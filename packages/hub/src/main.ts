@@ -12,6 +12,7 @@ import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
+import { hubFacts } from "./inspect.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
 import { POLICY_FILE } from "./policy.ts";
@@ -98,6 +99,7 @@ const agent = await createHubAgent({
   router,
   memory,
   archive,
+  facts: () => hubFacts({ hub, workstations, link: store.link, inboundQueued }),
   rules: settings.rules,
   cwd,
   modelRuntime,
@@ -126,6 +128,7 @@ const hub = new Hub({
     projects: settings.projects,
     version: await memory.version(POLICY_FILE),
   },
+  settings,
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);

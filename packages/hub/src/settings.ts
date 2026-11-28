@@ -82,6 +82,8 @@ export const ACCEPTED_RULES_FILE = "RULES.accepted.md";
 export interface Rules {
   rules: string;
   rulesFile: string | null;
+  // The accepted additions alone, which `rules` ends with; null when there is none.
+  accepted: string | null;
 }
 
 export interface Settings {
@@ -93,6 +95,7 @@ export interface Settings {
   backup: BackupConfig | null;
   rules: string;
   rulesFile: string | null;
+  accepted: string | null;
   policy: PolicyFile;
   // The policy file's path, null when the memory directory has none.
   policyFile: string | null;
@@ -133,6 +136,7 @@ export function loadRules(
     value: {
       rules: added === "" ? base : `${base}\n\n${added}`,
       rulesFile: rules === null ? null : rulesFile,
+      accepted: added === "" ? null : added,
     },
   };
 }

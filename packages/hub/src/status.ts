@@ -5,7 +5,7 @@
 import { chmodSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { ApprovalGrant, ClientWaiting } from "@pi-lot/protocol";
+import type { ApprovalGrant, ClientBudget, ClientWaiting } from "@pi-lot/protocol";
 import type { LinkStore } from "@pi-lot/protocol/link";
 import { defaultStateDir } from "./config.ts";
 import type { Hub } from "./hub.ts";
@@ -37,7 +37,7 @@ export interface StatusReport {
   approvals: ReturnType<Hub["pendingApprovals"]>;
   waiting: ClientWaiting[];
   limits: { perWorkstation: number | null; total: number | null; active: number };
-  budget: { spent: number; daily: number | null };
+  budget: ClientBudget;
   // ISO time of the last successful backup; null when none ran yet or backups are off.
   backup: { enabled: boolean; lastSuccess: string | null };
   // The verdicts on the hub's replies over the last seven days.
@@ -84,7 +84,7 @@ export function buildStatus({
     approvals: hub.pendingApprovals(),
     waiting: hub.waiting.summaries(),
     limits: { ...budget.sessionLimits, active: active.length },
-    budget: { spent: budget.spentToday(), daily: budget.status().daily },
+    budget: budget.status(),
     backup: {
       enabled: hub.backup?.enabled ?? false,
       lastSuccess:
@@ -186,6 +186,9 @@ export function formatStatus(report: StatusReport): string {
   lines.push(
     `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
     `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
+    budget.quietHours === null
+      ? "Quiet hours: none"
+      : `Quiet hours: ${budget.quietHours.from} to ${budget.quietHours.to} ${budget.timezone}, ${budget.quietHours.on ? "on now" : "off now"}`,
     `Feedback this week: ${report.feedback.up} up, ${report.feedback.down} down`,
   );
   lines.push(
