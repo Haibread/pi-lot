@@ -208,9 +208,9 @@ age -d -i key.txt hub-2026-11-28.db.age > ~/.local/state/pi-lot/hub.db
 
 Remove `hub.db-wal` and `hub.db-shm` from that directory first when they exist, then start the hub.
 
-`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
+`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml`, the rules and `policy.yaml` again: an invalid file is reported and the previous configuration stays.
 
-The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes and both rule files by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor, filter or signing program the repository configures: its commits are unsigned. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
+The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes, both rule files and `policy.yaml` by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `policy.yaml`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor, filter or signing program the repository configures: its commits are unsigned. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
 
 The hub never writes `RULES.md`, and adds a rule only when you accept it. When you ask for a lasting rule, it proposes the text, at most 400 characters, which you get word for word with an id:
 
@@ -229,6 +229,35 @@ PI_LOT_MODEL=<provider/id> task eval -- --rules-dir <memory directory>
 ```
 
 The model's credentials come from the environment, as for the hub. `--rules-dir` replays with your `RULES.md` and accepted rules instead of the built-in ones, `--only <text>` runs the cases whose id contains the text, and `--cases <file>` takes another case file. The report lists each case as `PASS` or `FAIL` with what differed, and the command exits with 1 when one fails.
+
+**Workstation policy** (`policy.yaml`)
+
+`policy.yaml`, in the memory directory, says which commands of a session wait for your approval. Without it, every workstation asks before a push to `main` or `master`, once at a time. Each scope adjusts the one above it: the built-in policy, then `base`, then the workstation's entry, then the entry of the project (declared in `hub.yaml`) whose directory the session was asked to run in. `push` fields replace the wider scope's; `rules` merge by id, a rule with an id already there replacing it.
+
+```yaml
+base:
+  push:
+    branches: [main, master] # a push to one of these asks
+    sensitive: true # offers Once only, never For this session or Always
+  rules:
+    - id: docker
+      command: docker # the words a shell command must hold in order
+      description: run docker
+workstations:
+  laptop:
+    push:
+      branches: [main, master, release]
+projects:
+  infra:
+    rules:
+      - id: terraform-apply
+        command: terraform apply
+        sensitive: true
+```
+
+A rule's `description` defaults to its command and `sensitive` to `false`. A command matches a shell segment that holds its first word as a program name or path, followed by its other words: `docker` matches `sudo docker run`, and `terraform apply` does not match `terraform -chdir=x apply`.
+
+The hub pushes the policy to each workstation when it connects and after each `/reload`, versioned by the commit of `policy.yaml`. A change that only hardens applies at once. A change that loosens (a branch no longer protected, a rule removed, narrowed or no longer sensitive) waits under **Needs you**: its sheet lists what loosens and what the same change already applied, and **Loosen the policy of <workstation>** applies it after your passkey. Until then, the workstation keeps its policy; to drop the change, edit `policy.yaml` again. A workstation refuses a loosening that does not carry your approval, and you get a notice. Changing a rule's command or sensitivity, or removing it, ends the grants given for it.
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
 
@@ -269,7 +298,7 @@ Open <http://localhost:8484>, sign in, open **Chat** and ask something about a r
 
 Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
-A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
+A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to a protected branch (`main` or `master` unless `policy.yaml` says otherwise) or runs a command a rule of `policy.yaml` names, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
 
 A rule that is not sensitive also offers **For this session** and **Always**. **Machines** lists these grants per workstation, with the rule, the scope and when it was given; **Revoke** takes one back at once, or when the workstation reconnects if it is offline. Always grants survive a worker restart; session grants end with their session.
 
