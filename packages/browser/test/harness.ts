@@ -85,6 +85,7 @@ export async function startTestHub() {
   return {
     origin,
     auth,
+    store,
     registry,
     workstations,
     script: scripted.script,

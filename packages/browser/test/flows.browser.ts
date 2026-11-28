@@ -16,22 +16,27 @@ let page: Page;
 let hub: Awaited<ReturnType<typeof startTestHub>>;
 const repo = mkdtempSync(join(tmpdir(), "pi-lot-browser-repo-"));
 
-beforeAll(async () => {
-  hub = await startTestHub();
-  browser = await chromium.launch();
-  page = await (await browser.newContext()).newPage();
-  const cdp = await page.context().newCDPSession(page);
+// A passkey device of its own for the page, as a phone or a security key would be.
+async function addAuthenticator(target: Page, transport: "internal" | "usb"): Promise<void> {
+  const cdp = await target.context().newCDPSession(target);
   await cdp.send("WebAuthn.enable");
   await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
       protocol: "ctap2",
-      transport: "internal",
+      transport,
       hasResidentKey: true,
       hasUserVerification: true,
       isUserVerified: true,
       automaticPresenceSimulation: true,
     },
   });
+}
+
+beforeAll(async () => {
+  hub = await startTestHub();
+  browser = await chromium.launch();
+  page = await (await browser.newContext()).newPage();
+  await addAuthenticator(page, "internal");
 }, 60_000);
 
 afterAll(async () => {
@@ -229,5 +234,45 @@ describe("the web interface in a real browser", () => {
     await revoke.click();
     await page.getByText("No rule is allowed without asking.").waitFor();
     expect(worker.store.grants()).toEqual([]);
+  });
+
+  test("a second passkey is added from Machines, then removed, and never the last one", async () => {
+    await page.evaluate(`location.hash = "workstations"`);
+    const passkeys = page.locator(".tpk .row:not(.row-head)");
+    await passkeys.first().getByText("signed in here").waitFor();
+    expect(await passkeys.count()).toBe(1);
+    expect(
+      await passkeys
+        .first()
+        .getByRole("button", { name: /Remove passkey/ })
+        .isDisabled(),
+    ).toBe(true);
+    // The first device holds the excluded passkey already: the new one goes on a key.
+    await addAuthenticator(page, "usb");
+    await page.getByRole("button", { name: "Add a passkey" }).click();
+    await until(() => hub.store.passkeys().length === 2);
+    await passkeys.nth(1).waitFor();
+    const added = passkeys.nth(1);
+    await added.getByRole("button", { name: /Remove passkey/ }).click();
+    await page.getByRole("button", { name: "Remove passkey", exact: true }).click();
+    await until(() => hub.store.passkeys().length === 1);
+    await page.getByText("The last passkey cannot be removed: add another one first.").waitFor();
+  });
+
+  test("a recovery link opened elsewhere registers a new passkey and signs this browser out", async () => {
+    const other = await (await browser.newContext()).newPage();
+    await addAuthenticator(other, "internal");
+    await other.goto(`${hub.origin}/#setup=${hub.auth.issueRecoveryToken()}`);
+    await other.getByRole("heading", { name: "Recover access" }).waitFor();
+    await other.getByRole("button", { name: "Register a new passkey" }).click();
+    await other.getByRole("button", { name: "Sign out" }).waitFor();
+    await page.getByRole("heading", { name: "Sign in" }).waitFor();
+
+    await other.evaluate(`location.hash = "workstations"`);
+    const lost = other.locator(".tpk .row:not(.row-head)", { hasNotText: "signed in here" });
+    await lost.getByRole("button", { name: /Remove passkey/ }).click();
+    await other.getByRole("button", { name: "Remove passkey", exact: true }).click();
+    await until(() => hub.store.passkeys().length === 1);
+    await other.close();
   });
 });
