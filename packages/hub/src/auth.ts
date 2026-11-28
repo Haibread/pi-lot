@@ -10,6 +10,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
+import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { log } from "./log.ts";
 import type { Store, StoredPasskey } from "./store.ts";
 
@@ -31,8 +32,6 @@ interface Challenge {
   expiresAt: number;
 }
 
-type Ceremony = "setup" | "login" | "confirm" | "add";
-
 export type AuthResult = { ok: true; token: string } | { ok: false; error: string };
 
 export type Refusal = "signed-out" | "unconfirmed" | "invalid" | "last" | "unknown";
@@ -53,6 +52,24 @@ const UNCONFIRMED: ChangeResult = {
   error: "Confirm with a passkey first.",
 };
 
+const SETUP_SLOT = "setup";
+const loginSlot = (challenge: string) => `login:${challenge}`;
+const confirmSlot = (session: string) => `confirm:${session}`;
+const addSlot = (session: string) => `add:${session}`;
+
+// The challenge an assertion answers, read from its client data before verifying it, to find
+// which sign-in prompt it belongs to.
+function challengeOf(response: AuthenticationResponseJSON): string {
+  try {
+    const data: unknown = JSON.parse(isoBase64URL.toUTF8String(response.response.clientDataJSON));
+    return typeof data === "object" && data !== null && "challenge" in data
+      ? String(data.challenge)
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -71,7 +88,9 @@ export class Auth {
   readonly #rpID: string;
   readonly #now: () => number;
   #setup: { value: string; expiresAt: number | null } | null;
-  readonly #challenges = new Map<Ceremony, Challenge>();
+  // Pending challenges by slot: one for the setup link, one per session to confirm or to add a
+  // passkey, one per sign-in prompt, so asking for a challenge never voids someone else's.
+  readonly #challenges = new Map<string, Challenge>();
   // Session hash → until when its passkey confirmation holds.
   readonly #confirmed = new Map<string, number>();
   readonly #sessionsEnded = new Set<() => void>();
@@ -118,14 +137,15 @@ export class Auth {
   async registrationOptions(
     setupToken: string,
   ): Promise<PublicKeyCredentialCreationOptionsJSON | null> {
-    return this.#setupValid(setupToken) ? this.#creationOptions("setup") : null;
+    return this.#setupValid(setupToken) ? this.#creationOptions(SETUP_SLOT) : null;
   }
 
   async register(setupToken: string, response: RegistrationResponseJSON): Promise<AuthResult> {
-    const challenge = this.#take("setup");
+    const challenge = this.#take(SETUP_SLOT);
     if (!this.#setupValid(setupToken)) {
       return { ok: false, error: "The setup link is no longer valid." };
     }
+    const setup = this.#setup;
     if (!challenge) {
       return { ok: false, error: "The registration expired; start again." };
     }
@@ -133,9 +153,15 @@ export class Auth {
     if (typeof verified === "string") {
       return { ok: false, error: verified };
     }
+    if (this.#known(verified.id)) {
+      return { ok: false, error: "This passkey is already registered." };
+    }
     const recovering = this.registered();
     this.#store.addPasskey(verified, this.#now());
-    this.#setup = null;
+    // A recovery token issued while this one was being verified stays valid.
+    if (this.#setup === setup) {
+      this.#setup = null;
+    }
     if (recovering) {
       this.#store.removeWebSessions();
       this.#confirmed.clear();
@@ -148,11 +174,11 @@ export class Auth {
   }
 
   loginOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
-    return this.#requestOptions("login");
+    return this.#requestOptions(loginSlot);
   }
 
   async login(response: AuthenticationResponseJSON): Promise<AuthResult> {
-    const verified = await this.#verifyAssertion("login", response);
+    const verified = await this.#verifyAssertion(loginSlot(challengeOf(response)), response);
     if (!verified.ok) {
       return verified;
     }
@@ -198,7 +224,8 @@ export class Auth {
   async confirmationOptions(
     cookieHeader: string | null,
   ): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
-    return this.#session(cookieHeader) ? this.#requestOptions("confirm") : null;
+    const session = this.#session(cookieHeader);
+    return session ? this.#requestOptions(() => confirmSlot(session.hash)) : null;
   }
 
   async confirm(
@@ -209,7 +236,7 @@ export class Auth {
     if (!session) {
       return SIGNED_OUT;
     }
-    const verified = await this.#verifyAssertion("confirm", response);
+    const verified = await this.#verifyAssertion(confirmSlot(session.hash), response);
     if (!verified.ok) {
       return { ok: false, reason: "invalid", error: verified.error };
     }
@@ -226,18 +253,20 @@ export class Auth {
     cookieHeader: string | null,
   ): Promise<PublicKeyCredentialCreationOptionsJSON | ChangeResult> {
     const refused = this.#unconfirmed(cookieHeader);
-    return refused ?? this.#creationOptions("add");
+    const session = this.#session(cookieHeader);
+    return refused ?? (session ? this.#creationOptions(addSlot(session.hash)) : SIGNED_OUT);
   }
 
   async addPasskey(
     cookieHeader: string | null,
     response: RegistrationResponseJSON,
   ): Promise<ChangeResult> {
-    const challenge = this.#take("add");
     const refused = this.#unconfirmed(cookieHeader);
-    if (refused) {
-      return refused;
+    const session = this.#session(cookieHeader);
+    if (refused || !session) {
+      return refused ?? SIGNED_OUT;
     }
+    const challenge = this.#take(addSlot(session.hash));
     if (!challenge) {
       return { ok: false, reason: "invalid", error: "The registration expired; start again." };
     }
@@ -245,7 +274,7 @@ export class Auth {
     if (typeof verified === "string") {
       return { ok: false, reason: "invalid", error: verified };
     }
-    if (this.#store.passkeys().some((passkey) => passkey.id === verified.id)) {
+    if (this.#known(verified.id)) {
       return { ok: false, reason: "invalid", error: "This passkey is already registered." };
     }
     this.#store.addPasskey(verified, this.#now());
@@ -285,7 +314,7 @@ export class Auth {
     return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`;
   }
 
-  #session(cookieHeader: string | null): { hash: string; passkeyId: string | null } | null {
+  #session(cookieHeader: string | null): { hash: string; passkeyId: string } | null {
     const token = readCookie(cookieHeader, SESSION_COOKIE);
     if (token === null) {
       return null;
@@ -320,20 +349,27 @@ export class Auth {
     return token;
   }
 
-  #remember(ceremony: Ceremony, challenge: string): void {
-    this.#challenges.set(ceremony, { value: challenge, expiresAt: this.#now() + CHALLENGE_TTL_MS });
+  #known(id: string): boolean {
+    return this.#store.passkeys().some((passkey) => passkey.id === id);
+  }
+
+  #remember(slot: string, challenge: string): void {
+    for (const [key, pending] of this.#challenges) {
+      if (pending.expiresAt <= this.#now()) {
+        this.#challenges.delete(key);
+      }
+    }
+    this.#challenges.set(slot, { value: challenge, expiresAt: this.#now() + CHALLENGE_TTL_MS });
   }
 
   // A challenge is used once, whatever the outcome, and only within its lifetime.
-  #take(ceremony: Ceremony): string | null {
-    const challenge = this.#challenges.get(ceremony);
-    this.#challenges.delete(ceremony);
+  #take(slot: string): string | null {
+    const challenge = this.#challenges.get(slot);
+    this.#challenges.delete(slot);
     return challenge && challenge.expiresAt > this.#now() ? challenge.value : null;
   }
 
-  async #creationOptions(
-    ceremony: "setup" | "add",
-  ): Promise<PublicKeyCredentialCreationOptionsJSON> {
+  async #creationOptions(slot: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const options = await generateRegistrationOptions({
       rpName: "pi-lot",
       rpID: this.#rpID,
@@ -345,7 +381,7 @@ export class Auth {
         transports: passkey.transports as AuthenticatorTransport[],
       })),
     });
-    this.#remember(ceremony, options.challenge);
+    this.#remember(slot, options.challenge);
     return options;
   }
 
@@ -379,7 +415,7 @@ export class Auth {
   }
 
   async #requestOptions(
-    ceremony: "login" | "confirm",
+    slotOf: (challenge: string) => string,
   ): Promise<PublicKeyCredentialRequestOptionsJSON> {
     const options = await generateAuthenticationOptions({
       rpID: this.#rpID,
@@ -389,15 +425,15 @@ export class Auth {
         transports: passkey.transports as AuthenticatorTransport[],
       })),
     });
-    this.#remember(ceremony, options.challenge);
+    this.#remember(slotOf(options.challenge), options.challenge);
     return options;
   }
 
   async #verifyAssertion(
-    ceremony: "login" | "confirm",
+    slot: string,
     response: AuthenticationResponseJSON,
   ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-    const challenge = this.#take(ceremony);
+    const challenge = this.#take(slot);
     if (!challenge) {
       return { ok: false, error: "The sign-in expired; start again." };
     }

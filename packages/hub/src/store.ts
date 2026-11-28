@@ -104,8 +104,11 @@ const MIGRATIONS = [
    ${ftsIndex("messages")}
    ${ftsIndex("results")}
    INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');`,
+  // A session must name the passkey that opened it, for removing the passkey to end it: the
+  // sessions opened before cannot, so they end here and their browsers sign in again.
   `ALTER TABLE passkeys ADD COLUMN last_used_at INTEGER;
-   ALTER TABLE web_sessions ADD COLUMN passkey_id TEXT;`,
+   ALTER TABLE web_sessions ADD COLUMN passkey_id TEXT;
+   DELETE FROM web_sessions;`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -350,11 +353,10 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
       .run(tokenHash, expiresAt, passkeyId);
   }
 
-  // The passkey that opened a valid session (null for one opened before passkeys were recorded),
-  // or undefined when the session is unknown or expired.
-  webSession(tokenHash: string): { passkeyId: string | null } | undefined {
+  // The passkey that opened a valid session, or undefined when it is unknown or expired.
+  webSession(tokenHash: string): { passkeyId: string } | undefined {
     const row = this.#db
-      .query<{ expires_at: number; passkey_id: string | null }, [string]>(
+      .query<{ expires_at: number; passkey_id: string }, [string]>(
         "SELECT expires_at, passkey_id FROM web_sessions WHERE token_hash = ?",
       )
       .get(tokenHash);

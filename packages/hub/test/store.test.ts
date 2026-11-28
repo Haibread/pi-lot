@@ -108,7 +108,7 @@ describe("archive", () => {
 });
 
 describe("passkeys", () => {
-  test("a session opened before passkeys were recorded stays valid after the upgrade", () => {
+  test("the upgrade ends the sessions opened before they named their passkey", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
     const path = join(dir, "hub.db");
     new Store(path).close();
@@ -122,7 +122,7 @@ describe("passkeys", () => {
     );
     db.close();
     const store = new Store(path);
-    expect(store.webSession("old")).toEqual({ passkeyId: null });
+    expect(store.webSession("old")).toBeUndefined();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });

@@ -260,9 +260,15 @@ describe("the web interface in a real browser", () => {
   });
 
   test("a recovery link opened elsewhere registers a new passkey and signs this browser out", async () => {
+    const link = `${hub.origin}/#setup=${hub.auth.issueRecoveryToken()}`;
+    await page.evaluate(`location.hash = "${new URL(link).hash}"`);
+    await page.getByRole("heading", { name: "Recover access" }).waitFor();
+    await page.getByRole("link", { name: "Back to pi-lot" }).click();
+    await page.getByRole("button", { name: "Sign out" }).waitFor();
+
     const other = await (await browser.newContext()).newPage();
     await addAuthenticator(other, "internal");
-    await other.goto(`${hub.origin}/#setup=${hub.auth.issueRecoveryToken()}`);
+    await other.goto(link);
     await other.getByRole("heading", { name: "Recover access" }).waitFor();
     await other.getByRole("button", { name: "Register a new passkey" }).click();
     await other.getByRole("button", { name: "Sign out" }).waitFor();

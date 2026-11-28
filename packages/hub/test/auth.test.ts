@@ -238,6 +238,41 @@ describe("managing passkeys", () => {
   });
 });
 
+describe("challenges", () => {
+  test("another session asking for challenges again and again does not void a confirmation", async () => {
+    const { auth } = setup();
+    const { passkey, session } = await owner(auth);
+    const stolen = await auth.login(assertion(passkey.authenticate(await auth.loginOptions())));
+    if (!stolen.ok) {
+      throw new Error("login failed");
+    }
+    const options = await auth.confirmationOptions(session);
+    for (let i = 0; i < 3; i++) {
+      await auth.confirmationOptions(cookie(stolen.token));
+      await auth.loginOptions();
+    }
+    const confirmed = await auth.confirm(
+      session,
+      assertion(passkey.authenticate(options as { challenge: string })),
+    );
+    expect(confirmed).toEqual({ ok: true });
+  });
+
+  test("two sign-in prompts open at once both work, each once", async () => {
+    const { auth } = setup();
+    const { passkey } = await owner(auth);
+    const first = await auth.loginOptions();
+    const second = await auth.loginOptions();
+    const answer = assertion(passkey.authenticate(first));
+    expect((await auth.login(answer)).ok).toBe(true);
+    expect((await auth.login(assertion(passkey.authenticate(second)))).ok).toBe(true);
+    expect(await auth.login(answer)).toEqual({
+      ok: false,
+      error: "The sign-in expired; start again.",
+    });
+  });
+});
+
 describe("recovery", () => {
   test("a recovery token adds a passkey, signs out every browser and keeps the others", async () => {
     const { auth } = setup();
@@ -272,6 +307,33 @@ describe("recovery", () => {
     now += 15 * 60 * 1000 + 1;
     expect(auth.setupToken).toBeNull();
     expect(await auth.registrationOptions(second)).toBeNull();
+  });
+
+  test("a passkey already registered is refused through a setup link", async () => {
+    const { auth, store } = setup();
+    const { passkey } = await owner(auth);
+    const token = auth.issueRecoveryToken();
+    const options = await auth.registrationOptions(token);
+    const again = await auth.register(
+      token,
+      attestation(passkey.register(options as { challenge: string })),
+    );
+    expect(again).toEqual({ ok: false, error: "This passkey is already registered." });
+    expect(store.passkeys()).toHaveLength(1);
+  });
+
+  test("a recovery token issued while a registration is checked stays valid", async () => {
+    const { auth } = setup();
+    await owner(auth);
+    const token = auth.issueRecoveryToken();
+    const options = await auth.registrationOptions(token);
+    const registering = auth.register(
+      token,
+      attestation(new SoftPasskey(ORIGIN).register(options as { challenge: string })),
+    );
+    const newer = auth.issueRecoveryToken();
+    expect((await registering).ok).toBe(true);
+    expect(auth.setupToken).toBe(newer);
   });
 
   test("a recovery token replaces the first setup link too", async () => {
