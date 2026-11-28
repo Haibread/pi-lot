@@ -5,11 +5,12 @@ import type {
   ClientOutput,
   ClientSession,
   ClientWorkstation,
+  HistoryEntry,
 } from "@pi-lot/protocol";
 
 export type Entry =
-  | { kind: "user"; text: string }
-  | { kind: "hub"; text: string }
+  | { kind: "user"; text: string; channel?: string | null }
+  | { kind: "hub"; text: string; channel?: string | null }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string };
 
@@ -57,6 +58,17 @@ export const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   interrupted: "interrupted",
 };
 
+function historyEntry(entry: HistoryEntry): Entry {
+  switch (entry.kind) {
+    case "user":
+      return { kind: "user", text: entry.text, channel: entry.channel };
+    case "reply":
+      return { kind: "hub", text: entry.text, channel: entry.channel };
+    case "notice":
+      return { kind: "notice", text: entry.text };
+  }
+}
+
 function withEntry(state: ChatState, entry: Entry): ChatState {
   return {
     ...state,
@@ -100,6 +112,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return withEntry(state, { kind: "notice", text: output.text });
         case "queued":
           return state;
+        case "history":
+          return { ...state, entries: output.entries.map(historyEntry) };
         case "workstations":
           return { ...state, workstations: output.workstations };
         case "sessions":

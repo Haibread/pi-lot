@@ -95,6 +95,29 @@ describe("Hub", () => {
     expect(prompts[0]).toEndWith("summarise the app README");
   });
 
+  test("keeps the conversation and shows it to a conversation that connects later", async () => {
+    const store = new Store(":memory:");
+    const registry = new Registry({ newId: sequentialIds() });
+    const scripted = await scriptedAgent(registry);
+    const hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
+    scripted.script([fauxAssistantMessage("All quiet.")]);
+    const first = client("c1");
+    hub.connect(first);
+    say(hub, first, "anything running?");
+    await hub.idle();
+    hub.alert("The queue to dev-1 is full.");
+
+    const later = client("c2");
+    hub.connect(later);
+
+    const shown = later.received.find((o) => o.type === "history");
+    expect(shown?.type === "history" && shown.entries).toMatchObject([
+      { kind: "user", channel: "test", text: "anything running?" },
+      { kind: "reply", channel: "test", text: "All quiet." },
+      { kind: "notice", channel: null, text: "The queue to dev-1 is full." },
+    ]);
+  });
+
   test("refuses a directory the workstation does not allow", async () => {
     const { registry, hub, script } = await setup();
     const sent = fakeWorker(registry);

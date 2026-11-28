@@ -139,6 +139,14 @@ describe("the web interface in a real browser", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
   });
 
+  test("a reloaded page shows the earlier chat", async () => {
+    await page.reload();
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByText("Started s-1.").waitFor();
+    await page.getByText("push the fix to main").waitFor();
+    await page.keyboard.press("Escape");
+  });
+
   test("a message steers the followed session from Live", async () => {
     await page.getByLabel(/Message to/).fill("rerun the tests");
     await page.getByRole("button", { name: "Steer" }).click();

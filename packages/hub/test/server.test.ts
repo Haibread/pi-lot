@@ -32,10 +32,10 @@ function freePort(): number {
 async function startHub() {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
-  let hub = new Hub({ router: scripted.router, agent: scripted.agent });
+  const store = new Store(":memory:");
+  let hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
   const port = freePort();
   const origin = `http://localhost:${port}`;
-  const store = new Store(":memory:");
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
   const serve = () =>
@@ -58,7 +58,7 @@ async function startHub() {
     server = serve();
   };
   const restartHub = () => {
-    hub = new Hub({ router: scripted.router, agent: scripted.agent });
+    hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
     server = serve();
   };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -335,6 +335,35 @@ describe("hub server", () => {
     );
   });
 
+  test("a reloaded client finds the earlier exchange", async () => {
+    const { script, signIn, connect } = await startHub();
+    const cookie = await signIn();
+    const open = async () => {
+      const received: ClientOutput[] = [];
+      const socket = connect(cookie);
+      cleanups.push(() => socket.close());
+      socket.addEventListener("message", (message) =>
+        received.push(JSON.parse(String(message.data))),
+      );
+      await new Promise((resolve) => socket.addEventListener("open", resolve));
+      return { socket, received };
+    };
+    script([fauxAssistantMessage("Nothing is running.")]);
+
+    const first = await open();
+    first.socket.send(JSON.stringify({ type: "message", text: "what is running?" }));
+    await until(() => first.received.some((o) => o.type === "reply"));
+    first.socket.close();
+
+    const second = await open();
+    await until(() => second.received.some((o) => o.type === "history"));
+    const history = second.received.find((o) => o.type === "history");
+    expect(history?.entries.map(({ kind, channel, text }) => ({ kind, channel, text }))).toEqual([
+      { kind: "user", channel: "web", text: "what is running?" },
+      { kind: "reply", channel: "web", text: "Nothing is running." },
+    ]);
+  });
+
   test("routes a chat message to a worker session and announces its end", async () => {
     const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -362,7 +391,10 @@ describe("hub server", () => {
     expect(
       received.filter(
         (output) =>
-          output.type !== "workstations" && output.type !== "sessions" && output.type !== "budget",
+          output.type !== "workstations" &&
+          output.type !== "sessions" &&
+          output.type !== "budget" &&
+          output.type !== "history",
       ),
     ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },

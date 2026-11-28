@@ -67,6 +67,13 @@ export const ClientBudget = z.object({
   timezone: z.string().nullable(),
 });
 export type ClientBudget = z.infer<typeof ClientBudget>;
+export const HistoryEntry = z.object({
+  at: z.number().int().nonnegative(),
+  kind: z.enum(["user", "reply", "notice"]),
+  channel: z.string().min(1).nullable(),
+  text: z.string(),
+});
+export type HistoryEntry = z.infer<typeof HistoryEntry>;
 
 export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reply"), text: z.string() }),
@@ -77,6 +84,7 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("workstations"), workstations: z.array(ClientWorkstation) }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("budget"), budget: ClientBudget }),
+  z.object({ type: z.literal("history"), entries: z.array(HistoryEntry) }),
   z.object({
     type: z.literal("approval.resolved"),
     requestId: z.string().min(1),
