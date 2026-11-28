@@ -46,7 +46,7 @@ let ca: string;
 beforeAll(async () => {
   const scripted = await scriptedAgent(new Registry());
   server = startServer({
-    hub: new Hub({ router: scripted.router, agent: scripted.agent }),
+    hub: new Hub({ router: scripted.router, agent: scripted.agent, memory: scripted.memory }),
     auth,
     host: "127.0.0.1",
     port: hubPort,

@@ -38,7 +38,12 @@ async function startHub() {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
   const store = new Store(":memory:");
-  let hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
+  let hub = new Hub({
+    router: scripted.router,
+    agent: scripted.agent,
+    memory: scripted.memory,
+    history: store,
+  });
   const port = freePort();
   const origin = `http://localhost:${port}`;
   const auth = new Auth({ store, origin, rpID: "localhost" });
@@ -63,7 +68,12 @@ async function startHub() {
     server = serve();
   };
   const restartHub = () => {
-    hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
+    hub = new Hub({
+      router: scripted.router,
+      agent: scripted.agent,
+      memory: scripted.memory,
+      history: store,
+    });
     server = serve();
   };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>

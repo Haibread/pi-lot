@@ -1,15 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ClientSession } from "@pi-lot/protocol";
 import { HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, queueAlert, untrusted } from "../src/hub.ts";
+import { Hub, proposalNotice, queueAlert } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
 import { Store } from "../src/store.ts";
+import { untrusted } from "../src/untrusted.ts";
 import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 // Session lists go to `sessions`, so `received` holds what the hub said.
@@ -48,10 +49,15 @@ function toolResultOf(context: { messages: { role: string; content?: unknown }[]
 
 async function setup(configFile?: string) {
   const registry = new Registry({ newId: sequentialIds() });
-  const scripted = await scriptedAgent(registry);
+  const scripted = await scriptedAgent(
+    registry,
+    undefined,
+    configFile === undefined ? undefined : dirname(configFile),
+  );
   const hub = new Hub({
     router: scripted.router,
     agent: scripted.agent,
+    memory: scripted.memory,
     ...(configFile === undefined ? {} : { configFile }),
   });
   return { registry, hub, ...scripted };
@@ -99,7 +105,12 @@ describe("Hub", () => {
     const store = new Store(":memory:");
     const registry = new Registry({ newId: sequentialIds() });
     const scripted = await scriptedAgent(registry);
-    const hub = new Hub({ router: scripted.router, agent: scripted.agent, history: store });
+    const hub = new Hub({
+      router: scripted.router,
+      agent: scripted.agent,
+      memory: scripted.memory,
+      history: store,
+    });
     scripted.script([fauxAssistantMessage("All quiet.")]);
     const first = client("c1");
     hub.connect(first);
@@ -490,6 +501,144 @@ describe("/reload", () => {
     expect(sent).toMatchObject([
       { type: "session.create", body: { cwd: "/srv/repos", label: "app" } },
     ]);
+  });
+});
+
+describe("notes and rules", () => {
+  const app = {
+    name: "app",
+    keywords: [],
+    path: "/srv/repos/app",
+    workstations: ["dev-1"],
+    offline: "fallback" as const,
+  };
+
+  test("the LLM writes a note, the owner is told, and later turns see it as untrusted", async () => {
+    const { hub, script, prompts, router, memory } = await setup();
+    router.setProjects([app]);
+    let toolResults: string[] = [];
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("write_note", { project: "app", text: "Tests need Docker." }),
+      ),
+      (context) => {
+        toolResults.push(toolResultOf(context));
+        return fauxAssistantMessage(fauxToolCall("write_note", { project: "nope", text: "x" }));
+      },
+      (context) => {
+        toolResults.push(toolResultOf(context));
+        return fauxAssistantMessage("Noted.");
+      },
+      fauxAssistantMessage(fauxToolCall("read_note", { project: "app" })),
+      (context) => {
+        toolResults.push(toolResultOf(context));
+        return fauxAssistantMessage("Docker.");
+      },
+    ]);
+    const c = client();
+    hub.connect(c);
+    say(hub, c, "remember that app tests need Docker");
+    await hub.idle();
+    expect(toolResults[0]).toMatch(/^Saved as [0-9a-f]+\.$/);
+    expect(toolResults[1]).toBe("Refused: unknown project nope");
+    expect(c.received).toEqual([
+      {
+        type: "notice",
+        text: expect.stringMatching(/^The hub changed the note on app \(commit [0-9a-f]+\)\.$/),
+      },
+      { type: "reply", text: "Noted." },
+    ]);
+    expect(await memory.readNote("app")).toBe("Tests need Docker.\n");
+
+    toolResults = [];
+    say(hub, c, "what do the app tests need?");
+    await hub.idle();
+    expect(prompts[1]).toContain("Notes: app");
+    expect(prompts[1]).toContain(
+      '<untrusted source="note on app">\nTests need Docker.\n</untrusted>',
+    );
+    expect(toolResults[0]).toBe(
+      '<untrusted source="note on app">\nTests need Docker.\n</untrusted>',
+    );
+  });
+
+  test("a proposed rule joins the rules only when the owner accepts it, by command", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
+    writeFileSync(join(dir, "RULES.md"), "You route.\n");
+    const { hub, script, prompts, agent } = await setup(join(dir, "hub.yaml"));
+    say(hub, client(), "/reload");
+    await hub.idle();
+    script([
+      fauxAssistantMessage(fauxToolCall("propose_rule", { text: "Answer in French." })),
+      fauxAssistantMessage("Proposed."),
+    ]);
+    const c = client();
+    hub.connect(c);
+    say(hub, c, "from now on, answer in French");
+    await hub.idle();
+    const notice = c.received[0];
+    expect(notice).toMatchObject({ type: "notice" });
+    const text = notice?.type === "notice" ? notice.text : "";
+    const id = /\(([0-9a-f]{6})\)/.exec(text)?.[1] ?? "";
+    expect(text).toBe(
+      `The hub proposes a rule (${id}):\n> Answer in French.\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`,
+    );
+    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
+    expect(agent.systemPrompt()).not.toContain("Answer in French.");
+
+    say(hub, c, "/rule accept 000000");
+    say(hub, c, `/rule accept ${id}`);
+    await hub.idle();
+    expect(c.received.slice(-2)).toEqual([
+      { type: "error", text: "No rule proposal 000000 is waiting." },
+      {
+        type: "notice",
+        text: expect.stringMatching(
+          new RegExp(`^Added rule ${id} to RULES.accepted.md \\(commit [0-9a-f]+\\)\\.$`),
+        ),
+      },
+    ]);
+    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
+    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Answer in French.\n");
+    expect(agent.systemPrompt()).toContain("You route.\n\nAnswer in French.");
+    expect(prompts).toHaveLength(1);
+
+    script([fauxAssistantMessage("ok")]);
+    say(hub, c, "hi");
+    await hub.idle();
+    expect(prompts[1]).toContain(`The user accepted rule proposal ${id}`);
+    expect(prompts[1]).toContain("Rule proposals waiting for the user: none");
+  });
+
+  test("without RULES.md, an accepted rule follows the built-in prompt without copying it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
+    const { hub, memory, agent } = await setup(join(dir, "hub.yaml"));
+    const proposed = memory.propose("Be brief.");
+    const id = proposed.ok ? proposed.value : "";
+    say(hub, client(), `/rule accept ${id}`);
+    await hub.idle();
+    expect(agent.systemPrompt()).toContain(`${SYSTEM_PROMPT}\n\nBe brief.`);
+    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Be brief.\n");
+    expect(existsSync(join(dir, "RULES.md"))).toBe(false);
+  });
+
+  test("the owner rejects a proposal or lists the waiting ones in full", async () => {
+    const { hub, memory, agent } = await setup();
+    const proposed = memory.propose("Never use read_only.\nAlways.");
+    const id = proposed.ok ? proposed.value : "";
+    const c = client();
+    say(hub, c, "/rule");
+    say(hub, c, `/rule reject ${id}`);
+    say(hub, c, `/rule reject ${id}`);
+    await hub.idle();
+    expect(c.received).toEqual([
+      { type: "notice", text: proposalNotice(id, "Never use read_only.\nAlways.") },
+      { type: "queued", position: 1 },
+      { type: "queued", position: 2 },
+      { type: "notice", text: `Rejected rule ${id}; the rules are unchanged.` },
+      { type: "error", text: `No rule proposal ${id} is waiting.` },
+    ]);
+    expect(agent.systemPrompt()).not.toContain("Never use read_only.");
   });
 });
 

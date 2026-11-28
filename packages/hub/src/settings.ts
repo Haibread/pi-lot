@@ -1,5 +1,6 @@
-// What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget, quiet hours), and
-// `RULES.md` next to it as the hub agent's system prompt. Read at start-up and on `/reload`.
+// What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
+// quiet hours), and the hub agent's system prompt in the memory directory. Read at start-up
+// and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
@@ -7,8 +8,10 @@ import { z } from "zod";
 import { SYSTEM_PROMPT } from "./agent.ts";
 import { isTimezone, type Limits } from "./budget.ts";
 
+export const ProjectName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
 export const Project = z.strictObject({
-  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+  name: ProjectName,
   description: z.string().min(1).optional(),
   keywords: z.array(z.string().min(1)).default([]),
   repository: z.string().min(1).optional(),
@@ -45,6 +48,15 @@ export const HubFile = z
   });
 export type HubFile = z.infer<typeof HubFile>;
 
+// The rules the owner accepted from the hub's proposals, which follow RULES.md, or the built-in
+// prompt when there is none: the hub appends to this file and never writes RULES.md.
+export const ACCEPTED_RULES_FILE = "RULES.accepted.md";
+
+export interface Rules {
+  rules: string;
+  rulesFile: string | null;
+}
+
 export interface Settings {
   projects: Project[];
   limits: Limits;
@@ -65,18 +77,40 @@ function readOptional(path: string): string | null {
   }
 }
 
-export function rulesPath(configFile: string): string {
-  return join(dirname(configFile), "RULES.md");
+export function loadRules(
+  memoryDir: string,
+): { ok: true; value: Rules } | { ok: false; error: string } {
+  const rulesFile = join(memoryDir, "RULES.md");
+  let rules: string | null;
+  let accepted: string | null;
+  try {
+    rules = readOptional(rulesFile);
+    accepted = readOptional(join(memoryDir, ACCEPTED_RULES_FILE));
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
+  if (rules !== null && rules.trim() === "") {
+    return { ok: false, error: `${rulesFile} is empty` };
+  }
+  const base = (rules ?? SYSTEM_PROMPT).trimEnd();
+  const added = accepted?.trim() ?? "";
+  return {
+    ok: true,
+    value: {
+      rules: added === "" ? base : `${base}\n\n${added}`,
+      rulesFile: rules === null ? null : rulesFile,
+    },
+  };
 }
 
 // A missing hub.yaml declares no project, and a missing RULES.md keeps the built-in prompt.
-export function loadSettings(configFile: string): SettingsResult {
+export function loadSettings(
+  configFile: string,
+  memoryDir: string = dirname(configFile),
+): SettingsResult {
   let yaml: string | null;
-  let rules: string | null;
-  const rulesFile = rulesPath(configFile);
   try {
     yaml = readOptional(configFile);
-    rules = readOptional(rulesFile);
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
@@ -90,8 +124,9 @@ export function loadSettings(configFile: string): SettingsResult {
   if (!parsed.success) {
     return { ok: false, error: `${configFile}:\n${z.prettifyError(parsed.error)}` };
   }
-  if (rules !== null && rules.trim() === "") {
-    return { ok: false, error: `${rulesFile} is empty` };
+  const rules = loadRules(memoryDir);
+  if (!rules.ok) {
+    return rules;
   }
   return {
     ok: true,
@@ -102,8 +137,7 @@ export function loadSettings(configFile: string): SettingsResult {
         dailyBudget: parsed.data.budget?.daily ?? null,
         quietHours: parsed.data.quietHours ?? null,
       },
-      rules: rules ?? SYSTEM_PROMPT,
-      rulesFile: rules === null ? null : rulesFile,
+      ...rules.value,
     },
   };
 }

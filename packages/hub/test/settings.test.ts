@@ -72,6 +72,25 @@ describe("loadSettings", () => {
     });
   });
 
+  test("reads RULES.md from the memory directory when it is another one", () => {
+    const file = configDir({ "RULES.md": "beside hub.yaml" });
+    const memory = join(configDir({ "RULES.md": "in the memory" }), "..");
+    expect(loadSettings(file, memory)).toMatchObject({
+      ok: true,
+      settings: { rules: "in the memory", rulesFile: join(memory, "RULES.md") },
+    });
+  });
+
+  test("follows RULES.md, or the built-in prompt, with the accepted rules", () => {
+    expect(loadSettings(configDir({ "RULES.accepted.md": "Be brief.\n" }))).toMatchObject({
+      ok: true,
+      settings: { rules: `${SYSTEM_PROMPT}\n\nBe brief.`, rulesFile: null },
+    });
+    expect(
+      loadSettings(configDir({ "RULES.md": "You route.\n", "RULES.accepted.md": "Be brief.\n" })),
+    ).toMatchObject({ ok: true, settings: { rules: "You route.\n\nBe brief." } });
+  });
+
   test("refuses an unknown key, a relative path or a project declared twice", () => {
     const project = "name: app\n    path: /srv/app\n    workstations: [dev-1]";
     for (const yaml of [

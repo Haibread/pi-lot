@@ -4,15 +4,18 @@ import type { Conversation, Output } from "../src/channel.ts";
 import {
   approvalButtonId,
   approvalMessage,
+  DISCORD_CAPABILITIES,
   DiscordChannel,
   type DiscordClick,
   type DiscordGateway,
   type DiscordMessage,
   type DiscordOutgoing,
+  escapeMarkdown,
 } from "../src/channels/discord.ts";
 import { messageOptions } from "../src/channels/discord-js.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub } from "../src/hub.ts";
+import { Hub, proposalNotice } from "../src/hub.ts";
+import { RULE_MAX_CHARS } from "../src/memory.ts";
 import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 const OWNER = "100000000000000001";
@@ -84,8 +87,8 @@ const settle = () => Bun.sleep(5);
 
 async function setup() {
   const registry = new Registry({ newId: sequentialIds() });
-  const { agent, router, script, prompts } = await scriptedAgent(registry);
-  const hub = new Hub({ router, agent });
+  const { agent, router, memory, script, prompts } = await scriptedAgent(registry);
+  const hub = new Hub({ router, agent, memory });
   const workerCommands = fakeWorker(registry);
   const gateway = new FakeGateway();
   const discord = new DiscordChannel({ hub, gateway, ownerId: OWNER, channelIds: [ALLOWED] });
@@ -110,7 +113,17 @@ async function setup() {
     }
     return shown;
   };
-  return { hub, gateway, script, prompts, workerCommands, turn, ownerWrites, showApproval };
+  return {
+    hub,
+    gateway,
+    memory,
+    script,
+    prompts,
+    workerCommands,
+    turn,
+    ownerWrites,
+    showApproval,
+  };
 }
 
 function button(message: DiscordOutgoing, label: string) {
@@ -316,11 +329,44 @@ describe("DiscordChannel", () => {
   });
 });
 
+describe("DiscordChannel, rule proposals", () => {
+  // Every character escaped, every line quoted: the rule still shows whole, in one message.
+  const worstCases = [
+    `a${"\n".repeat(RULE_MAX_CHARS - 2)}a`,
+    "-".repeat(RULE_MAX_CHARS),
+    "-\n".repeat(RULE_MAX_CHARS / 2).trim(),
+    "\\`*_~|>#[]()<-".repeat(RULE_MAX_CHARS).slice(0, RULE_MAX_CHARS),
+  ];
+
+  test("shows the longest proposal in full in one message, escaped, when proposed and listed", async () => {
+    const { gateway, memory, turn, ownerWrites } = await setup();
+    await ownerWrites();
+    for (const text of worstCases) {
+      const proposed = memory.propose(text);
+      if (!proposed.ok) {
+        throw new Error(proposed.error);
+      }
+      await settle();
+      const expected = escapeMarkdown(proposalNotice(proposed.value, text.trim()));
+      expect(expected.length).toBeLessThanOrEqual(DISCORD_CAPABILITIES.maxLength);
+      expect(gateway.sent.at(-1)?.message).toEqual({ content: expected, buttons: [], files: [] });
+    }
+    const before = gateway.sent.length;
+    gateway.message(OWNER, "/rule");
+    await turn();
+    const listed = gateway.sent.slice(before).map(({ message }) => message.content);
+    expect(listed).toEqual(
+      memory.proposals().map((p) => escapeMarkdown(proposalNotice(p.id, p.text))),
+    );
+    expect(listed).toHaveLength(worstCases.length);
+  });
+});
+
 describe("DiscordChannel.connect", () => {
   async function unreachable(failStarts: number) {
     const registry = new Registry({ newId: sequentialIds() });
-    const { agent, router } = await scriptedAgent(registry);
-    const hub = new Hub({ router, agent });
+    const { agent, router, memory } = await scriptedAgent(registry);
+    const hub = new Hub({ router, agent, memory });
     const gateway = new FakeGateway();
     gateway.failStarts = failStarts;
     const statuses: boolean[] = [];

@@ -51,6 +51,20 @@ describe("loadHubConfig", () => {
   });
 });
 
+describe("loadHubConfig, memory", () => {
+  test("keeps the memory in the config file's directory unless a directory is given", () => {
+    expect(loadHubConfig(["--config-file", "/srv/pi-lot/hub.yaml"], env)).toMatchObject({
+      config: { memoryDir: "/srv/pi-lot" },
+    });
+    expect(
+      loadHubConfig(["--memory-dir", "/srv/memory"], { ...env, PI_LOT_MEMORY_DIR: "/x" }),
+    ).toMatchObject({ config: { memoryDir: "/srv/memory" } });
+    expect(loadHubConfig([], { ...env, PI_LOT_MEMORY_DIR: "/var/lib/memory" })).toMatchObject({
+      config: { memoryDir: "/var/lib/memory" },
+    });
+  });
+});
+
 describe("loadHubConfig, Discord", () => {
   const token = "fake-discord-token-value";
   const owner = "100000000000000001";
