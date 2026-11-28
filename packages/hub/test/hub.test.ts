@@ -48,7 +48,11 @@ function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
         sessions.push(output.sessions);
       } else if (output.type === "waiting") {
         waiting.push(output.requests);
-      } else if (output.type !== "budget" && output.type !== "policies") {
+      } else if (
+        output.type !== "budget" &&
+        output.type !== "policies" &&
+        output.type !== "proposals"
+      ) {
         received.push(output);
       }
     },

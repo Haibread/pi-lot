@@ -15,6 +15,7 @@ import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
 import { POLICY_FILE } from "./policy.ts";
+import { Proposals } from "./proposals.ts";
 import { runRecover } from "./recovery.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
@@ -94,10 +95,18 @@ backup.configure(settings.backup);
 const backupTimer = setInterval(() => void backup.runIfDue(), 3_600_000);
 backupTimer.unref();
 void backup.runIfDue();
+const proposals = new Proposals({
+  configFile: config.configFile,
+  memoryDir: memory.dir,
+  registry,
+  waiting,
+  journal: store,
+});
 const agent = await createHubAgent({
   router,
   memory,
   archive,
+  proposals,
   rules: settings.rules,
   cwd,
   modelRuntime,
@@ -117,6 +126,8 @@ const hub = new Hub({
   memory,
   configFile: config.configFile,
   history: store,
+  proposals,
+  publicUrl: config.publicUrl,
   archive,
   rotation: settings.rotation,
   backup,

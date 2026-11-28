@@ -113,6 +113,21 @@ export class WaitingRequests {
     return true;
   }
 
+  // A cancelled request put back as it was, by the undo of its cancellation: it keeps its id
+  // and expires when it would have.
+  restore(request: WaitingRequest): RegistryResult<WaitingRequest> {
+    if (this.#requests.has(request.id)) {
+      return { ok: false, error: `request ${request.id} is already waiting` };
+    }
+    if (this.#requests.size >= MAX_WAITING) {
+      return { ok: false, error: `${MAX_WAITING} requests already wait for a workstation` };
+    }
+    this.#requests.set(request.id, request);
+    this.#persistence?.addWaiting(request);
+    this.#changed();
+    return { ok: true, value: request };
+  }
+
   add(request: Omit<WaitingRequest, "id" | "createdAt">): RegistryResult<WaitingRequest> {
     if (this.#requests.size >= MAX_WAITING) {
       return {

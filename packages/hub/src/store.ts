@@ -1,12 +1,13 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Feedback, HistoryEntry } from "@pi-lot/protocol";
+import { type Feedback, type HistoryEntry, ProposalChange } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
 import type { ArchivedResult, ArchiveHit, ArchiveStore } from "./archive.ts";
 import type { SpendLedger } from "./budget.ts";
 import type { ThreadLink, ThreadStore } from "./channels/discord.ts";
 import type { ConversationHistory } from "./hub.ts";
+import type { ChangeJournal, ChangeRecord } from "./proposals.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
 import type { WaitingPersistence, WaitingRequest } from "./waiting.ts";
 
@@ -145,6 +146,16 @@ const MIGRATIONS = [
      last_used_at INTEGER,
      passkey_id TEXT NOT NULL
    );`,
+  `CREATE TABLE changes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     at INTEGER NOT NULL,
+     channel TEXT NOT NULL,
+     proposal TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     diff TEXT NOT NULL,
+     change TEXT NOT NULL,
+     inverse TEXT
+   );`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -155,7 +166,8 @@ export class Store
     ConversationHistory,
     ArchiveStore,
     ThreadStore,
-    WaitingPersistence
+    WaitingPersistence,
+    ChangeJournal
 {
   readonly #db: Database;
   readonly link: LinkStore;
@@ -273,6 +285,50 @@ export class Store
 
   removeWaiting(id: string): void {
     this.#db.query("DELETE FROM waiting WHERE id = ?").run(id);
+  }
+
+  appendChange(record: Omit<ChangeRecord, "id">): number {
+    return Number(
+      this.#db
+        .query(
+          "INSERT INTO changes (at, channel, proposal, summary, diff, change, inverse) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          record.at,
+          record.channel,
+          record.proposal,
+          record.summary,
+          record.diff,
+          JSON.stringify(record.change),
+          record.inverse === null ? null : JSON.stringify(record.inverse),
+        ).lastInsertRowid,
+    );
+  }
+
+  lastChange(): ChangeRecord | null {
+    const row = this.#db
+      .query<
+        {
+          id: number;
+          at: number;
+          channel: string;
+          proposal: string;
+          summary: string;
+          diff: string;
+          change: string;
+          inverse: string | null;
+        },
+        []
+      >("SELECT * FROM changes ORDER BY id DESC LIMIT 1")
+      .get();
+    if (!row) {
+      return null;
+    }
+    return {
+      ...row,
+      change: ProposalChange.parse(JSON.parse(row.change)),
+      inverse: row.inverse === null ? null : ProposalChange.parse(JSON.parse(row.inverse)),
+    };
   }
 
   addSpend(at: number, amount: number): void {

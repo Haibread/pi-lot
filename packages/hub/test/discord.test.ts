@@ -485,6 +485,7 @@ describe("DiscordChannel.connect", () => {
       "sessions",
       "waiting",
       "policies",
+      "proposals",
       "budget",
       "notice",
     ]);

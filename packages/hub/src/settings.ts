@@ -100,7 +100,7 @@ export interface Settings {
 
 export type SettingsResult = { ok: true; settings: Settings } | { ok: false; error: string };
 
-function readOptional(path: string): string | null {
+export function readOptional(path: string): string | null {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
@@ -137,6 +137,29 @@ export function loadRules(
   };
 }
 
+// The text of policy.yaml, null when the file is missing; `name` prefixes the errors.
+export function parsePolicyFile(
+  yaml: string | null,
+  name: string,
+  projects: readonly Project[],
+): { ok: true; data: PolicyFile } | { ok: false; error: string } {
+  let raw: unknown;
+  try {
+    raw = yaml === null ? {} : (Bun.YAML.parse(yaml) ?? {});
+  } catch (error) {
+    return { ok: false, error: `${name}: ${(error as Error).message}` };
+  }
+  const parsed = PolicyFile.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, error: `${name}:\n${z.prettifyError(parsed.error)}` };
+  }
+  const problem = checkPolicyFile(parsed.data, projects);
+  if (problem !== null) {
+    return { ok: false, error: `${name}: ${problem}` };
+  }
+  return { ok: true, data: parsed.data };
+}
+
 // A missing policy.yaml keeps the built-in policy on every workstation.
 export function loadPolicy(
   memoryDir: string,
@@ -146,25 +169,37 @@ export function loadPolicy(
   | { ok: false; error: string } {
   const policyFile = join(memoryDir, POLICY_FILE);
   let yaml: string | null;
-  let raw: unknown;
   try {
     yaml = readOptional(policyFile);
-    raw = yaml === null ? {} : (Bun.YAML.parse(yaml) ?? {});
   } catch (error) {
     return { ok: false, error: `${policyFile}: ${(error as Error).message}` };
   }
-  const parsed = PolicyFile.safeParse(raw);
-  if (!parsed.success) {
-    return { ok: false, error: `${policyFile}:\n${z.prettifyError(parsed.error)}` };
-  }
-  const problem = checkPolicyFile(parsed.data, projects);
-  if (problem !== null) {
-    return { ok: false, error: `${policyFile}: ${problem}` };
+  const parsed = parsePolicyFile(yaml, policyFile, projects);
+  if (!parsed.ok) {
+    return parsed;
   }
   return {
     ok: true,
     value: { policy: parsed.data, policyFile: yaml === null ? null : policyFile },
   };
+}
+
+// The text of hub.yaml, null when the file is missing; `name` prefixes the errors.
+export function parseHubFile(
+  yaml: string | null,
+  name: string,
+): { ok: true; data: HubFile } | { ok: false; error: string } {
+  let raw: unknown;
+  try {
+    raw = yaml === null ? {} : (Bun.YAML.parse(yaml) ?? {});
+  } catch (error) {
+    return { ok: false, error: `${name}: ${(error as Error).message}` };
+  }
+  const parsed = HubFile.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, error: `${name}:\n${z.prettifyError(parsed.error)}` };
+  }
+  return { ok: true, data: parsed.data };
 }
 
 // A missing hub.yaml declares no project, and a missing RULES.md keeps the built-in prompt.
@@ -178,15 +213,9 @@ export function loadSettings(
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
-  let raw: unknown;
-  try {
-    raw = yaml === null ? {} : (Bun.YAML.parse(yaml) ?? {});
-  } catch (error) {
-    return { ok: false, error: `${configFile}: ${(error as Error).message}` };
-  }
-  const parsed = HubFile.safeParse(raw);
-  if (!parsed.success) {
-    return { ok: false, error: `${configFile}:\n${z.prettifyError(parsed.error)}` };
+  const parsed = parseHubFile(yaml, configFile);
+  if (!parsed.ok) {
+    return parsed;
   }
   const rules = loadRules(memoryDir);
   if (!rules.ok) {

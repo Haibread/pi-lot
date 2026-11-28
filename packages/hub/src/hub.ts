@@ -37,6 +37,12 @@ import {
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
 import { POLICY_FILE, Policies, type PolicyFile } from "./policy.ts";
+import {
+  type ChangeJournal,
+  type PendingProposal,
+  type ProposalEvent,
+  Proposals,
+} from "./proposals.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
 import type { Project } from "./settings.ts";
@@ -50,6 +56,8 @@ interface Turn {
   text: string;
   // Heard in the queue, so the owner's messages keep their order; the reply is spoken too.
   voice?: Attachment;
+  // The owner's click on a proposal, applied in the queue like `/reload`.
+  apply?: ProposalAnswer;
 }
 
 export const VOICE_OFF = "Voice messages are off: the hub has no speech API key.";
@@ -150,6 +158,7 @@ export class Hub implements ChannelHub {
   readonly waiting: WaitingRequests;
   readonly backup: Backup | undefined;
   readonly policies: Policies;
+  readonly proposals: Proposals;
   #agent: Agent;
   #memory: Memory;
   #configFile: string | undefined;
@@ -159,6 +168,9 @@ export class Hub implements ChannelHub {
   #busy = false;
   #pending: string[] = [];
   #approvals = new Map<string, PendingApproval>();
+  // The conversations each pending proposal was shown in, by proposal id.
+  #proposalsShown = new Map<string, Set<string>>();
+  #publicUrl: string | undefined;
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
   #sessionsDirty = false;
@@ -196,6 +208,10 @@ export class Hub implements ChannelHub {
     backup?: Backup;
     voice?: Voice;
     policy?: { file: PolicyFile; projects: readonly Project[]; version: string | null };
+    proposals?: Proposals;
+    journal?: ChangeJournal;
+    // Where a proposal that takes a passkey is confirmed.
+    publicUrl?: string;
     now?: () => number;
   }) {
     this.#now = options.now ?? Date.now;
@@ -221,6 +237,17 @@ export class Hub implements ChannelHub {
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
+    this.#publicUrl = options.publicUrl;
+    this.proposals =
+      options.proposals ??
+      new Proposals({
+        configFile: options.configFile,
+        memoryDir: options.memory.dir,
+        registry: this.registry,
+        waiting: this.waiting,
+        ...(options.journal ? { journal: options.journal } : {}),
+      });
+    this.proposals.onChange((event) => this.#proposalEvent(event));
     // A restart starts a new session too: it gets the last exchanges the archive kept.
     const kept = this.#history?.recent(1) ?? [];
     if (kept.length > 0) {
@@ -279,9 +306,140 @@ export class Hub implements ChannelHub {
     }
   }
 
-  // The owner's click on a proposed change, by the hash of what they were shown.
-  applyProposal(conversation: Conversation, _answer: ProposalAnswer): void {
-    conversation.send({ type: "error", text: "This proposal is no longer pending." });
+  proposalsOutput(): Output {
+    return { type: "proposals", proposals: this.proposals.list() };
+  }
+
+  // A proposal comes from a turn: it shows in the conversation of that turn and in every live
+  // one, like an approval.
+  #proposalEvent(event: ProposalEvent): void {
+    if (event.type === "proposed") {
+      const { proposal } = event;
+      const shown = new Set<string>();
+      this.#proposalsShown.set(proposal.id, shown);
+      this.#record(
+        "notice",
+        null,
+        `The hub proposes a change (${proposal.id}): ${proposal.summary}`,
+      );
+      const origin = this.#turnConversation ?? this.#last();
+      for (const conversation of this.#conversations.values()) {
+        if (conversation.capabilities.live || conversation === origin) {
+          shown.add(conversation.id);
+          conversation.send(this.proposalsOutput());
+        }
+      }
+      return;
+    }
+    const shown = this.#proposalsShown.get(event.id) ?? new Set();
+    this.#proposalsShown.delete(event.id);
+    for (const id of shown) {
+      this.#conversations
+        .get(id)
+        ?.send({ type: "proposal.resolved", id: event.id, outcome: event.outcome });
+    }
+    this.#toLive(this.proposalsOutput());
+  }
+
+  // The owner's click on a proposal, by the hash of what they were shown: the change is applied
+  // by code, in the turn queue. A proposal of class `passkey` takes `confirm`, the fresh passkey
+  // assertion only a signed-in browser makes; no other channel passes one.
+  applyProposal(conversation: Conversation, answer: ProposalAnswer, confirm?: () => boolean): void {
+    const pending = this.proposals.get(answer.id);
+    if (!pending || pending.proposal.hash !== answer.hash) {
+      const checked = this.proposals.check(answer);
+      conversation.send({ type: "error", text: checked.ok ? "Unknown proposal." : checked.error });
+      return;
+    }
+    if (pending.proposal.class === "passkey" && !confirm?.()) {
+      const where =
+        this.#publicUrl === undefined
+          ? "in the web interface"
+          : `on the web: ${this.#publicUrl}/#proposal/${answer.id}`;
+      conversation.send({ type: "error", text: `Confirm with your passkey ${where}` });
+      return;
+    }
+    this.#queue.push({ conversation, text: "", apply: answer });
+    if (!this.#busy) {
+      void this.#drain();
+    }
+  }
+
+  async #apply(conversation: Conversation, answer: ProposalAnswer): Promise<void> {
+    const checked = this.proposals.check(answer);
+    if (!checked.ok) {
+      conversation.send({ type: "error", text: checked.error });
+      return;
+    }
+    const pending = checked.value;
+    const { proposal } = pending;
+    const { change } = proposal;
+    let applied: boolean;
+    if (pending.path !== null) {
+      applied = await this.#applyFile(conversation, pending);
+    } else if (change.kind === "grant.revoke") {
+      applied = this.revokeGrant(conversation, change.workstation, {
+        ruleId: change.ruleId,
+        sessionId: change.sessionId,
+      });
+    } else if (change.kind === "waiting.cancel") {
+      applied = this.cancelWaiting(conversation, change.id);
+    } else if (change.kind === "waiting.restore") {
+      const restored = this.waiting.restore(change.request);
+      if (!restored.ok) {
+        conversation.send({
+          type: "error",
+          text: `Could not put the request back: ${restored.error}.`,
+        });
+      }
+      applied = restored.ok;
+    } else {
+      conversation.send({
+        type: "error",
+        text: `A ${change.kind} is not applied from a proposal.`,
+      });
+      applied = false;
+    }
+    if (!applied) {
+      this.proposals.failed(proposal.id);
+      return;
+    }
+    const number = this.proposals.applied(pending, conversation.channel);
+    const text = `Applied proposal ${proposal.id}${number === null ? "" : ` as change #${number}`}: ${proposal.summary}`;
+    this.#record("notice", null, text);
+    conversation.send({ type: "notice", text });
+    this.#pending.push(`The user applied proposal ${proposal.id}: ${proposal.summary}`);
+  }
+
+  // The file is written, committed when it lives in the memory directory, then reloaded; a
+  // reload that fails puts the previous content back.
+  async #applyFile(conversation: Conversation, pending: PendingProposal): Promise<boolean> {
+    const { id } = pending.proposal;
+    const file = pending.proposal.file ?? "the file";
+    await this.#memory.recordOwnerChanges().catch((error: unknown) => {
+      log.error("memory.owner_changes.failed", { error });
+    });
+    try {
+      this.proposals.write(pending);
+    } catch (error) {
+      log.error("proposal.write.failed", { id, error });
+      conversation.send({
+        type: "error",
+        text: `Could not write ${file}: ${(error as Error).message}`,
+      });
+      return false;
+    }
+    await this.#memory
+      .recordChange(`apply the owner's change to ${file} (proposal ${id})`)
+      .catch((error: unknown) => log.error("memory.change.failed", { id, error }));
+    if (await this.#reload(conversation)) {
+      return true;
+    }
+    this.proposals.restore(pending);
+    await this.#memory
+      .recordChange(`restore ${file}: proposal ${id} did not load`)
+      .catch((error: unknown) => log.error("memory.change.failed", { id, error }));
+    return false;
   }
 
   waitingOutput(): Output {
@@ -309,6 +467,10 @@ export class Hub implements ChannelHub {
     conversation.send(this.sessionsOutput());
     conversation.send(this.waitingOutput());
     conversation.send(this.policiesOutput());
+    conversation.send(this.proposalsOutput());
+    for (const proposal of this.proposals.list()) {
+      this.#proposalsShown.get(proposal.id)?.add(conversation.id);
+    }
     conversation.send(this.#budgetOutput());
     if (this.#history) {
       conversation.send({ type: "history", entries: this.#history.recent(HISTORY_ON_CONNECT) });
@@ -508,17 +670,18 @@ export class Hub implements ChannelHub {
   }
 
   // From the owner's browser, past the LLM, like an approval answer.
-  cancelWaiting(conversation: Conversation, id: string): void {
+  cancelWaiting(conversation: Conversation, id: string): boolean {
     const request = this.waiting.remove(id);
     if (!request) {
       conversation.send({ type: "error", text: `Request ${id} is no longer waiting.` });
-      return;
+      return false;
     }
     log.info("waiting.cancelled", { id, channel: conversation.channel });
     this.#pending.push(`The user cancelled waiting request ${id}.`);
     const text = `Cancelled the waiting request ${waitingTitle(request)}.`;
     this.#record("notice", null, text);
     conversation.send({ type: "notice", text });
+    return true;
   }
 
   // Called on a timer: a session that has answered and then heard nothing from the owner for
@@ -576,21 +739,21 @@ export class Hub implements ChannelHub {
 
   // A revocation takes the same path as an approval answer, past the LLM. It only hardens, so it
   // needs no confirmation, and it waits in the workstation's queue while that is offline.
-  revokeGrant(conversation: Conversation, worker: string, revoke: ApprovalRevoke): void {
+  revokeGrant(conversation: Conversation, worker: string, revoke: ApprovalRevoke): boolean {
     const record = this.registry.workers.get(worker);
     const held = record?.grants.some(
       (grant) => grant.rule.id === revoke.ruleId && grant.sessionId === revoke.sessionId,
     );
     if (!record || !held) {
       conversation.send({ type: "error", text: `${worker} holds no such grant.` });
-      return;
+      return false;
     }
     if (!record.send({ type: "approval.revoke", body: revoke })) {
       conversation.send({
         type: "error",
         text: `${worker}'s queue is full: the grant stays until it drains.`,
       });
-      return;
+      return false;
     }
     log.info("approval.revoke.sent", {
       worker,
@@ -604,6 +767,7 @@ export class Hub implements ChannelHub {
         text: `${worker} is offline: the grant is revoked when it reconnects.`,
       });
     }
+    return true;
   }
 
   workerEvent(worker: string, event: WorkerEvent): void {
@@ -904,6 +1068,12 @@ export class Hub implements ChannelHub {
       this.#describeApprovals(),
       notes.summary,
       `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
+      `Changes proposed to the user: ${
+        this.proposals
+          .list()
+          .map((p) => `${p.id} (${p.summary})`)
+          .join(", ") || "none"
+      }`,
     ];
     const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
     if (this.#handOver !== null) {
@@ -930,6 +1100,10 @@ export class Hub implements ChannelHub {
         const next = this.#queue.shift();
         if (!next) {
           break;
+        }
+        if (next.apply) {
+          await this.#apply(next.conversation, next.apply);
+          continue;
         }
         const turn = next.voice ? await this.#hear(next, next.voice) : next;
         if (!turn) {
@@ -1022,10 +1196,10 @@ export class Hub implements ChannelHub {
   }
 
   // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
-  async #reload(conversation: Conversation): Promise<void> {
+  async #reload(conversation: Conversation): Promise<boolean> {
     if (this.#configFile === undefined) {
       conversation.send({ type: "error", text: "This hub has no configuration file to reload." });
-      return;
+      return false;
     }
     await this.#memory.recordOwnerChanges().catch((error: unknown) => {
       log.error("memory.owner_changes.failed", { error });
@@ -1037,7 +1211,7 @@ export class Hub implements ChannelHub {
         type: "error",
         text: `Reload failed; the previous configuration stays.\n${result.error}`,
       });
-      return;
+      return false;
     }
     const { projects, limits, retentionDays, rotation, waitHours, backup, rules, rulesFile } =
       result.settings;
@@ -1061,6 +1235,7 @@ export class Hub implements ChannelHub {
       type: "notice",
       text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}, ${policyText(result.settings.policyFile, policyVersion)}.`,
     });
+    return true;
   }
 
   async #answerRule(

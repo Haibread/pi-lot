@@ -259,6 +259,12 @@ export class Memory {
     return this.#exclusive(() => this.#recordOwnerChanges());
   }
 
+  // A change the owner applied with a click, to hub.yaml (when it lives here) or policy.yaml:
+  // a commit of its own, after the owner's own edits.
+  recordChange(message: string): Promise<string | null> {
+    return this.#exclusive(() => this.#commit(this.#owned, message));
+  }
+
   // The commit that last changed one of the owner's files, when the file matches it; null when
   // it was never committed, differs from its last commit, or git cannot tell.
   version(path: string): Promise<string | null> {

@@ -697,6 +697,7 @@ describe("hub server", () => {
           output.type !== "budget" &&
           output.type !== "waiting" &&
           output.type !== "policies" &&
+          output.type !== "proposals" &&
           output.type !== "history",
       ),
     ).toEqual([
@@ -1241,8 +1242,8 @@ describe("terminal", () => {
     const calls: string[] = [];
     hub.hub.receive = () => calls.push("receive");
     hub.hub.answerApproval = () => calls.push("answerApproval");
-    hub.hub.revokeGrant = () => calls.push("revokeGrant");
-    hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
+    hub.hub.revokeGrant = () => calls.push("revokeGrant") > 0;
+    hub.hub.cancelWaiting = () => calls.push("cancelWaiting") > 0;
     hub.hub.rate = () => calls.push("rate");
     hub.hub.approvePolicy = () => calls.push("approvePolicy");
     hub.hub.follow = () => calls.push("follow");

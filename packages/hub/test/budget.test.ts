@@ -138,7 +138,8 @@ function client(id = "c1"): Recorded {
       } else if (
         output.type !== "sessions" &&
         output.type !== "waiting" &&
-        output.type !== "policies"
+        output.type !== "policies" &&
+        output.type !== "proposals"
       ) {
         received.push(output);
       }

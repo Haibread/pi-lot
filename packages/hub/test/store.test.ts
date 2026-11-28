@@ -132,7 +132,7 @@ describe("archive", () => {
             DROP TABLE messages_fts; DROP TABLE results_fts; DROP TABLE results;
             ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
-            DROP TABLE waiting; DROP TABLE terminal_tokens;
+            DROP TABLE waiting; DROP TABLE terminal_tokens; DROP TABLE changes;
             ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
             ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 6;`);
@@ -229,7 +229,7 @@ describe("passkeys", () => {
     const db = new Database(path);
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
-            DROP TABLE waiting; DROP TABLE terminal_tokens;
+            DROP TABLE waiting; DROP TABLE terminal_tokens; DROP TABLE changes;
             ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
             ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 7;`);

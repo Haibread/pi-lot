@@ -12,6 +12,9 @@ import type {
   ClientWaiting,
   Delivery,
   HistoryEntry,
+  Proposal,
+  ProposalAnswer,
+  ProposalOutcome,
   TurnFrom,
 } from "@pi-lot/protocol";
 
@@ -74,6 +77,8 @@ export type Output =
   | { type: "history"; entries: HistoryEntry[] }
   | { type: "waiting"; requests: ClientWaiting[] }
   | { type: "policies"; changes: ClientPolicyChange[] }
+  | { type: "proposals"; proposals: Proposal[] }
+  | { type: "proposal.resolved"; id: string; outcome: ProposalOutcome }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 // A session just started on behalf of a conversation, as an adapter that can give it a
@@ -115,6 +120,8 @@ export interface ChannelHub {
   // knows no such session, or it has ended: its place is no longer needed.
   resumeSession: (sessionId: string, place: Conversation) => boolean;
   answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
+  // The owner's click on a proposed change, by the hash they were shown.
+  applyProposal: (conversation: Conversation, answer: ProposalAnswer) => void;
   // For a live conversation: the session whose activity it shows, or null for none.
   follow: (conversation: Conversation, sessionId: string | null) => void;
 }

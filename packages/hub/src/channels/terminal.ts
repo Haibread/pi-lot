@@ -19,6 +19,7 @@ export function toTerminalOutput(output: Output): TerminalOutput | null {
     case "error":
     case "sessions":
     case "activity":
+    case "proposals":
       return output;
     case "approval": {
       const { approval } = output;
