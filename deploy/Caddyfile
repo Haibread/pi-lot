@@ -1,0 +1,6 @@
+# Reverse proxy for the hub: terminates TLS and forwards the web interface and both
+# WebSocket endpoints (/client, /worker). Caddy upgrades WebSockets without extra directives
+# and passes the Origin header through untouched, which the hub's origin check needs.
+{$PI_LOT_SITE:pilot.example.com} {
+	reverse_proxy {$PI_LOT_UPSTREAM:127.0.0.1:8484}
+}
