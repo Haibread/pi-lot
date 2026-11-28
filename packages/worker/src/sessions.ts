@@ -136,11 +136,15 @@ export class Sessions {
           cwd: requested,
           root: this.#options.worktreeRoot,
           sessionId,
+          baseBranch: body.baseBranch,
         });
         cwd = worktree?.cwd ?? requested;
       } catch (error) {
         log.error("worktree.failed", { sessionId, cwd: requested, error });
-        this.#error(sessionId, `could not create a worktree for ${requested}`);
+        this.#error(
+          sessionId,
+          `could not create a worktree for ${requested}: ${(error as Error).message}`,
+        );
         return;
       }
     }

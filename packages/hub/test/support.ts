@@ -6,14 +6,19 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import { Registry } from "../src/registry.ts";
+import { Router } from "../src/routing.ts";
 
 export interface ScriptedAgent {
   agent: Agent;
   prompts: string[];
+  router: Router;
   script: (steps: FauxResponseStep[]) => void;
 }
 
-export async function scriptedAgent(registry: Registry): Promise<ScriptedAgent> {
+export async function scriptedAgent(
+  registry: Registry,
+  router = new Router(registry),
+): Promise<ScriptedAgent> {
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
   const faux = fauxProvider();
   const modelRuntime = await ModelRuntime.create({
@@ -21,10 +26,11 @@ export async function scriptedAgent(registry: Registry): Promise<ScriptedAgent> 
     modelsPath: join(dir, "models.json"),
   });
   modelRuntime.registerNativeProvider(faux.provider);
-  const agent = await createHubAgent({ registry, cwd: dir, modelRuntime, model: faux.getModel() });
+  const agent = await createHubAgent({ router, cwd: dir, modelRuntime, model: faux.getModel() });
   const prompts: string[] = [];
   return {
     prompts,
+    router,
     script: (steps) =>
       faux.setResponses(
         steps.map((step) => (context, options, state, model) => {

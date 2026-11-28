@@ -40,4 +40,13 @@ describe("loadHubConfig", () => {
       config: { publicUrl: "https://hub.example.org" },
     });
   });
+
+  test("reads hub.yaml from the XDG config directory unless a file is given", () => {
+    expect(loadHubConfig([], { ...env, XDG_CONFIG_HOME: "/etc/xdg" })).toMatchObject({
+      config: { configFile: "/etc/xdg/pi-lot/hub.yaml" },
+    });
+    expect(
+      loadHubConfig(["--config-file", "/srv/hub.yaml"], { ...env, PI_LOT_CONFIG_FILE: "/x.yaml" }),
+    ).toMatchObject({ config: { configFile: "/srv/hub.yaml" } });
+  });
 });
