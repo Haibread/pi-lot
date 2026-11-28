@@ -32,7 +32,7 @@ function freePort(): number {
 async function startHub() {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
-  let hub = new Hub({ registry, agent: scripted.agent });
+  let hub = new Hub({ router: scripted.router, agent: scripted.agent });
   const port = freePort();
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
@@ -58,7 +58,7 @@ async function startHub() {
     server = serve();
   };
   const restartHub = () => {
-    hub = new Hub({ registry, agent: scripted.agent });
+    hub = new Hub({ router: scripted.router, agent: scripted.agent });
     server = serve();
   };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>

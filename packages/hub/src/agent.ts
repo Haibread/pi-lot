@@ -11,7 +11,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { log } from "./log.ts";
-import type { Registry, RegistryResult, SessionRecord } from "./registry.ts";
+import type { RegistryResult, SessionRecord } from "./registry.ts";
+import type { Router } from "./routing.ts";
 
 export const HUB_TOOL_NAMES = ["create_session", "send_to_session", "abort_session"] as const;
 
@@ -20,10 +21,10 @@ export const SYSTEM_PROMPT = `You are the hub of pi-lot. Your user talks to you 
 For every message, do one of:
 - answer it yourself when it is a quick question that needs no file, page or repository;
 - send it to an existing session with send_to_session when it continues that session's work;
-- start a session with create_session on the workstation and directory it concerns;
+- start a session with create_session: with the project when the request concerns a declared project, otherwise on the workstation and directory it concerns;
 - ask one short question, with your two or three best guesses, when the target is ambiguous.
 
-Each message starts with the current state of workstations and sessions, built by the hub's code. Only use the workstations, directories and sessions listed there.
+Each message starts with the current state of workstations, projects and sessions, built by the hub's code. Only use the workstations, directories, projects and sessions listed there. A project names its directory and its preferred workstations: create_session with the project picks the workstation and cuts the session's branch from the project's base branch. When the state says the user designated a workstation for this message, the hub's code refuses any other.
 
 Sessions run in their own git worktree and can read, edit and run commands there. Pass read_only when a request only needs to read: the session then gets read, search and list tools and no worktree. Some commands, such as a push to a protected branch, wait for the user's approval: the user answers it directly, and you can neither see nor give that answer. When the user asks to stop or cancel what a session is doing, use abort_session, never a message to the session.
 
@@ -35,23 +36,33 @@ function textResult(text: string) {
   return { content: [{ type: "text" as const, text }], details: {} };
 }
 
-function sessionResult(result: RegistryResult<SessionRecord>, verb: string) {
-  if (!result.ok) {
-    return textResult(`Refused: ${result.error}`);
-  }
-  const session = result.value;
-  return textResult(`${verb} ${session.sessionId} on ${session.worker} in ${session.cwd}.`);
+function describeSession(session: SessionRecord, verb: string): string {
+  return `${verb} ${session.sessionId} on ${session.worker} in ${session.cwd}.`;
 }
 
-export function hubTools(registry: Registry): ToolDefinition[] {
+function sessionResult(result: RegistryResult<SessionRecord>, verb: string) {
+  return textResult(result.ok ? describeSession(result.value, verb) : `Refused: ${result.error}`);
+}
+
+export function hubTools(router: Router): ToolDefinition[] {
   const createSession = defineTool({
     name: "create_session",
     label: "Create session",
     description:
-      "Start a Pi session on a workstation, in a directory that workstation allows, with a first prompt.",
+      "Start a Pi session with a first prompt: for a declared project, or on a workstation in a directory it allows.",
     parameters: Type.Object({
-      workstation: Type.String({ description: "Workstation name, as listed in the state" }),
-      cwd: Type.String({ description: "Absolute directory the session runs in" }),
+      project: Type.Optional(
+        Type.String({ description: "Project name, as listed in the state, instead of a cwd" }),
+      ),
+      workstation: Type.Optional(
+        Type.String({
+          description:
+            "Workstation name, as listed in the state; with a project, defaults to its preferred one",
+        }),
+      ),
+      cwd: Type.Optional(
+        Type.String({ description: "Absolute directory the session runs in, without a project" }),
+      ),
       prompt: Type.String({ description: "First message of the session" }),
       label: Type.Optional(Type.String({ description: "Short topic label for the session" })),
       read_only: Type.Optional(
@@ -59,20 +70,30 @@ export function hubTools(registry: Registry): ToolDefinition[] {
       ),
     }),
     execute: async (_id, params) => {
-      const result = registry.createSession({
-        worker: params.workstation,
+      const result = router.createSession({
+        project: params.project,
+        workstation: params.workstation,
         cwd: params.cwd,
         prompt: params.prompt,
         label: params.label,
         readOnly: params.read_only === true,
       });
       log.info("tool.create_session", {
+        project: params.project,
         workstation: params.workstation,
         cwd: params.cwd,
         ok: result.ok,
-        ...(result.ok ? { sessionId: result.value.sessionId } : { error: result.error }),
+        ...(result.ok ? { sessionId: result.value.session.sessionId } : { error: result.error }),
       });
-      return sessionResult(result, "Started");
+      if (!result.ok) {
+        return textResult(`Refused: ${result.error}`);
+      }
+      const { session, skipped } = result.value;
+      const note =
+        skipped.length > 0
+          ? ` ${skipped.join(", ")} ${skipped.length > 1 ? "are" : "is"} offline.`
+          : "";
+      return textResult(`${describeSession(session, "Started")}${note}`);
     },
   });
   const sendToSession = defineTool({
@@ -84,7 +105,7 @@ export function hubTools(registry: Registry): ToolDefinition[] {
       text: Type.String({ description: "Message for the session" }),
     }),
     execute: async (_id, params) => {
-      const result = registry.sendToSession(params.session_id, params.text);
+      const result = router.sendToSession(params.session_id, params.text);
       log.info("tool.send_to_session", {
         sessionId: params.session_id,
         ok: result.ok,
@@ -101,7 +122,7 @@ export function hubTools(registry: Registry): ToolDefinition[] {
       session_id: Type.String({ description: "Session id, as listed in the state" }),
     }),
     execute: async (_id, params) => {
-      const result = registry.abortSession(params.session_id);
+      const result = router.registry.abortSession(params.session_id);
       log.info("tool.abort_session", {
         sessionId: params.session_id,
         ok: result.ok,
@@ -113,14 +134,14 @@ export function hubTools(registry: Registry): ToolDefinition[] {
   return [createSession, sendToSession, abortSession];
 }
 
-function emptyResources(systemPrompt: string): ResourceLoader {
+function emptyResources(systemPrompt: () => string): ResourceLoader {
   return {
     getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
     getSkills: () => ({ skills: [], diagnostics: [] }),
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({ agentsFiles: [] }),
-    getSystemPrompt: () => systemPrompt,
+    getSystemPrompt: systemPrompt,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [],
     getAppendSystemPromptSources: () => [],
@@ -132,24 +153,29 @@ function emptyResources(systemPrompt: string): ResourceLoader {
 export interface Agent {
   ask(prompt: string): Promise<string>;
   activeTools(): string[];
+  systemPrompt(): string;
+  // Takes effect on the next turn; call it between turns.
+  setRules(rules: string): void;
   dispose(): void;
 }
 
 export interface HubAgentOptions {
-  registry: Registry;
+  router: Router;
+  rules?: string;
   cwd: string;
   modelRuntime: ModelRuntime;
   model: Model<Api>;
 }
 
 export async function createHubAgent(options: HubAgentOptions): Promise<Agent> {
+  let rules = options.rules ?? SYSTEM_PROMPT;
   const { session } = await createAgentSession({
     cwd: options.cwd,
-    resourceLoader: emptyResources(SYSTEM_PROMPT),
+    resourceLoader: emptyResources(() => rules),
     sessionManager: SessionManager.inMemory(options.cwd),
     settingsManager: SettingsManager.inMemory({ compaction: { enabled: true } }),
     tools: [...HUB_TOOL_NAMES],
-    customTools: hubTools(options.registry),
+    customTools: hubTools(options.router),
     modelRuntime: options.modelRuntime,
     model: options.model,
   });
@@ -164,6 +190,14 @@ export async function createHubAgent(options: HubAgentOptions): Promise<Agent> {
     },
     activeTools() {
       return session.getActiveToolNames();
+    },
+    systemPrompt() {
+      return session.systemPrompt;
+    },
+    setRules(next) {
+      rules = next;
+      // Pi rebuilds the system prompt from the resource loader when the tool set is set.
+      session.setActiveToolsByName([...HUB_TOOL_NAMES]);
     },
     dispose() {
       session.dispose();

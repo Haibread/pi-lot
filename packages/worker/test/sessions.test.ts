@@ -118,6 +118,29 @@ describe("Sessions", () => {
     expect(excerpt).not.toContain("--tools");
   });
 
+  test("cuts the worktree from the base branch it is asked for", async () => {
+    const git = (...args: string[]) =>
+      Bun.spawnSync(["git", ...args], { cwd: repo, env: { ...process.env, ...GIT_ENV } });
+    git("checkout", "-q", "-b", "release");
+    git("commit", "-q", "--allow-empty", "-m", "release");
+    git("checkout", "-q", "main");
+    const { sessions, waitFor } = harness();
+    await sessions.create({ sessionId: "s2b", cwd: repo, prompt: "hello", baseBranch: "release" });
+    const started = await waitFor("session.started");
+    const head = Bun.spawnSync(["git", "log", "-1", "--format=%s"], { cwd: started.body.cwd });
+    expect(head.stdout.toString().trim()).toBe("release");
+    await waitFor("session.finished");
+  });
+
+  test("reports a base branch the repository does not have", async () => {
+    const { sessions, waitFor } = harness();
+    await sessions.create({ sessionId: "s2c", cwd: repo, prompt: "hello", baseBranch: "nope" });
+    const error = await waitFor("session.error");
+    expect(error.body.message).toBe(
+      `could not create a worktree for ${repo}: base branch nope not found`,
+    );
+  });
+
   test("holds a push to main until the user approves it", async () => {
     const { sessions, approvals, waitFor } = harness();
     await sessions.create({

@@ -58,15 +58,16 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable            | Flag           | Required | Default                   | Description                                                                               |
-| ------------------- | -------------- | -------- | ------------------------- | ----------------------------------------------------------------------------------------- |
-| `PI_LOT_MODEL`      | `--model`      | yes      | —                         | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
-| `PI_LOT_HOST`       | `--host`       | no       | `127.0.0.1`               | Address to listen on                                                                      |
-| `PI_LOT_PORT`       | `--port`       | no       | `8484`                    | Port to listen on                                                                         |
-| `PI_LOT_PUBLIC_URL` | `--public-url` | no       | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
-| `PI_LOT_STATE_DIR`  | `--state-dir`  | no       | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, workstations, sessions, message queues)       |
-| `PI_LOT_LOG_LEVEL`  | `--log-level`  | no       | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
-| `PI_LOT_LOG_FORMAT` | `--log-format` | no       | `text`                    | `text` (logfmt) or `json`                                                                 |
+| Variable             | Flag            | Required | Default                            | Description                                                                               |
+| -------------------- | --------------- | -------- | ---------------------------------- | ----------------------------------------------------------------------------------------- |
+| `PI_LOT_MODEL`       | `--model`       | yes      | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                         |
+| `PI_LOT_HOST`        | `--host`        | no       | `127.0.0.1`                        | Address to listen on                                                                      |
+| `PI_LOT_PORT`        | `--port`        | no       | `8484`                             | Port to listen on                                                                         |
+| `PI_LOT_PUBLIC_URL`  | `--public-url`  | no       | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address |
+| `PI_LOT_STATE_DIR`   | `--state-dir`   | no       | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)       |
+| `PI_LOT_CONFIG_FILE` | `--config-file` | no       | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects; `RULES.md` in the same directory is the hub's system prompt           |
+| `PI_LOT_LOG_LEVEL`   | `--log-level`   | no       | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                   |
+| `PI_LOT_LOG_FORMAT`  | `--log-format`  | no       | `text`                             | `text` (logfmt) or `json`                                                                 |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -81,6 +82,35 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_WORKTREE_DIR`     | `--worktree-dir`  | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                                  |
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
 | `PI_LOT_LOG_FORMAT`       | `--log-format`    | no       | `text`                             | Same as the hub                                                         |
+
+**Projects and rules** (`hub.yaml`, `RULES.md`)
+
+`hub.yaml` declares the projects the hub routes to. Without it, the hub knows no project and starts sessions in the directories it is given.
+
+```yaml
+projects:
+  - name: pi-lot
+    description: the hub and its workers
+    keywords: [hub, routing]
+    repository: https://github.com/Haibread/pi-lot
+    path: /home/me/git/pi-lot
+    workstations: [laptop, desktop]
+    baseBranch: main
+    offline: fallback
+```
+
+| Key            | Required | Description                                                                                         |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------- |
+| `name`         | yes      | How the hub and you refer to the project                                                            |
+| `path`         | yes      | Absolute directory of the project, the same on each of its workstations                             |
+| `workstations` | yes      | Preferred workstations, first choice first                                                          |
+| `description`  | no       | What the project is, for the hub to recognise a request about it                                    |
+| `keywords`     | no       | Words that point to the project                                                                     |
+| `repository`   | no       | The project's repository URL                                                                        |
+| `baseBranch`   | no       | Branch a session's worktree is cut from (default: the remote's default branch)                      |
+| `offline`      | no       | `fallback` (default) takes the next online workstation of the list; `refuse` only runs on the first |
+
+`RULES.md`, beside `hub.yaml`, replaces the hub's built-in system prompt. Send `/reload` in the chat to read both files again: an invalid file is reported and the previous configuration stays.
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS and set `PI_LOT_PUBLIC_URL` to its `https://` address.
 
@@ -103,6 +133,8 @@ On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Workstations** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
 Open <http://localhost:8484>, sign in, and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+
+Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits and the web interface shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it.
 

@@ -2,6 +2,8 @@ import type { ApprovalAnswer, ApprovalRequest, ClientOutput, WorkerEvent } from 
 import type { Agent } from "./agent.ts";
 import { log } from "./log.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
+import { parseDesignation, type Router } from "./routing.ts";
+import { loadSettings } from "./settings.ts";
 
 export interface ClientHandle {
   id: string;
@@ -12,6 +14,8 @@ interface Turn {
   client: ClientHandle;
   text: string;
 }
+
+export const RELOAD_COMMAND = "/reload";
 
 interface PendingApproval {
   request: ApprovalRequest;
@@ -29,7 +33,9 @@ function sessionName(session: SessionRecord): string {
 
 export class Hub {
   readonly registry: Registry;
+  readonly router: Router;
   #agent: Agent;
+  #configFile: string | undefined;
   #clients = new Map<string, ClientHandle>();
   #lastActive: string | null = null;
   #queue: Turn[] = [];
@@ -39,9 +45,11 @@ export class Hub {
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
 
-  constructor(options: { registry: Registry; agent: Agent }) {
-    this.registry = options.registry;
+  constructor(options: { router: Router; agent: Agent; configFile?: string }) {
+    this.router = options.router;
+    this.registry = options.router.registry;
     this.#agent = options.agent;
+    this.#configFile = options.configFile;
   }
 
   addClient(client: ClientHandle): void {
@@ -208,7 +216,8 @@ export class Hub {
   }
 
   #compose(text: string): string {
-    const parts = [`<state>\n${this.registry.describe()}\n${this.#describeApprovals()}\n</state>`];
+    const state = [this.registry.describe(), this.router.describe(), this.#describeApprovals()];
+    const parts = [`<state>\n${state.join("\n")}\n</state>`];
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
@@ -224,23 +233,70 @@ export class Hub {
     try {
       let turn = this.#queue.shift();
       while (turn) {
-        const started = performance.now();
-        try {
-          const reply = await this.#agent.ask(this.#compose(turn.text));
-          turn.client.send({ type: "reply", text: reply });
-          log.info("turn.done", {
-            client: turn.client.id,
-            ms: Math.round(performance.now() - started),
-          });
-        } catch (error) {
-          log.error("turn.failed", { client: turn.client.id, error });
-          turn.client.send({ type: "error", text: "The hub could not answer this message." });
+        if (turn.text.trim() === RELOAD_COMMAND) {
+          this.#reload(turn.client);
+        } else {
+          await this.#turn(turn);
         }
         turn = this.#queue.shift();
       }
     } finally {
       this.#busy = false;
       this.#markIdle();
+    }
+  }
+
+  // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
+  #reload(client: ClientHandle): void {
+    if (this.#configFile === undefined) {
+      client.send({ type: "error", text: "This hub has no configuration file to reload." });
+      return;
+    }
+    const result = loadSettings(this.#configFile);
+    if (!result.ok) {
+      log.error("config.reload.failed", { error: result.error });
+      client.send({
+        type: "error",
+        text: `Reload failed; the previous configuration stays.\n${result.error}`,
+      });
+      return;
+    }
+    const { projects, rules, rulesFile } = result.settings;
+    this.router.setProjects(projects);
+    this.#agent.setRules(rules);
+    log.info("config.reloaded", { projects: projects.length, rulesFile });
+    const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
+    client.send({
+      type: "notice",
+      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}.`,
+    });
+  }
+
+  async #turn(turn: Turn): Promise<void> {
+    const designation = parseDesignation(turn.text);
+    if (designation !== null && !this.registry.workers.has(designation.workstation)) {
+      turn.client.send({ type: "error", text: `Unknown workstation @${designation.workstation}.` });
+      return;
+    }
+    if (designation !== null && designation.text === "") {
+      turn.client.send({ type: "error", text: `Add a message after @${designation.workstation}.` });
+      return;
+    }
+    const started = performance.now();
+    this.router.designate(designation?.workstation ?? null);
+    try {
+      const reply = await this.#agent.ask(this.#compose(designation?.text ?? turn.text));
+      turn.client.send({ type: "reply", text: reply });
+      log.info("turn.done", {
+        client: turn.client.id,
+        designated: designation?.workstation,
+        ms: Math.round(performance.now() - started),
+      });
+    } catch (error) {
+      log.error("turn.failed", { client: turn.client.id, error });
+      turn.client.send({ type: "error", text: "The hub could not answer this message." });
+    } finally {
+      this.router.designate(null);
     }
   }
 }

@@ -10,6 +10,20 @@ export const SessionSummary = z.object({
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
+export const WorkstationName = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
+// A git branch name that can never be read as an option: it is passed to git as an argument.
+export const BranchName = z
+  .string()
+  .regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/)
+  .refine((name) => !name.includes("..") && !name.endsWith("/") && !name.endsWith(".lock"), {
+    message: "not a valid branch name",
+  });
+
 export const Delivery = z.enum(["steer", "followUp"]);
 export type Delivery = z.infer<typeof Delivery>;
 
@@ -64,6 +78,7 @@ export const HubCommands = {
     prompt: z.string().min(1),
     label: z.string().min(1).optional(),
     readOnly: z.boolean().optional(),
+    baseBranch: BranchName.optional(),
   }),
   "session.send": z.object({
     sessionId: z.string().min(1),
@@ -78,11 +93,7 @@ export const HubCommands = {
 
 export const WorkerEvents = {
   "worker.hello": z.object({
-    name: z
-      .string()
-      .min(1)
-      .max(64)
-      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+    name: WorkstationName,
     publicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
     allowedDirs: z.array(z.string().min(1)),

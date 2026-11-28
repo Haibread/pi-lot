@@ -32,25 +32,41 @@ export interface Worktree {
   base: string;
 }
 
-// The base is the remote's default branch as last fetched, so a session never starts from
-// whatever the user has checked out; the repository's own HEAD when it has no remote.
+async function hasRef(top: string, ref: string): Promise<boolean> {
+  return (await git(top, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).ok;
+}
+
+// The base is the remote's branch as last fetched, so a session never starts from whatever
+// the user has checked out; the local branch, or HEAD, when the repository has no remote.
+async function baseRef(top: string, branch: string | undefined): Promise<string> {
+  if (branch === undefined) {
+    return (await hasRef(top, "origin/HEAD")) ? "origin/HEAD" : "HEAD";
+  }
+  for (const ref of [`origin/${branch}`, `refs/heads/${branch}`]) {
+    if (await hasRef(top, ref)) {
+      return ref;
+    }
+  }
+  throw new Error(`base branch ${branch} not found`);
+}
+
 export async function createWorktree(options: {
   cwd: string;
   root: string;
   sessionId: string;
+  baseBranch?: string | undefined;
 }): Promise<Worktree | null> {
   const top = await repoRoot(options.cwd);
   if (top === null) {
     return null;
   }
-  const remoteHead = await git(top, ["rev-parse", "--verify", "--quiet", "origin/HEAD"]);
-  const base = remoteHead.ok ? "origin/HEAD" : "HEAD";
+  const base = await baseRef(top, options.baseBranch);
   const path = join(options.root, basename(top), options.sessionId);
   const branch = `pi-lot/${options.sessionId}`;
   mkdirSync(dirname(path), { recursive: true });
   const added = await git(top, ["worktree", "add", "-b", branch, path, base]);
   if (!added.ok) {
-    throw new Error(`git worktree add failed in ${top}`);
+    throw new Error("git worktree add failed");
   }
   log.info("worktree.created", { path, branch, base });
   return { path, cwd: join(path, relative(top, options.cwd)), branch, base };
