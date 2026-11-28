@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Paris",
+  "dependencyDashboard": { "enabled": true },
+  "prConcurrentLimit": 5,
+  "minimumReleaseAge": "3 days",
+  "lockFileMaintenance": { "enabled": true },
+  "rangeStrategy": "pin",
+  "semanticCommits": "disabled",
+  "pre-commit": { "enabled": true },
+  "packageRules": [
+    {
+      "description": "Minor and patch bumps land as one PR; each major gets its own",
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "minor and patch"
+    },
+    {
+      "description": "The hub embeds the Pi SDK and the worker drives the pi binary over RPC, whose format changes between releases: every Pi bump is read and tested on its own",
+      "matchPackageNames": ["@earendil-works/*"],
+      "groupName": "pi"
+    },
+    {
+      "description": "Lowercase `<dependency>: bump to <version>` subjects, like the rest of the log",
+      "matchPackageNames": ["*"],
+      "commitMessagePrefix": "{{depName}}:",
+      "commitMessageAction": "bump",
+      "commitMessageTopic": "to {{newVersion}}",
+      "commitMessageExtra": ""
+    }
+  ]
+}

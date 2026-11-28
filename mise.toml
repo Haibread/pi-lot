@@ -1,0 +1,12 @@
+min_version = "2026.11.14"
+
+[tools]
+actionlint = "1.7.12"
+bun = "1.4.5"
+pre-commit = "4.7.0"
+task = "3.54.0"
+trivy = "0.76.2"
+
+[settings]
+lockfile = true
+disable_backends = ["asdf", "vfox"]
