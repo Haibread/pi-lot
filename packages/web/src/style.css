@@ -923,6 +923,7 @@ a.row:focus-visible {
 .tws .c-st,
 .tws .c-ro,
 .tws .c-pi,
+.tws .c-qu,
 .tws .c-se,
 .tws .c-sp,
 .tse .c-st,
@@ -2100,7 +2101,7 @@ legend,
   }
 
   .tws .row {
-    grid-template-columns: 12px minmax(0, 1fr) 128px 64px 64px 72px 80px 96px;
+    grid-template-columns: 12px minmax(0, 1fr) 128px 64px 64px 128px 72px 80px 96px;
     grid-template-areas: none;
     min-height: 36px;
     padding-block: 0;
@@ -2121,6 +2122,7 @@ legend,
   .tws .c-st,
   .tws .c-ro,
   .tws .c-pi,
+  .tws .c-qu,
   .tws .c-se,
   .tws .c-sp,
   .tse .c-st,
@@ -2135,6 +2137,7 @@ legend,
   }
 
   .tws .c-pi,
+  .tws .c-qu,
   .tws .c-sp,
   .tse .c-ws,
   .tse .c-br {

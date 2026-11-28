@@ -308,6 +308,33 @@ describe("hub server", () => {
     );
   });
 
+  test("sends each workstation's queue sizes to the browsers, unknown inbound while offline", async () => {
+    const { signIn, connect, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const latest = () =>
+      received.findLast((o) => o.type === "workstations")?.workstations.find((w) => w.online);
+
+    const { worker } = await startWorker(repo);
+
+    await until(() => latest()?.outbound === 0 && latest()?.inbound === 0);
+    worker.stop();
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "workstations" &&
+          o.workstations.some((w) => !w.online && w.outbound === 0 && w.inbound === null),
+      ),
+    );
+  });
+
   test("routes a chat message to a worker session and announces its end", async () => {
     const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));

@@ -8,6 +8,7 @@ export const CONTROL_TYPES: ReadonlySet<string> = new Set([
   "hub.welcome",
   "worker.hello",
   "link.ack",
+  "link.status",
 ]);
 
 export const DEFAULT_QUEUE_LIMIT = 1000;

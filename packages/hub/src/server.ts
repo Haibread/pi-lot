@@ -69,6 +69,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   // Connections from keys waiting for approval stay open, so an approval lets them in at once.
   const pendingSockets = new Map<string, ServerWebSocket<SocketData>>();
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
+  // What each connected workstation last said it still has queued for the hub.
+  const inboundQueued = new Map<string, number>();
 
   const { auth, publicOrigin, workstations, link } = options;
   const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
@@ -83,6 +85,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       return false;
     }
     workerSockets.get(name)?.send(queued.envelope);
+    announceSoon();
     return true;
   };
   link.onQueueChange = ({ peer, level, size, limit }) => {
@@ -115,6 +118,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           online: w.status === "approved" && hub.registry.workers.get(w.name)?.online === true,
           piVersion,
           piMismatch: piVersion !== null && !samePiVersion(piVersion, PI_VERSION),
+          outbound: w.status === "approved" ? link.queue(w.publicKey).size() : null,
+          inbound: w.status === "approved" ? (inboundQueued.get(w.publicKey) ?? null) : null,
         };
       }),
   });
@@ -123,6 +128,18 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     for (const socket of clientSockets) {
       socket.send(output);
     }
+  };
+  // Queue sizes change with every message: one list per tick, not one per change.
+  let announcePending = false;
+  const announceSoon = () => {
+    if (announcePending) {
+      return;
+    }
+    announcePending = true;
+    queueMicrotask(() => {
+      announcePending = false;
+      announceWorkstations();
+    });
   };
   const acceptWorker = (socket: ServerWebSocket<SocketData>, name: string, hello: Hello) => {
     if (socket.data.kind !== "worker") {
@@ -401,6 +418,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         const queue = link.queue(data.publicKey);
         if (event.type === "link.ack") {
           queue.ack(event.body.seq);
+          announceSoon();
+          return;
+        }
+        if (event.type === "link.status") {
+          inboundQueued.set(data.publicKey, event.body.queued);
+          announceSoon();
           return;
         }
         if (CONTROL_TYPES.has(event.type)) {
@@ -434,6 +457,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }
         if (data.name !== null && workerSockets.get(data.name) === socket) {
           workerSockets.delete(data.name);
+          if (data.publicKey !== null) {
+            inboundQueued.delete(data.publicKey);
+          }
           hub.registry.disconnectWorker(data.name);
           announceWorkstations();
           if (code !== CLOSE_REVOKED) {

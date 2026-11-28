@@ -31,6 +31,10 @@ export const ClientWorkstation = z.object({
   online: z.boolean(),
   piVersion: z.string().min(1).nullable(),
   piMismatch: z.boolean(),
+  // Messages waiting for the workstation to acknowledge them (hub to workstation), and messages
+  // waiting at the workstation for the hub (workstation to hub). Null when not known.
+  outbound: z.number().int().nonnegative().nullable(),
+  inbound: z.number().int().nonnegative().nullable(),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
 
