@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { delimiter, isAbsolute, relative } from "node:path";
-import type { RpcResponse } from "@earendil-works/pi-coding-agent";
+import type { RpcCommand, RpcResponse } from "@earendil-works/pi-coding-agent";
 import {
   type ContextUse,
   type Delivery,
@@ -213,8 +213,8 @@ export class Sessions {
     if (session.rpc === null) {
       return;
     }
-    const response = await session.rpc.command({ type: "abort" });
-    if (!response.success) {
+    const response = await this.#command(session.sessionId, session.rpc, { type: "abort" });
+    if (response && !response.success) {
       this.#error(body.sessionId, failure(response) ?? "unexpected response");
     }
   }
@@ -349,11 +349,16 @@ export class Sessions {
     }
     const streamingBehavior =
       session.status === "running" && delivery === undefined ? "followUp" : delivery;
-    const response = await rpc.command(
+    const response = await this.#command(
+      session.sessionId,
+      rpc,
       streamingBehavior === undefined
         ? { type: "prompt", message }
         : { type: "prompt", message, streamingBehavior },
     );
+    if (response === null) {
+      return;
+    }
     if (response.success && response.command === "prompt") {
       if (response.data.disposition !== "handled") {
         this.#setStatus(session, "running");
@@ -364,20 +369,36 @@ export class Sessions {
   }
 
   async #reportFinished(session: Session, rpc: PiRpc) {
-    const response = await rpc.command({ type: "get_last_assistant_text" });
+    const response = await this.#command(session.sessionId, rpc, {
+      type: "get_last_assistant_text",
+    });
+    if (response === null) {
+      return;
+    }
     if (!response.success || response.command !== "get_last_assistant_text") {
       this.#error(session.sessionId, failure(response) ?? "unexpected response");
       return;
     }
-    const stats = await rpc.command({ type: "get_session_stats" });
+    const stats = await this.#command(session.sessionId, rpc, { type: "get_session_stats" });
     const cost =
-      stats.success && stats.command === "get_session_stats" ? stats.data.cost : undefined;
+      stats?.success && stats.command === "get_session_stats" ? stats.data.cost : undefined;
     const excerpt = truncateExcerpt(response.data.text ?? "");
     log.info("session.finished", { sessionId: session.sessionId, chars: excerpt.length, cost });
     this.#options.emit({
       type: "session.finished",
       body: { sessionId: session.sessionId, excerpt, ...(cost === undefined ? {} : { cost }) },
     });
+  }
+
+  // Pi exiting mid-request rejects the command; the exit handler already reports the session
+  // as errored, so the lost response is dropped.
+  async #command(sessionId: string, rpc: PiRpc, command: RpcCommand): Promise<RpcResponse | null> {
+    try {
+      return await rpc.command(command);
+    } catch (error) {
+      log.debug("pi.command.dropped", { sessionId, type: command.type, error });
+      return null;
+    }
   }
 
   #error(sessionId: string, message: string) {
