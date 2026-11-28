@@ -64,7 +64,7 @@ const RESULT_NAMES: Record<ResultKind, string> = {
 };
 
 // The owner's own messages read as written; everything the hub or a session wrote is untrusted.
-function formatHit(hit: ArchiveHit): string {
+export function formatHit(hit: ArchiveHit): string {
   const cut = (text: string, room: number) => fit(text, room, "…");
   if (hit.source === "message" && hit.kind === "user") {
     const head = `- ${when(hit.at)}, the user${hit.channel === null ? "" : ` on ${hit.channel}`}: `;

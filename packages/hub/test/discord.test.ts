@@ -480,6 +480,21 @@ describe("session threads", () => {
     expect(gateway.sent.at(-1)?.channelId).toBe("thread-1");
   });
 
+  test("keeps the thread of a session across a rotation of the hub's own session", async () => {
+    const { gateway, hub, script, turn } = await start();
+    script([fauxAssistantMessage("A summary.")]);
+    gateway.message(OWNER, "/new", { channelId: ALLOWED, direct: false });
+    await turn();
+    expect(gateway.sent.at(-1)?.message.content).toStartWith("New hub session");
+    finish(hub);
+    await settle();
+    const inThread = gateway.sent.filter((sent) => sent.channelId === "thread-1");
+    expect(inThread.map((sent) => sent.message.content)).toEqual([
+      expect.stringContaining("finished"),
+      "all done",
+    ]);
+  });
+
   test("passes the owner's message in the thread to the session, past the LLM", async () => {
     const { gateway, workerCommands, prompts, turn } = await start();
     const asked = prompts.length;
