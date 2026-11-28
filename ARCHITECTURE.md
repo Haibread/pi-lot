@@ -140,7 +140,7 @@ The answer is checked twice, by the hub and by the worker, against the request i
 
 Every message that is not part of the handshake (`hub.challenge`, `hub.pending`, `hub.welcome`, `worker.hello`, `link.ack`) goes through a durable queue on the sending side ([`link.ts`](packages/protocol/src/link.ts)): written to SQLite with the next sequence number of that direction, sent if the peer is connected, kept until the peer acknowledges it. The receiver handles a message, records its sequence number, then sends `link.ack`; a number at or below the last one recorded is acknowledged again and not handled. The handshake carries the last number each side recorded (`lastReceived` in `worker.hello` and `hub.welcome`), so each side drops what the other already has and resends the rest, in order. Hub → workstation queues are keyed by the workstation's key, so a queue outlives a rename.
 
-A queue holds at most 1000 messages. When the hub's queue to a workstation is full, the registry refuses to create or message its sessions; when the worker's is full, the event is dropped and logged as an error. Since a resent command can arrive after it was handled, commands are idempotent where it matters: a `session.create` for a session the worker already has does nothing.
+A queue holds at most 1000 messages. When the hub's queue to a workstation is full, the registry refuses to create or message its sessions; when the worker's is full, the event is dropped and logged as an error. Each side watches its queues: one reaching 80% of the limit, one full, and one back at 50% or less each raise a single alert, not one per message. The hub sends it as a notice to every conversation, the worker logs it. Since a resent command can arrive after it was handled, commands are idempotent where it matters: a `session.create` for a session the worker already has does nothing.
 
 On SIGTERM the worker drains: it refuses new sessions and messages, waits up to `PI_LOT_DRAIN_TIMEOUT` seconds for running turns to settle, reports the ones still running as interrupted, then stops.
 
@@ -190,7 +190,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 ## Limitations
 
 - The hub's conversation with its LLM and its turn queue are lost when the hub restarts.
-- A workstation whose queue is full stops accepting new sessions until the hub catches up; nothing alerts the user beyond the refusal.
+- A workstation whose queue is full stops accepting new sessions until the hub catches up.
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
 - A signed-in browser answers approvals with its session: an approval asks for no passkey of its own. On Discord, whoever controls the owner's Discord account answers them.

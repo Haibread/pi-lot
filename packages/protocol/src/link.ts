@@ -12,6 +12,39 @@ export const CONTROL_TYPES: ReadonlySet<string> = new Set([
 
 export const DEFAULT_QUEUE_LIMIT = 1000;
 
+export type QueueLevel = "ok" | "high" | "full";
+
+export interface QueueChange {
+  peer: string;
+  level: QueueLevel;
+  size: number;
+  limit: number;
+}
+
+// A queue turns "high" at 80% of its limit and "full" at the limit; it is "ok" again only at
+// 50% or less, so a queue hovering near a threshold raises one alert, not one per message.
+const HIGH_RATIO = 0.8;
+const RECOVERED_RATIO = 0.5;
+
+// Where a queue stands after a change. A refused message counts as full whatever the size.
+export function queueLevel(
+  previous: QueueLevel,
+  size: number,
+  limit: number,
+  refused = false,
+): QueueLevel {
+  if (refused || size >= limit) {
+    return "full";
+  }
+  if (previous === "ok") {
+    return size >= Math.ceil(limit * HIGH_RATIO) ? "high" : "ok";
+  }
+  if (size <= Math.floor(limit * RECOVERED_RATIO)) {
+    return "ok";
+  }
+  return previous;
+}
+
 export function encodeEnvelope(type: string, body: unknown, seq = 0, id = crypto.randomUUID()) {
   return JSON.stringify({ v: PROTOCOL_VERSION, id, seq, type, body });
 }
@@ -24,11 +57,18 @@ export class DurableQueue {
   readonly #db: Database;
   readonly #peer: string;
   readonly #limit: number;
+  readonly #observe: (size: number, refused: boolean) => void;
 
-  constructor(db: Database, peer: string, limit: number) {
+  constructor(
+    db: Database,
+    peer: string,
+    limit: number,
+    observe: (size: number, refused: boolean) => void = () => {},
+  ) {
     this.#db = db;
     this.#peer = peer;
     this.#limit = limit;
+    this.#observe = observe;
     db.query(
       "INSERT OR IGNORE INTO link_state (peer, next_seq, last_received) VALUES (?, 1, 0)",
     ).run(peer);
@@ -47,6 +87,12 @@ export class DurableQueue {
   }
 
   enqueue(type: string, body: unknown): Enqueued {
+    const result = this.#insert(type, body);
+    this.#observe(this.size(), !result.ok);
+    return result;
+  }
+
+  #insert(type: string, body: unknown): Enqueued {
     return this.#db.transaction((): Enqueued => {
       if (this.size() >= this.#limit) {
         return { ok: false };
@@ -66,6 +112,7 @@ export class DurableQueue {
 
   ack(seq: number): void {
     this.#db.query("DELETE FROM link_outbox WHERE peer = ? AND seq <= ?").run(this.#peer, seq);
+    this.#observe(this.size(), false);
   }
 
   unacknowledged(): string[] {
@@ -100,12 +147,16 @@ export class DurableQueue {
   forget(): void {
     this.#db.query("DELETE FROM link_outbox WHERE peer = ?").run(this.#peer);
     this.#db.query("DELETE FROM link_state WHERE peer = ?").run(this.#peer);
+    this.#observe(0, false);
   }
 }
 
 export class LinkStore {
   readonly #db: Database;
   readonly #limit: number;
+  readonly #levels = new Map<string, QueueLevel>();
+  // Called once each time a queue changes level, never for a message that keeps it where it is.
+  onQueueChange: ((change: QueueChange) => void) | null = null;
 
   constructor(db: Database, limit = DEFAULT_QUEUE_LIMIT) {
     this.#db = db;
@@ -124,6 +175,18 @@ export class LinkStore {
   }
 
   queue(peer: string): DurableQueue {
-    return new DurableQueue(this.#db, peer, this.#limit);
+    return new DurableQueue(this.#db, peer, this.#limit, (size, refused) =>
+      this.#observe(peer, size, refused),
+    );
+  }
+
+  #observe(peer: string, size: number, refused: boolean): void {
+    const previous = this.#levels.get(peer) ?? "ok";
+    const level = queueLevel(previous, size, this.#limit, refused);
+    if (level === previous) {
+      return;
+    }
+    this.#levels.set(peer, level);
+    this.onQueueChange?.({ peer, level, size, limit: this.#limit });
   }
 }
