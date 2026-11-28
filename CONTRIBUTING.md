@@ -89,6 +89,16 @@ pre-commit run <hook-id> --all-files
 
 The `lint` and `test` jobs of `quality` and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
 
+## Logo
+
+The logo lives in [`docs/images/`](docs/images) as hand-written SVG: `logo.svg` (the mark), `logo-wordmark.svg` (mark and name), `logo-animated.svg` (the README header) and `icon.svg`. The first three follow the reader's light or dark setting. Text is drawn as paths, so every file renders the same on any machine.
+
+`social-preview.png` is the image GitHub shows when the repository is shared. It is exported from `social-preview.svg` with [`rsvg-convert`](https://gitlab.gnome.org/GNOME/librsvg) whenever that SVG changes, then uploaded by hand under the repository's _Settings → General → Social preview_:
+
+```sh
+rsvg-convert -w 1280 docs/images/social-preview.svg -o docs/images/social-preview.png
+```
+
 ## Submitting a change
 
 - Commit subjects are imperative and lowercase, with an optional `area:` prefix (`hub: route by project`); `git log --oneline` is the reference.

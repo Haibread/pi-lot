@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    .ink{stroke:#1f2328}.hole{fill:#fff}
+    @media (prefers-color-scheme:dark){.ink{stroke:#e6edf3}.hole{fill:#0d1117}}
+    .r{stroke:#e8590c;stroke-width:10;stroke-dasharray:100;stroke-dashoffset:100;animation:route 6s linear infinite both}
+    .s{stroke:#e8590c;stroke-width:5;opacity:0;animation:stop 6s infinite both}
+    .b{animation-delay:2s}.c{animation-delay:4s}
+    @keyframes route{0%{stroke-dashoffset:100;opacity:1}14%{stroke-dashoffset:0}28%{opacity:1}33%,100%{stroke-dashoffset:0;opacity:0}}
+    @keyframes stop{0%,13%{opacity:0}15%,28%{opacity:1}33%,100%{opacity:0}}
+    @media (prefers-reduced-motion:reduce){.r,.s{animation:none}.a{stroke-dashoffset:0}.s.a{opacity:1}.train{display:none}}
+  </style>
+  <path class="ink" d="M14 32H106M46 32V72Q46 80 40 86L30 96M76 32V78Q76 92 90 92" stroke-width="10"/>
+  <path id="a" class="r a" pathLength="100" d="M14 32H76V78Q76 92 90 92"/>
+  <path id="b" class="r b" pathLength="100" d="M14 32H46V72Q46 80 40 86L30 96"/>
+  <path id="c" class="r c" pathLength="100" d="M14 32H106"/>
+  <circle cx="14" cy="32" r="9" fill="#e8590c"/>
+  <circle class="hole ink" cx="95" cy="92" r="7" stroke-width="5"/>
+  <circle class="hole ink" cx="27" cy="99" r="7" stroke-width="5"/>
+  <circle class="hole ink" cx="106" cy="32" r="7" stroke-width="5"/>
+  <circle class="s a" cx="95" cy="92" r="7"/>
+  <circle class="s b" cx="27" cy="99" r="7"/>
+  <circle class="s c" cx="106" cy="32" r="7"/>
+  <circle class="train hole" r="3" opacity="0">
+    <animateMotion begin="0s" dur="6s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.14;1" calcMode="linear"><mpath href="#a"/></animateMotion>
+    <animate attributeName="opacity" begin="0s" dur="6s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.13;0.15;1"/>
+  </circle>
+  <circle class="train hole" r="3" opacity="0">
+    <animateMotion begin="2s" dur="6s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.14;1" calcMode="linear"><mpath href="#b"/></animateMotion>
+    <animate attributeName="opacity" begin="2s" dur="6s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.13;0.15;1"/>
+  </circle>
+  <circle class="train hole" r="3" opacity="0">
+    <animateMotion begin="4s" dur="6s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;0.14;1" calcMode="linear"><mpath href="#c"/></animateMotion>
+    <animate attributeName="opacity" begin="4s" dur="6s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.13;0.15;1"/>
+  </circle>
+</svg>
