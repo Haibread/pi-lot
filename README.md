@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo-animated.svg" alt="pi-lot logo" width="160">
+</p>
+
 # pi-lot
 
 A single, always-on entry point for [Pi](https://github.com/earendil-works/pi) that routes what you ask to Pi sessions running on your machines.
