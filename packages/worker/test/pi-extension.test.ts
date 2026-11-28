@@ -117,7 +117,7 @@ describe.skipIf(pi === null)("the interception extension inside the pinned pi", 
 
     const events: WorkerEvent[] = [];
     const approvals = new Approvals({
-      policy: new WorkerPolicy(),
+      policy: new WorkerPolicy({ name: "dev-1" }),
       currentBranch: async () => "pi-lot/s-1",
       emit: (event) => events.push(event),
     });
@@ -177,7 +177,7 @@ describe.skipIf(pi === null)("the interception extension inside the pinned pi", 
 
     const events: WorkerEvent[] = [];
     const approvals = new Approvals({
-      policy: new WorkerPolicy(),
+      policy: new WorkerPolicy({ name: "dev-1" }),
       currentBranch: async () => "pi-lot/parent",
       emit: (event) => events.push(event),
     });

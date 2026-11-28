@@ -88,6 +88,7 @@ const OUTCOMES: Record<ApprovalOutcome, string> = {
   denied: "Denied",
   cancelled: "Cancelled",
   interrupted: "Interrupted",
+  superseded: "Asked again",
 };
 
 const outcomeLine = (outcome: ApprovalOutcome) => `\n**${OUTCOMES[outcome]}**`;

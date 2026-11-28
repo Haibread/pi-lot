@@ -77,6 +77,7 @@ export const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   denied: "denied",
   cancelled: "cancelled by the session",
   interrupted: "interrupted",
+  superseded: "asked again after a policy change",
 };
 
 function historyEntry(entry: HistoryEntry): Entry {

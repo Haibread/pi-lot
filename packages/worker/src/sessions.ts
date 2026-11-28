@@ -40,8 +40,9 @@ interface Session {
   // Null while the session is dormant: known, with its Pi transcript on disk, but no process.
   rpc: PiRpc | null;
   cwd: string;
-  // The directory the hub asked for, symbolic links resolved, whose policy profile applies.
-  dir: string;
+  // The directory the hub asked for, symbolic links resolved, whose policy profile applies;
+  // null when unknown, which gets the strictest profile.
+  dir: string | null;
   label: string | null;
   readOnly: boolean;
   status: SessionStatus;

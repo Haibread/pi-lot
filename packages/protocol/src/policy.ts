@@ -33,12 +33,24 @@ export const PolicyProfile = z.strictObject({
 });
 export type PolicyProfile = z.infer<typeof PolicyProfile>;
 
+// An absolute path in its one written form: no empty, `.` or `..` segment, no trailing slash.
+export function isNormalPath(path: string): boolean {
+  if (path === "/") {
+    return true;
+  }
+  const [first, ...segments] = path.split("/");
+  return first === "" && segments.every((s) => s !== "" && s !== "." && s !== "..");
+}
+
 // The base profile, and a full profile for each directory that differs from it: a session
 // gets the profile of the longest directory holding the one it was asked to run in.
 export const WorkstationPolicy = z.strictObject({
   base: PolicyProfile,
   directories: z.array(
-    z.strictObject({ path: z.string().startsWith("/"), profile: PolicyProfile }),
+    z.strictObject({
+      path: z.string().refine(isNormalPath, "expected a normalised absolute path"),
+      profile: PolicyProfile,
+    }),
   ),
 });
 export type WorkstationPolicy = z.infer<typeof WorkstationPolicy>;
@@ -52,8 +64,10 @@ export const AppliedPolicy = z.object({
 });
 export type AppliedPolicy = z.infer<typeof AppliedPolicy>;
 
-// The owner's click on one exact change, from one policy to another, by their hashes.
+// The owner's click on one exact change on one workstation, from one policy to another, by
+// their hashes.
 export const PolicyApproval = z.object({
+  workstation: z.string().min(1),
   from: z.string().regex(/^[0-9a-f]{64}$/),
   to: z.string().regex(/^[0-9a-f]{64}$/),
 });
@@ -219,7 +233,7 @@ export function loosens(changes: readonly PolicyChange[]): boolean {
   return changes.some((change) => change.kind === "loosen");
 }
 
-function strictestProfile(a: PolicyProfile, b: PolicyProfile): PolicyProfile {
+export function strictestProfile(a: PolicyProfile, b: PolicyProfile): PolicyProfile {
   const rules = [...a.rules];
   for (const rule of b.rules) {
     if (!rules.some((r) => canonicalRule(r) === canonicalRule(rule))) {

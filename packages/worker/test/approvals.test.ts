@@ -12,8 +12,9 @@ import { WorkerPolicy } from "../src/policy-state.ts";
 import { type GrantStore, WorkerStore } from "../src/store.ts";
 
 type Policy = ApprovalsOptions["policy"];
-const DEV_DEFAULT_POLICY: Policy = new WorkerPolicy();
+const DEV_DEFAULT_POLICY: Policy = new WorkerPolicy({ name: "dev-1" });
 const RELAXED: Policy = new WorkerPolicy({
+  name: "dev-1",
   initial: {
     base: { ...DEFAULT_PROFILE, push: { ...DEFAULT_PROFILE.push, sensitive: false } },
     directories: [],
@@ -282,6 +283,7 @@ describe("policy changes", () => {
   test("a grant ends when its rule's definition changes, and holds otherwise", async () => {
     const store = memoryStore();
     const policy = new WorkerPolicy({
+      name: "dev-1",
       initial: { base: { ...DEFAULT_PROFILE, rules: [DOCKER] }, directories: [] },
     });
     const { approvals, ask, nextRequest, lastGrants } = setup(policy, store);
@@ -318,6 +320,7 @@ describe("policy changes", () => {
 
   test("a session's calls are judged by the profile of the directory it was asked for", async () => {
     const policy = new WorkerPolicy({
+      name: "dev-1",
       initial: {
         base: DEFAULT_PROFILE,
         directories: [{ path: "/repo/infra", profile: { ...DEFAULT_PROFILE, rules: [DOCKER] } }],
@@ -336,5 +339,48 @@ describe("policy changes", () => {
     expect(request?.rule.id).toBe("docker");
     approvals.answer({ ...(request as ApprovalRequest), decision: "deny", scope: "once" });
     expect((await asked).decision).toBe("block");
+  });
+
+  test("a request open when its rule becomes sensitive is asked again, offering Once only", async () => {
+    const store = memoryStore();
+    const policy = new WorkerPolicy({
+      name: "dev-1",
+      initial: { base: { ...DEFAULT_PROFILE, rules: [DOCKER] }, directories: [] },
+    });
+    const { approvals, ask, events } = setup(policy, store);
+    const decision = ask(DOCKER_CALL);
+    const requests = () => events.flatMap((e) => (e.type === "approval.requested" ? [e.body] : []));
+    while (requests().length === 0) {
+      await Bun.sleep(5);
+    }
+    const first = requests()[0] as ApprovalRequest;
+    expect(first.scopes).toEqual(["once", "session", "always"]);
+
+    const hardened = policy.update({
+      policy: {
+        base: { ...DEFAULT_PROFILE, rules: [{ ...DOCKER, sensitive: true }] },
+        directories: [],
+      },
+      version: "v2",
+      approval: null,
+    });
+    if (!hardened.applied) throw new Error("refused");
+    approvals.policyChanged(hardened.previous, hardened.current);
+    while (requests().length < 2) {
+      await Bun.sleep(5);
+    }
+    expect(events).toContainEqual({
+      type: "approval.resolved",
+      body: { requestId: first.requestId, sessionId: "s-1", outcome: "superseded" },
+    });
+    approvals.answer({ ...first, decision: "approve", scope: "always" });
+    const second = requests()[1] as ApprovalRequest;
+    expect(second.scopes).toEqual(["once"]);
+    approvals.answer({ ...second, decision: "approve", scope: "always" });
+    expect(approvals.pending()).toHaveLength(1);
+    approvals.answer({ ...second, decision: "approve", scope: "once" });
+    expect(await decision).toEqual({ decision: "allow" });
+    expect(approvals.grants()).toEqual([]);
+    expect(store.grants()).toEqual([]);
   });
 });

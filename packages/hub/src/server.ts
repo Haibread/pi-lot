@@ -489,10 +489,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
           } else if (input.data.type === "policy.approve") {
-            // A loosening asks for the same proof as a change to the passkeys.
-            if (auth.confirmed(data.session)) {
+            // A loosening spends a passkey assertion made for it.
+            if (auth.takeConfirmation(data.session)) {
               const { workstation, from, to } = input.data;
-              hub.approvePolicy(conversation, workstation, { from, to });
+              hub.approvePolicy(conversation, workstation, { workstation, from, to });
             } else {
               conversation.send({
                 type: "error",

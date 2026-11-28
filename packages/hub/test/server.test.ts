@@ -10,6 +10,7 @@ import {
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
+import { policyHash } from "@pi-lot/protocol/policy-hash";
 import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
@@ -556,9 +557,21 @@ describe("hub server", () => {
     await until(() => rules().length === 0);
     expect(worker.policy.current.version).toBe("v2");
     await until(() => received.findLast((o) => o.type === "policies")?.changes.length === 0);
+
+    // The assertion was spent on that change: the next loosening needs one of its own.
+    hub.policies.configure(PolicyFile.parse({ base: { rules: [DOCKER_RULE] } }), [], "v3");
+    await until(() => rules().length === 1);
+    hub.policies.configure(PolicyFile.parse({}), [], "v4");
+    await until(() => received.findLast((o) => o.type === "policies")?.changes.length === 1);
+    const next = pending();
+    const errors = () => received.filter((o) => o.type === "error").length;
+    const before = errors();
+    client.send(JSON.stringify({ ...approve, from: next?.from, to: next?.to }));
+    await until(() => errors() > before);
+    expect(rules()).toEqual(["docker"]);
   });
 
-  test("a workstation refuses a loosening that carries no approval, and the owner is told", async () => {
+  test("a workstation refuses a loosening without an approval or with one for another workstation", async () => {
     const { registry, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
@@ -586,6 +599,30 @@ describe("hub server", () => {
           o.type === "notice" &&
           o.text ===
             "dev-1 refused the policy at forged: it loosens the policy without the owner's approval.",
+      ),
+    );
+    expect(worker.policy.current).toEqual(before);
+
+    // The approval travels through the hub, which could forge one: the worker checks it names
+    // this workstation and this exact change, nothing more.
+    const loose = {
+      base: { push: { branches: [], sensitive: false }, rules: [] },
+      directories: [],
+    };
+    registry.workers.get("dev-1")?.send({
+      type: "policy.update",
+      body: {
+        policy: loose,
+        version: "other",
+        approval: { workstation: "dev-2", from: before.hash, to: policyHash(loose) },
+      },
+    });
+    await until(() =>
+      received.some(
+        (o) =>
+          o.type === "notice" &&
+          o.text ===
+            "dev-1 refused the policy at other: the owner's approval is for another change.",
       ),
     );
     expect(worker.policy.current).toEqual(before);

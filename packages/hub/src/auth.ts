@@ -18,6 +18,7 @@ export const SESSION_COOKIE = "pi_lot_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+const FRESH_CONFIRMATION_MS = 60 * 1000;
 export const RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 export interface AuthOptions {
@@ -240,10 +241,13 @@ export class Auth {
     return this.#session(cookieHeader)?.hash ?? null;
   }
 
-  // Whether the session confirmed with a passkey in the last few minutes.
-  confirmed(sessionId: string): boolean {
+  // Spends the session's passkey confirmation, when it is under a minute old: an action that
+  // asks for it, a policy loosening, needs an assertion of its own, never one left over.
+  takeConfirmation(sessionId: string): boolean {
     const until = this.#confirmed.get(sessionId);
-    return until !== undefined && until > this.#now();
+    this.#confirmed.delete(sessionId);
+    const confirmedAt = until === undefined ? null : until - CONFIRMATION_TTL_MS;
+    return confirmedAt !== null && this.#now() < confirmedAt + FRESH_CONFIRMATION_MS;
   }
 
   sessionValid(sessionId: string): boolean {

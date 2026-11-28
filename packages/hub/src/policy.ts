@@ -1,6 +1,8 @@
 // The workstations' policy profiles, declared by the owner in `policy.yaml` in the memory
 // directory, and pushed to each workstation with `policy.update`. What hardens a workstation's
 // policy goes at once; what loosens it waits for the owner's approval from a signed-in browser.
+
+import { normalize } from "node:path";
 import {
   type AppliedPolicy,
   BranchName,
@@ -58,7 +60,14 @@ export type PolicyFile = z.infer<typeof PolicyFile>;
 
 export const EMPTY_POLICY_FILE: PolicyFile = { workstations: {}, projects: {} };
 
-// The projects the file adjusts must be declared, each in a directory of its own.
+// The one written form of a directory: `/r/a/` and `/r/./a` are `/r/a`.
+export function normalDirectory(path: string): string {
+  const normal = normalize(path);
+  return normal.length > 1 ? normal.replace(/\/+$/, "") : normal;
+}
+
+// The projects the file adjusts must be declared, each in a directory of its own, however the
+// directory is written.
 export function checkPolicyFile(file: PolicyFile, projects: readonly Project[]): string | null {
   const unknown = Object.keys(file.projects).filter(
     (name) => !projects.some((p) => p.name === name),
@@ -68,9 +77,10 @@ export function checkPolicyFile(file: PolicyFile, projects: readonly Project[]):
   }
   const adjusted = projects.filter((p) => file.projects[p.name] !== undefined);
   for (const project of adjusted) {
-    const other = adjusted.find((p) => p !== project && p.path === project.path);
+    const path = normalDirectory(project.path);
+    const other = adjusted.find((p) => p !== project && normalDirectory(p.path) === path);
     if (other) {
-      return `projects ${project.name} and ${other.name} share the directory ${project.path}`;
+      return `projects ${project.name} and ${other.name} share the directory ${path}`;
     }
   }
   return null;
@@ -116,7 +126,10 @@ export function resolvePolicy(
     base,
     directories: projects
       .filter((p) => file.projects[p.name] !== undefined)
-      .map((p) => ({ path: p.path, profile: adjust(base, file.projects[p.name]) })),
+      .map((p) => ({
+        path: normalDirectory(p.path),
+        profile: adjust(base, file.projects[p.name]),
+      })),
   };
 }
 
@@ -141,6 +154,10 @@ export class Policies {
   // and what was sent since.
   #expected = new Map<string, AppliedPolicy>();
   #pending = new Map<string, Pending>();
+  // The last update each workstation refused, by the hash of the policy sent, with what it found
+  // loosening once its directories resolved: sent again, it would be refused again, so the owner
+  // decides instead.
+  #refused = new Map<string, { to: string; changes: PolicyChange[] }>();
   #listeners: Array<() => void> = [];
 
   constructor(options: { registry: Registry; alert: (text: string) => void }) {
@@ -175,7 +192,13 @@ export class Policies {
 
   refused(
     workstation: string,
-    body: { version: string | null; reason: string; current: AppliedPolicy },
+    body: {
+      version: string | null;
+      to: string;
+      reason: string;
+      changes: PolicyChange[];
+      current: AppliedPolicy;
+    },
   ): void {
     log.warning("policy.refused", {
       worker: workstation,
@@ -185,6 +208,7 @@ export class Policies {
     this.#alert(
       `${workstation} refused the policy${body.version === null ? "" : ` at ${body.version}`}: ${body.reason}.`,
     );
+    this.#refused.set(workstation, { to: body.to, changes: body.changes });
     this.reported(workstation, body.current);
   }
 
@@ -210,7 +234,7 @@ export class Policies {
       !this.#send(workstation, {
         policy: pending.policy,
         version: pending.version,
-        approval: { from: pending.from, to: pending.to },
+        approval: { workstation, from: pending.from, to: pending.to },
       })
     ) {
       return {
@@ -220,6 +244,7 @@ export class Policies {
     }
     log.info("policy.approved", { worker: workstation, version: pending.version });
     this.#pending.delete(workstation);
+    this.#refused.delete(workstation);
     this.#changed();
     return { ok: true };
   }
@@ -246,18 +271,26 @@ export class Policies {
       this.#pending.delete(workstation);
       return;
     }
+    const refused = this.#refused.get(workstation);
+    const refusedFor = (hash: string) => (refused?.to === hash ? refused.changes : []);
     const changes = comparePolicies(current.policy, desired);
-    if (!loosens(changes)) {
+    if (!loosens(changes) && refused?.to !== to) {
       this.#send(workstation, { policy: desired, version: this.#version, approval: null });
       this.#pending.delete(workstation);
       return;
     }
     const hardened = changes.filter((c) => c.kind === "harden");
     let from = current;
+    let found = refusedFor(to);
     if (hardened.length > 0) {
       const strictest = strictestPolicy(current.policy, desired);
-      this.#send(workstation, { policy: strictest, version: this.#version, approval: null });
-      from = applied(strictest, this.#version);
+      const hash = policyHash(strictest);
+      if (refused?.to === hash) {
+        found = [...found, ...refused.changes];
+      } else {
+        this.#send(workstation, { policy: strictest, version: this.#version, approval: null });
+        from = applied(strictest, this.#version);
+      }
     }
     // Once the hardening part is applied, the next report shows only the loosening: the sheet
     // keeps listing what was applied for this same change.
@@ -268,12 +301,19 @@ export class Policies {
         `${this.#version === null ? POLICY_FILE : `${POLICY_FILE} at ${this.#version}`} loosens the policy of ${workstation}: it waits for your approval in the web interface.`,
       );
     }
+    const loosening = [
+      ...comparePolicies(from.policy, desired).filter((c) => c.kind === "loosen"),
+      ...found,
+    ];
     this.#pending.set(workstation, {
       version: this.#version,
       from: from.hash,
       to,
       policy: desired,
-      loosens: comparePolicies(from.policy, desired).filter((c) => c.kind === "loosen"),
+      loosens: loosening.filter(
+        (c, i) =>
+          loosening.findIndex((d) => d.directory === c.directory && d.text === c.text) === i,
+      ),
       hardened: kept,
     });
   }

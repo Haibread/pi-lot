@@ -4,12 +4,13 @@ import {
   comparePolicies,
   DEFAULT_POLICY,
   DEFAULT_PROFILE,
+  isNormalPath,
   loosens,
   type PolicyProfile,
   profileFor,
   ruleDefinitions,
   strictestPolicy,
-  type WorkstationPolicy,
+  WorkstationPolicy,
 } from "../src/index.ts";
 import { policyHash } from "../src/policy-hash.ts";
 
@@ -179,5 +180,19 @@ describe("hashes and rule definitions", () => {
     expect(described.get("docker")).toBe(before.get("docker"));
     expect(narrowed.get("docker")).not.toBe(before.get("docker"));
     expect(narrowed.get("push-protected-branch")).toBe(before.get("push-protected-branch"));
+  });
+});
+
+describe("directories", () => {
+  test("take one written form only, so no two spellings of one directory can differ", () => {
+    expect(["/", "/repo", "/repo/infra"].every(isNormalPath)).toBe(true);
+    expect(
+      ["/repo/", "/repo//infra", "/repo/./infra", "/repo/../etc", "repo"].some(isNormalPath),
+    ).toBe(false);
+    const parsed = WorkstationPolicy.safeParse({
+      base: DEFAULT_PROFILE,
+      directories: [{ path: "/r/a/", profile: DEFAULT_PROFILE }],
+    });
+    expect(parsed.success).toBe(false);
   });
 });

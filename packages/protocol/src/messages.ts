@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
 import { BranchName } from "./names.ts";
-import { AppliedPolicy, PolicyApproval, WorkstationPolicy } from "./policy.ts";
+import { AppliedPolicy, PolicyApproval, PolicyChange, WorkstationPolicy } from "./policy.ts";
 
 export { BranchName };
 
@@ -30,7 +30,14 @@ export type ApprovalScope = z.infer<typeof ApprovalScope>;
 export const ApprovalDecision = z.enum(["approve", "deny"]);
 export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
 
-export const ApprovalOutcome = z.enum(["approved", "denied", "cancelled", "interrupted"]);
+// `superseded`: a new policy changed the request's rule, and the call was judged again.
+export const ApprovalOutcome = z.enum([
+  "approved",
+  "denied",
+  "cancelled",
+  "interrupted",
+  "superseded",
+]);
 export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
 
 export const ApprovalRequest = z.object({
@@ -167,10 +174,13 @@ export const WorkerEvents = {
     grants: z.array(ApprovalGrant),
   }),
   "policy.applied": AppliedPolicy,
-  // The update was not applied; the workstation keeps `current`.
+  // The update was not applied; the workstation keeps `current`. `changes` are what loosens,
+  // as the workstation found it with its directories resolved.
   "policy.refused": z.object({
     version: z.string().min(1).nullable(),
+    to: z.string().regex(/^[0-9a-f]{64}$/),
     reason: z.string().min(1),
+    changes: z.array(PolicyChange),
     current: AppliedPolicy,
   }),
 } as const;

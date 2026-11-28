@@ -20,7 +20,7 @@ import type { GrantStore } from "./store.ts";
 export type GateDecision = { decision: "allow" } | { decision: "block"; reason: string };
 
 export interface ApprovalsOptions {
-  policy: { profileFor(dir: string): PolicyProfile };
+  policy: { profileFor(dir: string | null): PolicyProfile };
   emit: (event: WorkerEvent) => void;
   currentBranch: (cwd: string) => Promise<string | null>;
   // Where "always" grants persist; without one they last as long as the process.
@@ -32,7 +32,7 @@ export interface ApprovalsOptions {
 interface Gate {
   sessionId: string;
   cwd: string;
-  dir: string;
+  dir: string | null;
 }
 
 interface Pending {
@@ -42,7 +42,7 @@ interface Pending {
 
 const DecideBody = z.object({ toolName: z.string().min(1), input: z.unknown() });
 
-const BLOCK_REASONS: Record<Exclude<ApprovalOutcome, "approved">, string> = {
+const BLOCK_REASONS: Record<Exclude<ApprovalOutcome, "approved" | "superseded">, string> = {
   denied: "The user denied this command.",
   cancelled: "The approval request was cancelled.",
   interrupted: "The approval request was interrupted before the user answered.",
@@ -109,7 +109,11 @@ export class Approvals {
 
   // `dir` is the directory the hub asked for, whose policy profile applies; `cwd` is where the
   // session runs, its worktree for a writing session.
-  register(sessionId: string, cwd: string, dir: string = cwd): { url: string; token: string } {
+  register(
+    sessionId: string,
+    cwd: string,
+    dir: string | null = cwd,
+  ): { url: string; token: string } {
     const token = randomBytes(32).toString("hex");
     this.#gates.set(token, { sessionId, cwd, dir });
     return { url: this.url, token };
@@ -185,6 +189,13 @@ export class Approvals {
       log.info("approval.grants.ended_by_policy", { removed });
       this.#emitGrants();
     }
+    // A request raised under the old definition offers scopes the new one may not: it ends, and
+    // its call is judged again.
+    for (const pending of [...this.#pending.values()]) {
+      if (changed(pending.request.rule.id)) {
+        pending.settle("superseded");
+      }
+    }
   }
 
   answer(answer: ApprovalAnswer): void {
@@ -241,77 +252,84 @@ export class Approvals {
     call: { toolName: string; input: unknown },
     signal: AbortSignal,
   ): Promise<GateDecision> {
-    const verdict = await evaluate(this.#options.policy.profileFor(gate.dir), call, {
-      currentBranch: () => this.#options.currentBranch(gate.cwd),
-    });
-    if (verdict.action === "allow") {
-      return { decision: "allow" };
-    }
-    // A sensitive rule ignores every grant, so a rule made sensitive stops honouring them at once.
-    const granted = (r: PolicyRule) =>
-      !r.sensitive &&
-      (this.#alwaysGrants.has(r.id) || this.#sessionGrants.get(gate.sessionId)?.has(r.id) === true);
-    const rule = verdict.rules.find((r) => !granted(r));
-    if (rule === undefined) {
-      log.info("approval.granted_by_rule", {
-        sessionId: gate.sessionId,
-        rules: verdict.rules.map((r) => r.id),
+    for (;;) {
+      const verdict = await evaluate(this.#options.policy.profileFor(gate.dir), call, {
+        currentBranch: () => this.#options.currentBranch(gate.cwd),
       });
-      return { decision: "allow" };
-    }
-    const scopes: ApprovalScope[] = rule.sensitive ? ["once"] : ["once", "session", "always"];
-    const request: ApprovalRequest = {
-      requestId: this.#options.newRequestId?.() ?? `apr-${randomBytes(8).toString("hex")}`,
-      sessionId: gate.sessionId,
-      tool: call.toolName,
-      command: verdict.command,
-      cwd: gate.cwd,
-      rule: { id: rule.id, description: rule.description },
-      sensitive: rule.sensitive,
-      scopes,
-      commandHash: commandHash({
+      if (verdict.action === "allow") {
+        return { decision: "allow" };
+      }
+      // A sensitive rule ignores every grant, so a rule made sensitive stops honouring them at once.
+      const granted = (r: PolicyRule) =>
+        !r.sensitive &&
+        (this.#alwaysGrants.has(r.id) ||
+          this.#sessionGrants.get(gate.sessionId)?.has(r.id) === true);
+      const rule = verdict.rules.find((r) => !granted(r));
+      if (rule === undefined) {
+        log.info("approval.granted_by_rule", {
+          sessionId: gate.sessionId,
+          rules: verdict.rules.map((r) => r.id),
+        });
+        return { decision: "allow" };
+      }
+      const scopes: ApprovalScope[] = rule.sensitive ? ["once"] : ["once", "session", "always"];
+      const request: ApprovalRequest = {
+        requestId: this.#options.newRequestId?.() ?? `apr-${randomBytes(8).toString("hex")}`,
         sessionId: gate.sessionId,
         tool: call.toolName,
-        cwd: gate.cwd,
         command: verdict.command,
-      }),
-      requestedAt: (this.#options.now?.() ?? new Date()).toISOString(),
-    };
-    const outcome = await new Promise<{ outcome: ApprovalOutcome; scope?: ApprovalScope }>(
-      (resolve) => {
-        const settle = (outcome: ApprovalOutcome, scope?: ApprovalScope) => {
-          if (!this.#pending.delete(request.requestId)) {
-            return;
-          }
-          signal.removeEventListener("abort", onAbort);
-          this.#options.emit({
-            type: "approval.resolved",
-            body: { requestId: request.requestId, sessionId: request.sessionId, outcome },
+        cwd: gate.cwd,
+        rule: { id: rule.id, description: rule.description },
+        sensitive: rule.sensitive,
+        scopes,
+        commandHash: commandHash({
+          sessionId: gate.sessionId,
+          tool: call.toolName,
+          cwd: gate.cwd,
+          command: verdict.command,
+        }),
+        requestedAt: (this.#options.now?.() ?? new Date()).toISOString(),
+      };
+      const outcome = await new Promise<{ outcome: ApprovalOutcome; scope?: ApprovalScope }>(
+        (resolve) => {
+          const settle = (outcome: ApprovalOutcome, scope?: ApprovalScope) => {
+            if (!this.#pending.delete(request.requestId)) {
+              return;
+            }
+            signal.removeEventListener("abort", onAbort);
+            this.#options.emit({
+              type: "approval.resolved",
+              body: { requestId: request.requestId, sessionId: request.sessionId, outcome },
+            });
+            resolve(scope === undefined ? { outcome } : { outcome, scope });
+          };
+          const onAbort = () => settle("cancelled");
+          this.#pending.set(request.requestId, { request, settle });
+          signal.addEventListener("abort", onAbort);
+          log.info("approval.requested", {
+            requestId: request.requestId,
+            sessionId: request.sessionId,
+            rule: rule.id,
           });
-          resolve(scope === undefined ? { outcome } : { outcome, scope });
-        };
-        const onAbort = () => settle("cancelled");
-        this.#pending.set(request.requestId, { request, settle });
-        signal.addEventListener("abort", onAbort);
-        log.info("approval.requested", {
-          requestId: request.requestId,
-          sessionId: request.sessionId,
-          rule: rule.id,
-        });
-        this.#options.emit({ type: "approval.requested", body: request });
-        if (signal.aborted) {
-          onAbort();
-        }
-      },
-    );
-    log.info("approval.resolved", { requestId: request.requestId, ...outcome });
-    if (outcome.outcome !== "approved") {
-      return { decision: "block", reason: BLOCK_REASONS[outcome.outcome] };
+          this.#options.emit({ type: "approval.requested", body: request });
+          if (signal.aborted) {
+            onAbort();
+          }
+        },
+      );
+      log.info("approval.resolved", { requestId: request.requestId, ...outcome });
+      // The policy changed the rule while the owner looked: judge the call again, under it.
+      if (outcome.outcome === "superseded") {
+        continue;
+      }
+      if (outcome.outcome !== "approved") {
+        return { decision: "block", reason: BLOCK_REASONS[outcome.outcome] };
+      }
+      if (outcome.scope === "session" || outcome.scope === "always") {
+        this.#grant(rule, outcome.scope === "session" ? gate.sessionId : null);
+      }
+      return { decision: "allow" };
     }
-    if (outcome.scope === "session" || outcome.scope === "always") {
-      this.#grant(rule, outcome.scope === "session" ? gate.sessionId : null);
-    }
-    return { decision: "allow" };
   }
 
   #grant(rule: PolicyRule, sessionId: string | null): void {

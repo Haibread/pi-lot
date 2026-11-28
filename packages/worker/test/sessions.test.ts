@@ -53,7 +53,11 @@ function harness(store = new WorkerStore(":memory:")) {
     events.push(event);
     notify();
   };
-  const approvals = new Approvals({ policy: new WorkerPolicy(), currentBranch, emit });
+  const approvals = new Approvals({
+    policy: new WorkerPolicy({ name: "dev-1" }),
+    currentBranch,
+    emit,
+  });
   approvals.start();
   const sessions = new Sessions({
     piBin: FAKE_PI,

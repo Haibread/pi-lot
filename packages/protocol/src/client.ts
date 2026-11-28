@@ -37,7 +37,7 @@ export const ClientInput = z.discriminatedUnion("type", [
   }),
   // The owner's click on the loosening they saw, by the hashes of the policies it goes from
   // and to; the browser confirms with a passkey first.
-  PolicyApproval.extend({ type: z.literal("policy.approve"), workstation: z.string().min(1) }),
+  PolicyApproval.extend({ type: z.literal("policy.approve") }),
   // The session the page shows, whose activity the hub then relays to it; null for none.
   z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
   z.object({ type: z.literal("waiting.cancel"), id: z.string().min(1) }),

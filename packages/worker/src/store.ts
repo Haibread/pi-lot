@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { AppliedPolicy } from "@pi-lot/protocol";
+import { AppliedPolicy, WorkstationPolicy } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
 import { policyHash } from "@pi-lot/protocol/policy-hash";
-import type { PolicyStore } from "./policy-state.ts";
+import type { PolicyStore, StoredPolicy } from "./policy-state.ts";
 
 export type StoredStatus = "running" | "idle" | "exited";
 
@@ -13,8 +13,9 @@ export interface StoredSession {
   cwd: string;
   label: string | null;
   readOnly: boolean;
-  // The directory the hub asked for, symbolic links resolved: its policy profile applies.
-  dir: string;
+  // The directory the hub asked for, symbolic links resolved: its policy profile applies. Null
+  // for a writing session recorded before the worker kept it.
+  dir: string | null;
   status: StoredStatus;
   // The commit a writing session's worktree started from, which its changes are counted against.
   baseCommit: string | null;
@@ -67,7 +68,8 @@ export class WorkerStore implements GrantStore, PolicyStore {
     )`);
     this.#db.run(`CREATE TABLE IF NOT EXISTS policy (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      applied TEXT NOT NULL
+      applied TEXT NOT NULL,
+      resolved TEXT NOT NULL
     )`);
     this.link = new LinkStore(this.#db, queueLimit);
   }
@@ -100,7 +102,7 @@ export class WorkerStore implements GrantStore, PolicyStore {
         readOnly: row.read_only === 1,
         status: row.status,
         baseCommit: row.base_commit,
-        dir: row.dir ?? row.cwd,
+        dir: row.dir ?? (row.read_only === 1 ? row.cwd : null),
       }));
   }
 
@@ -148,30 +150,41 @@ export class WorkerStore implements GrantStore, PolicyStore {
     return this.#db.query("DELETE FROM grants WHERE rule_id = ?").run(ruleId).changes > 0;
   }
 
-  // A row that no longer parses or whose hash does not match is ignored: the hub pushes its
-  // policy again on the next connection.
-  policy(): AppliedPolicy | null {
+  // A row that does not parse, or whose hash does not match its policy, stops the worker rather
+  // than let it fall back to a policy that may be looser.
+  policy(): StoredPolicy | null {
     const row = this.#db
-      .query<{ applied: string }, []>("SELECT applied FROM policy WHERE id = 1")
+      .query<{ applied: string; resolved: string }, []>(
+        "SELECT applied, resolved FROM policy WHERE id = 1",
+      )
       .get();
     if (!row) {
       return null;
     }
-    let raw: unknown;
+    const unreadable = new Error(
+      "the stored policy cannot be read; delete the policy row of worker.db to start from the built-in one",
+    );
+    let raw: { applied: unknown; resolved: unknown };
     try {
-      raw = JSON.parse(row.applied);
+      raw = { applied: JSON.parse(row.applied), resolved: JSON.parse(row.resolved) };
     } catch {
-      return null;
+      throw unreadable;
     }
-    const parsed = AppliedPolicy.safeParse(raw);
-    return parsed.success && policyHash(parsed.data.policy) === parsed.data.hash
-      ? parsed.data
-      : null;
+    const appliedPolicy = AppliedPolicy.safeParse(raw.applied);
+    const resolved = WorkstationPolicy.safeParse(raw.resolved);
+    if (
+      !appliedPolicy.success ||
+      !resolved.success ||
+      policyHash(appliedPolicy.data.policy) !== appliedPolicy.data.hash
+    ) {
+      throw unreadable;
+    }
+    return { applied: appliedPolicy.data, resolved: resolved.data };
   }
 
-  setPolicy(policy: AppliedPolicy): void {
+  setPolicy(policy: StoredPolicy): void {
     this.#db
-      .query("INSERT OR REPLACE INTO policy (id, applied) VALUES (1, ?)")
-      .run(JSON.stringify(policy));
+      .query("INSERT OR REPLACE INTO policy (id, applied, resolved) VALUES (1, ?, ?)")
+      .run(JSON.stringify(policy.applied), JSON.stringify(policy.resolved));
   }
 }

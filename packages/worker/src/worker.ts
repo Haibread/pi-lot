@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HubCommand } from "@pi-lot/protocol";
 import type { QueueChange } from "@pi-lot/protocol/link";
+import { policyHash } from "@pi-lot/protocol/policy-hash";
 import { Approvals } from "./approvals.ts";
 import type { WorkerConfig } from "./config.ts";
 import { HubConnection } from "./connection.ts";
@@ -50,7 +51,7 @@ export class Worker {
     this.#drainTimeoutMs = config.drainTimeoutSeconds * 1000;
     this.store = new WorkerStore(join(config.stateDir, "worker.db"));
     this.store.link.onQueueChange = logQueueChange;
-    this.policy = new WorkerPolicy({ store: this.store });
+    this.policy = new WorkerPolicy({ name: config.name, store: this.store });
     const queue = this.store.link.queue("hub");
     this.connection = new HubConnection({
       url: config.hubUrl,
@@ -143,7 +144,9 @@ export class Worker {
             type: "policy.refused",
             body: {
               version: command.body.version,
+              to: policyHash(command.body.policy),
               reason: outcome.reason,
+              changes: outcome.changes,
               current: outcome.current,
             },
           });

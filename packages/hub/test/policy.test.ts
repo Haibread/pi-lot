@@ -95,11 +95,18 @@ describe("policy.yaml", () => {
     expect(loaded.ok ? "" : loaded.error).toContain(error);
   });
 
+  test("writes each project's directory in one form", () => {
+    const file = parse({ projects: { infra: {} } });
+    expect(
+      resolvePolicy(file, [{ ...INFRA, path: "/repo//infra/./" }], "laptop").directories[0]?.path,
+    ).toBe("/repo/infra");
+  });
+
   test("refuses two adjusted projects in one directory", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-policy-"));
     dirs.push(dir);
     writeFileSync(join(dir, "policy.yaml"), "projects:\n  infra: {}\n  ops: {}\n");
-    const loaded = loadPolicy(dir, [INFRA, { ...INFRA, name: "ops" }]);
+    const loaded = loadPolicy(dir, [INFRA, { ...INFRA, name: "ops", path: "/repo/infra/" }]);
     expect(loaded.ok ? "" : loaded.error).toContain("share the directory /repo/infra");
   });
 });
@@ -163,16 +170,18 @@ describe("Policies", () => {
     ]);
 
     const from = policyHash(DEFAULT_POLICY);
-    expect(policies.approve("laptop", { from, to: "0".repeat(64) })).toEqual({
-      ok: false,
-      error: "This policy change is no longer pending.",
-    });
-    expect(policies.approve("laptop", { from, to })).toEqual({ ok: true });
+    expect(policies.approve("laptop", { workstation: "laptop", from, to: "0".repeat(64) })).toEqual(
+      {
+        ok: false,
+        error: "This policy change is no longer pending.",
+      },
+    );
+    expect(policies.approve("laptop", { workstation: "laptop", from, to })).toEqual({ ok: true });
     expect(sent).toEqual([
       {
         policy: resolvePolicy(LOOSER, [], "laptop"),
         version: "abc1234",
-        approval: { from: policyHash(DEFAULT_POLICY), to },
+        approval: { workstation: "laptop", from: policyHash(DEFAULT_POLICY), to },
       },
     ]);
     expect(policies.pending()).toEqual([]);
@@ -208,7 +217,11 @@ describe("Policies", () => {
     const [again] = policies.pending();
     expect(again?.from).not.toBe(pending?.from);
     expect(
-      policies.approve("laptop", { from: pending?.from ?? "", to: pending?.to ?? "" }),
+      policies.approve("laptop", {
+        workstation: "laptop",
+        from: pending?.from ?? "",
+        to: pending?.to ?? "",
+      }),
     ).toEqual({
       ok: false,
       error: "This policy change is no longer pending.",
@@ -219,11 +232,49 @@ describe("Policies", () => {
     const { policies, alerts } = setup();
     policies.refused("laptop", {
       version: "abc1234",
+      to: policyHash(DEFAULT_POLICY),
       reason: "it loosens the policy without the owner's approval",
+      changes: [],
       current: applied(DEFAULT_POLICY, null),
     });
     expect(alerts).toEqual([
       "laptop refused the policy at abc1234: it loosens the policy without the owner's approval.",
     ]);
+  });
+
+  test("an update the workstation found loosening is not sent again, and waits for the owner", () => {
+    const { policies, sent } = setup();
+    const project = { ...INFRA, path: "/home/me/work/infra" };
+    policies.reported("laptop", applied(DEFAULT_POLICY, null));
+    policies.configure(parse({ projects: { infra: {} } }), [project], "abc1234");
+    expect(sent).toHaveLength(1);
+    const update = sent[0];
+    const found = {
+      kind: "loosen" as const,
+      directory: "/home/me/work/infra",
+      text: "`docker` (run docker) no longer asks.",
+    };
+    policies.refused("laptop", {
+      version: "abc1234",
+      to: policyHash(update?.policy ?? DEFAULT_POLICY),
+      reason: "it loosens the policy without the owner's approval",
+      changes: [found],
+      current: applied(DEFAULT_POLICY, null),
+    });
+    expect(sent).toHaveLength(1);
+    const [pending] = policies.pending();
+    expect(pending?.loosens).toEqual([found]);
+    expect(
+      policies.approve("laptop", {
+        workstation: "laptop",
+        from: pending?.from ?? "",
+        to: pending?.to ?? "",
+      }),
+    ).toEqual({ ok: true });
+    expect(sent[1]?.approval).toEqual({
+      workstation: "laptop",
+      from: policyHash(DEFAULT_POLICY),
+      to: policyHash(update?.policy ?? DEFAULT_POLICY),
+    });
   });
 });
