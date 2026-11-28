@@ -152,10 +152,22 @@ export function section(
 }
 
 // Workstations and sessions write the free text here: each field stays on its line.
-// `maxLines` bounds each list, for the hub's LLM; the owner's `status` prints them whole.
+// `maxLines` bounds each list, for the hub's LLM, and puts the summary first, since what the LLM
+// reads is cut at its end; the owner's `status` prints the lists whole, then the summary.
 export function formatStatus(report: StatusReport, maxLines: number | null = null): string {
   const { limits, budget } = report;
-  const lines = [
+  const summary = [
+    `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
+    `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
+    budget.quietHours === null
+      ? "Quiet hours: none"
+      : `Quiet hours: ${budget.quietHours.from} to ${budget.quietHours.to} ${budget.timezone}, ${budget.quietHours.on ? "on now" : "off now"}`,
+    `Feedback this week: ${report.feedback.up} up, ${report.feedback.down} down`,
+    !report.backup.enabled
+      ? "Backup: off"
+      : `Last backup: ${report.backup.lastSuccess === null ? "none yet" : report.backup.lastSuccess}`,
+  ];
+  const lists = [
     ...section(
       "Workstations",
       report.workstations.map((w) => {
@@ -204,20 +216,7 @@ export function formatStatus(report: StatusReport, maxLines: number | null = nul
       "  ",
     ),
   ];
-  lines.push(
-    `Active sessions: ${limits.active} (limit ${count(limits.total)} in total, ${count(limits.perWorkstation)} per workstation)`,
-    `Spent today: $${budget.spent.toFixed(2)}${budget.daily === null ? "" : ` of $${budget.daily.toFixed(2)}`}`,
-    budget.quietHours === null
-      ? "Quiet hours: none"
-      : `Quiet hours: ${budget.quietHours.from} to ${budget.quietHours.to} ${budget.timezone}, ${budget.quietHours.on ? "on now" : "off now"}`,
-    `Feedback this week: ${report.feedback.up} up, ${report.feedback.down} down`,
-  );
-  lines.push(
-    !report.backup.enabled
-      ? "Backup: off"
-      : `Last backup: ${report.backup.lastSuccess === null ? "none yet" : report.backup.lastSuccess}`,
-  );
-  return lines.join("\n");
+  return (maxLines === null ? [...lists, ...summary] : [...summary, ...lists]).join("\n");
 }
 
 // `pi-lot-hub status [--state-dir <dir>]`: returns the exit code.

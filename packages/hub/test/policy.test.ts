@@ -262,6 +262,12 @@ describe("Policies", () => {
     expect(policies.states()).toEqual([
       { workstation: "laptop", version: null, upToDate: false, refused: "an unknown directory" },
     ]);
+
+    // The owner takes the loosening back out of the file: the refusal is over.
+    policies.configure(parse({}), [], "def5678");
+    expect(policies.states()).toEqual([
+      { workstation: "laptop", version: null, upToDate: true, refused: null },
+    ]);
   });
 
   test("an update the workstation found loosening is not sent again, and waits for the owner", () => {

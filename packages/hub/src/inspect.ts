@@ -71,7 +71,7 @@ function describeContext(context: ContextUse | null): string | null {
 
 function describeSession(s: ClientSession, now: number): string {
   const parts = [
-    `- ${s.sessionId} on ${s.workstation} in ${oneLine(s.cwd)} [${s.status}, $${s.cost.toFixed(2)}]${s.label === null ? "" : ` "${oneLine(s.label)}"`}`,
+    `- ${oneLine(s.sessionId)} on ${s.workstation} in ${oneLine(s.cwd)} [${s.status}, $${s.cost.toFixed(2)}]${s.label === null ? "" : ` "${oneLine(s.label)}"`}`,
     describeTurn(s.turn, now),
     describeContext(s.context),
   ].filter((part) => part !== null);
@@ -121,7 +121,8 @@ function describeLimits({ limits }: Settings): string[] {
 }
 
 function describeState(state: PolicyState): string {
-  const version = state.version === null ? "the built-in policy" : `version ${state.version}`;
+  const version =
+    state.version === null ? "the built-in policy" : `version ${oneLine(state.version)}`;
   const file = state.upToDate ? "what policy.yaml asks for" : "not what policy.yaml asks for";
   const refused =
     state.refused === null ? "" : `; refused the last update: ${oneLine(state.refused)}`;
@@ -144,6 +145,8 @@ export function formatConfig(
   states: readonly PolicyState[],
 ): string {
   const { rotation, backup } = settings;
+  // What a read is cut at its end loses comes last: the projects, the policy file and the
+  // accepted rules, whose length the owner decides.
   return [
     "Configuration: hub.yaml, the rules and policy.yaml as last loaded, and the policy each workstation holds.",
     ...describeLimits(settings),
@@ -153,14 +156,7 @@ export function formatConfig(
     backup === null
       ? "Backup: off"
       : `Backup: daily into ${backup.directory}, encrypted to ${backup.recipient}, the last ${backup.keep} kept`,
-    describeProjects(settings.projects),
     `Rules: ${settings.rulesFile === null ? "the built-in prompt" : settings.rulesFile}`,
-    settings.accepted === null
-      ? "Accepted rules: none"
-      : `Accepted rules, at the end of your rules:\n${settings.accepted}`,
-    settings.policyFile === null
-      ? "Policy file: none, the built-in policy for every workstation"
-      : `Policy file, as loaded: ${settings.policyFile}\n${Bun.YAML.stringify(settings.policy, null, 2).trimEnd()}`,
     ...section(
       "Policy each workstation holds, once what was sent to it is applied:",
       states.map(describeState),
@@ -173,5 +169,12 @@ export function formatConfig(
       MAX_LINES,
       "- ",
     ),
+    describeProjects(settings.projects),
+    settings.policyFile === null
+      ? "Policy file: none, the built-in policy for every workstation"
+      : `Policy file, as loaded: ${settings.policyFile}\n${Bun.YAML.stringify(settings.policy, null, 2).trimEnd()}`,
+    settings.accepted === null
+      ? "Accepted rules: none"
+      : `Accepted rules, at the end of your rules:\n${settings.accepted}`,
   ].join("\n");
 }

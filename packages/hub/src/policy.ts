@@ -286,7 +286,9 @@ export class Policies {
     const desired = this.desired(workstation);
     const to = policyHash(desired);
     if (to === current.hash) {
+      // The workstation holds what the file asks for: what it refused before no longer applies.
       this.#pending.delete(workstation);
+      this.#refused.delete(workstation);
       return;
     }
     const refused = this.#refused.get(workstation);
