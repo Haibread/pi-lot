@@ -1431,3 +1431,44 @@ describe("terminal", () => {
     expect(hub.terminals.list()).toEqual([]);
   });
 });
+
+describe("proposals", () => {
+  test("only a browser hands the hub a passkey confirmation, fresh and spent once", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const confirms: (() => boolean)[] = [];
+    const calls: ("web" | "terminal")[] = [];
+    hub.hub.applyProposal = (_conversation, _answer, confirm) => {
+      if (confirm) {
+        confirms.push(confirm);
+      }
+      calls.push(confirm ? "web" : "terminal");
+    };
+    const apply = JSON.stringify({ type: "proposal.apply", id: "3f9a01", hash: "9".repeat(64) });
+
+    const { body } = await createTerminal(hub, cookie);
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    terminal.socket.send(apply);
+    await until(() => calls.length === 1);
+    expect(calls).toEqual(["terminal"]);
+
+    const client = hub.connect(cookie);
+    cleanups.push(() => client.close());
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    client.send(apply);
+    await until(() => confirms.length === 1);
+    // The terminal token above spent the only assertion made so far.
+    expect(confirms[0]?.()).toBe(false);
+
+    const asOwner = { Cookie: cookie };
+    const options = await ceremony(hub.post("/auth/confirm/options", {}, asOwner));
+    const passkey = hub.passkeys[0] as SoftPasskey;
+    await hub.post("/auth/confirm", { response: passkey.authenticate(options) }, asOwner);
+    client.send(apply);
+    await until(() => confirms.length === 2);
+    expect(confirms[1]?.()).toBe(true);
+    expect(confirms[1]?.()).toBe(false);
+  });
+});

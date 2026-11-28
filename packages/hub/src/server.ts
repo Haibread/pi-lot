@@ -656,7 +656,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           } else if (input.data.type === "waiting.cancel") {
             hub.cancelWaiting(conversation, input.data.id);
           } else if (input.data.type === "proposal.apply") {
-            hub.applyProposal(conversation, { id: input.data.id, hash: input.data.hash });
+            const session = data.session;
+            hub.applyProposal(conversation, { id: input.data.id, hash: input.data.hash }, () =>
+              auth.takeConfirmation(session),
+            );
           } else {
             hub.receive(conversation, {
               channel: "web",
