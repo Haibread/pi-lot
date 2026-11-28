@@ -7,7 +7,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { log } from "./log.ts";
 import { ACCEPTED_RULES_FILE, type Project, ProjectName } from "./settings.ts";
-import { escapeMarkup, untrusted } from "./untrusted.ts";
+import { escapeMarkup, fit, untrusted } from "./untrusted.ts";
 
 export const NOTE_MAX_CHARS = 16_000;
 export const NOTE_STATE_CHARS = 2_000;
@@ -98,25 +98,6 @@ function mentions(project: Project, message: string): boolean {
     const w = word.toLowerCase();
     return /\s/.test(w) ? lower.includes(w) : tokens.has(w);
   });
-}
-
-// The longest start of the text that fits the room once escaped, with the cut marker.
-function fit(text: string, room: number): string {
-  if (escapeMarkup(text).length <= room) {
-    return text;
-  }
-  const limit = room - escapeMarkup(CUT).length;
-  let used = 0;
-  let end = 0;
-  for (const char of text) {
-    const cost = escapeMarkup(char).length;
-    if (used + cost > limit) {
-      break;
-    }
-    used += cost;
-    end += char.length;
-  }
-  return `${text.slice(0, end)}${CUT}`;
 }
 
 export class Memory {
@@ -385,7 +366,7 @@ export class Memory {
       if (budget <= escapeMarkup(CUT).length) {
         break;
       }
-      const fitted = fit(text.trimEnd(), Math.min(NOTE_STATE_CHARS, budget));
+      const fitted = fit(text.trimEnd(), Math.min(NOTE_STATE_CHARS, budget), CUT);
       budget -= escapeMarkup(fitted).length;
       notes.push(untrusted(project === null ? "hub note" : `note on ${project}`, fitted));
     }

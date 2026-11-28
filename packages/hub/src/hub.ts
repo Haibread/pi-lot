@@ -8,6 +8,7 @@ import type {
 import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
+import type { Archive, ResultKind } from "./archive.ts";
 import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import { log } from "./log.ts";
@@ -114,6 +115,7 @@ export class Hub implements ChannelHub {
   #held: HeldNotice[] = [];
   #quietShown = false;
   #history: ConversationHistory | undefined;
+  #archive: Archive | undefined;
   #activity = new ActivityLog();
   // The session each live conversation shows, by conversation id.
   #following = new Map<string, string>();
@@ -125,9 +127,11 @@ export class Hub implements ChannelHub {
     configFile?: string;
     history?: ConversationHistory;
     sessionsEveryMs?: number;
+    archive?: Archive;
   }) {
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
     this.#history = options.history;
+    this.#archive = options.archive;
     this.router = options.router;
     this.registry = options.router.registry;
     this.budget = options.router.budget;
@@ -324,10 +328,12 @@ export class Hub implements ChannelHub {
     }
     switch (event.type) {
       case "session.finished":
+        this.#archiveResult(session, "finished", event.body.excerpt);
         this.#notify(`Session ${sessionName(session)} on ${worker} finished.`);
         this.#pending.push(untrusted(`session ${session.sessionId} result`, event.body.excerpt));
         break;
       case "session.interrupted":
+        this.#archiveResult(session, "interrupted", event.body.reason);
         this.#notify(
           `Session ${sessionName(session)} on ${worker} was interrupted: ${event.body.reason}.`,
         );
@@ -336,6 +342,7 @@ export class Hub implements ChannelHub {
         );
         break;
       case "session.error":
+        this.#archiveResult(session, "error", event.body.message);
         this.#notify(`Session ${sessionName(session)} on ${worker} failed: ${event.body.message}`);
         this.#pending.push(untrusted(`session ${session.sessionId} error`, event.body.message));
         break;
@@ -354,6 +361,15 @@ export class Hub implements ChannelHub {
       this.#toLive(this.sessionsOutput());
     }, this.#sessionsEveryMs);
     this.#sessionsTimer.unref?.();
+  }
+
+  #archiveResult(session: SessionRecord, kind: ResultKind, text: string): void {
+    this.#archive?.recordResult({
+      sessionId: session.sessionId,
+      worker: session.worker,
+      kind,
+      text,
+    });
   }
 
   // Activity is session output: it goes to the conversations following the session, never
@@ -593,9 +609,11 @@ export class Hub implements ChannelHub {
       });
       return;
     }
-    const { projects, limits, rules, rulesFile } = result.settings;
+    const { projects, limits, retentionDays, rules, rulesFile } = result.settings;
     this.router.setProjects(projects);
     this.budget.configure(limits);
+    this.#archive?.configure(retentionDays);
+    this.#archive?.purge();
     this.#agent.setRules(rules);
     log.info("config.reloaded", { projects: projects.length, rulesFile });
     this.#toLive(this.#budgetOutput());

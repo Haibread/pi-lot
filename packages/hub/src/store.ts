@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { HistoryEntry } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
+import type { ArchivedResult, ArchiveHit, ArchiveStore } from "./archive.ts";
 import type { SpendLedger } from "./budget.ts";
 import type { ConversationHistory } from "./hub.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
@@ -24,6 +25,23 @@ export interface StoredPasskey {
   counter: number;
   transports: string[];
 }
+
+// An external-content FTS5 index over a table's `text`, kept in step by triggers. Accents are
+// folded, so "deploiement" finds "déploiement".
+function ftsIndex(table: string): string {
+  return `CREATE VIRTUAL TABLE ${table}_fts USING fts5(
+     text, content='${table}', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+   );
+   CREATE TRIGGER ${table}_fts_insert AFTER INSERT ON ${table} BEGIN
+     INSERT INTO ${table}_fts (rowid, text) VALUES (new.id, new.text);
+   END;
+   CREATE TRIGGER ${table}_fts_delete AFTER DELETE ON ${table} BEGIN
+     INSERT INTO ${table}_fts (${table}_fts, rowid, text) VALUES ('delete', old.id, old.text);
+   END;`;
+}
+
+// Snippets of at most this many tokens around the words that matched.
+const SNIPPET_TOKENS = 48;
 
 const MIGRATIONS = [
   `CREATE TABLE passkeys (
@@ -69,10 +87,22 @@ const MIGRATIONS = [
      text TEXT NOT NULL
    );
    CREATE INDEX messages_at ON messages (at);`,
+  `CREATE TABLE results (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     at INTEGER NOT NULL,
+     session_id TEXT NOT NULL,
+     worker TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('finished', 'interrupted', 'error')),
+     text TEXT NOT NULL
+   );
+   CREATE INDEX results_at ON results (at);
+   ${ftsIndex("messages")}
+   ${ftsIndex("results")}
+   INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store implements SessionPersistence, SpendLedger, ConversationHistory {
+export class Store implements SessionPersistence, SpendLedger, ConversationHistory, ArchiveStore {
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -167,6 +197,68 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
       "SELECT at, kind, channel, text FROM messages WHERE at >= ? AND at < ? ORDER BY id",
       [from, to],
     );
+  }
+
+  appendResult(result: ArchivedResult): void {
+    this.#db
+      .query("INSERT INTO results (at, session_id, worker, kind, text) VALUES (?, ?, ?, ?, ?)")
+      .run(result.at, result.sessionId, result.worker, result.kind, result.text);
+  }
+
+  // The best matches of the conversation and the results together, by BM25, newest first on a tie.
+  search(match: string, limit: number): ArchiveHit[] {
+    const snippet = (table: string) => `snippet(${table}_fts, 0, '', '', '…', ${SNIPPET_TOKENS})`;
+    const rows = this.#db
+      .query<
+        {
+          source: "message" | "result";
+          at: number;
+          kind: string;
+          channel: string | null;
+          session_id: string | null;
+          worker: string | null;
+          text: string;
+        },
+        [string, string, number]
+      >(
+        `SELECT 'message' AS source, m.at, m.kind, m.channel, NULL AS session_id, NULL AS worker,
+           ${snippet("messages")} AS text, bm25(messages_fts) AS rank
+         FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+         WHERE messages_fts MATCH ?
+         UNION ALL
+         SELECT 'result', r.at, r.kind, NULL, r.session_id, r.worker,
+           ${snippet("results")}, bm25(results_fts)
+         FROM results_fts JOIN results r ON r.id = results_fts.rowid
+         WHERE results_fts MATCH ?
+         ORDER BY rank, at DESC
+         LIMIT ?`,
+      )
+      .all(match, match, limit);
+    return rows.map((row) =>
+      row.source === "message"
+        ? {
+            source: "message",
+            at: row.at,
+            kind: row.kind as HistoryEntry["kind"],
+            channel: row.channel,
+            text: row.text,
+          }
+        : {
+            source: "result",
+            at: row.at,
+            kind: row.kind as ArchivedResult["kind"],
+            sessionId: row.session_id ?? "",
+            worker: row.worker ?? "",
+            text: row.text,
+          },
+    );
+  }
+
+  purgeBefore(at: number): { messages: number; results: number } {
+    return this.#db.transaction(() => ({
+      messages: this.#db.query("DELETE FROM messages WHERE at < ?").run(at).changes,
+      results: this.#db.query("DELETE FROM results WHERE at < ?").run(at).changes,
+    }))();
   }
 
   #entries(sql: string, params: number[]): HistoryEntry[] {

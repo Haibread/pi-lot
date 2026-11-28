@@ -5,12 +5,16 @@ import { type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
+import { Archive } from "../src/archive.ts";
 import { Memory } from "../src/memory.ts";
 import { Registry } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
+import { Store } from "../src/store.ts";
 
 export interface ScriptedAgent {
   agent: Agent;
+  archive: Archive;
+  store: Store;
   memory: Memory;
   prompts: string[];
   router: Router;
@@ -21,7 +25,9 @@ export async function scriptedAgent(
   registry: Registry,
   router = new Router(registry),
   memoryDir?: string,
+  store = new Store(":memory:"),
 ): Promise<ScriptedAgent> {
+  const archive = new Archive(store);
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
   const memory = await Memory.open(memoryDir ?? join(dir, "memory"));
   const faux = fauxProvider();
@@ -33,12 +39,15 @@ export async function scriptedAgent(
   const agent = await createHubAgent({
     router,
     memory,
+    archive,
     cwd: dir,
     modelRuntime,
     model: faux.getModel(),
   });
   const prompts: string[] = [];
   return {
+    archive,
+    store,
     memory,
     prompts,
     router,
