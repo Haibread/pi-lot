@@ -16,6 +16,7 @@ import { messageOptions } from "../src/channels/discord-js.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub, proposalNotice } from "../src/hub.ts";
 import { RULE_MAX_CHARS } from "../src/memory.ts";
+import { Store } from "../src/store.ts";
 import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 const OWNER = "100000000000000001";
@@ -493,6 +494,89 @@ describe("session threads", () => {
       expect.stringContaining("finished"),
       "all done",
     ]);
+  });
+
+  describe("across a restart of the hub", () => {
+    const boot = async (
+      store: Store,
+      sessions: { sessionId: string; cwd: string; status: "running" | "exited" }[],
+    ) => {
+      const registry = new Registry({ newId: sequentialIds(), persistence: store });
+      const { agent, router, memory, script } = await scriptedAgent(registry);
+      const hub = new Hub({ router, agent, memory });
+      const workerCommands = fakeWorker(registry, { sessions });
+      const gateway = new FakeGateway();
+      const discord = new DiscordChannel({
+        hub,
+        gateway,
+        ownerId: OWNER,
+        channelIds: [ALLOWED],
+        threadStore: store,
+      });
+      await discord.start();
+      return { hub, gateway, workerCommands, script };
+    };
+    const running = [{ sessionId: "s-1", cwd: "/srv/repos/app", status: "running" as const }];
+    const inThread = { channelId: "thread-1", parentId: ALLOWED, direct: false };
+
+    const firstRun = async (store: Store) => {
+      const registry = new Registry({ newId: sequentialIds(), persistence: store });
+      const { agent, router, memory, script } = await scriptedAgent(registry);
+      const hub = new Hub({ router, agent, memory });
+      fakeWorker(registry);
+      const gateway = new FakeGateway();
+      await new DiscordChannel({
+        hub,
+        gateway,
+        ownerId: OWNER,
+        channelIds: [ALLOWED],
+        threadStore: store,
+      }).start();
+      script([
+        fauxAssistantMessage(
+          fauxToolCall("create_session", {
+            workstation: "dev-1",
+            cwd: "/srv/repos/app",
+            prompt: "go",
+          }),
+        ),
+        fauxAssistantMessage("Started."),
+      ]);
+      gateway.message(OWNER, "start something", { channelId: ALLOWED, direct: false });
+      await Bun.sleep(5);
+      await hub.idle();
+      await settle();
+      expect(store.threads()).toEqual([
+        { threadId: "thread-1", channelId: ALLOWED, sessionId: "s-1" },
+      ]);
+    };
+
+    test("a message in an old thread still reaches its session, and its output returns there", async () => {
+      const store = new Store(":memory:");
+      await firstRun(store);
+      const { hub, gateway, workerCommands } = await boot(store, running);
+      gateway.message(OWNER, "carry on", inThread);
+      await settle();
+      expect(workerCommands.at(-1)).toEqual({
+        type: "session.send",
+        body: { sessionId: "s-1", text: "carry on" },
+      });
+      hub.workerEvent("dev-1", {
+        type: "session.finished",
+        body: { sessionId: "s-1", excerpt: "all done" },
+      });
+      await settle();
+      expect(gateway.sent.at(-1)).toMatchObject({ channelId: "thread-1" });
+      store.close();
+    });
+
+    test("forgets the thread of a session the hub no longer runs", async () => {
+      const store = new Store(":memory:");
+      await firstRun(store);
+      await boot(store, [{ sessionId: "s-1", cwd: "/srv/repos/app", status: "exited" }]);
+      expect(store.threads()).toEqual([]);
+      store.close();
+    });
   });
 
   test("passes the owner's message in the thread to the session, past the LLM", async () => {

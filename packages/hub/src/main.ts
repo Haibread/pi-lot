@@ -140,6 +140,7 @@ const discord = config.discord
       gateway: new DiscordJsGateway(config.discord.token),
       ownerId: config.discord.ownerId,
       channelIds: config.discord.channelIds,
+      threadStore: store,
       onStatus: (available) => hub.channelStatus("Discord", available),
     })
   : null;
