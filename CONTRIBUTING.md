@@ -107,7 +107,7 @@ pre-commit run <hook-id> --all-files
 | [`security.yaml`](.github/workflows/security.yaml)   | vulnerability and secret scan of the checkout, also daily              | `trivy fs --scanners vuln,secret .`                              |
 | [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grading of the repository                            | —                                                                |
 
-The `lint`, `test` and `browser` jobs of `quality` (not `proxy`) and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
+The `lint`, `test`, `browser` and `proxy` jobs of `quality` and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
 
 ## Logo
 
