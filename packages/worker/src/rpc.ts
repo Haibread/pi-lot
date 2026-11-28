@@ -10,6 +10,7 @@ export interface PiRpcOptions {
   bin: string;
   cwd: string;
   args: string[];
+  env?: Record<string, string>;
 }
 
 type Pending = { resolve: (response: RpcResponse) => void; reject: (error: Error) => void };
@@ -65,6 +66,7 @@ export class PiRpc {
     log.debug("pi.spawn", { cmd, cwd: options.cwd });
     const proc = Bun.spawn(cmd, {
       cwd: options.cwd,
+      env: { ...process.env, ...options.env },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

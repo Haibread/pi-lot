@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@logtape/logtape": "2.4.3",
+    "@pi-lot/extension": "workspace:*",
     "@pi-lot/protocol": "workspace:*",
     "zod": "4.6.7"
   },

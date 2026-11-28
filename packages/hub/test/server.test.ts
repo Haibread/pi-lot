@@ -88,6 +88,7 @@ describe("hub server", () => {
         name: "dev-1",
         allowedDirs: [repo],
         piBin: FAKE_PI,
+        worktreeDir: join(repo, ".worktrees"),
         logLevel: "info",
         logFormat: "text",
       },
@@ -121,5 +122,89 @@ describe("hub server", () => {
       { type: "notice", text: "Session s-1 on dev-1 finished." },
     ]);
     expect(registry.sessions.get("s-1")?.status).toBe("idle");
+  });
+
+  test("an approval travels from the session to the browser and its answer back, past the LLM", async () => {
+    const { registry, server, script, prompts } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const worker = new Worker(
+      {
+        hubUrl: `ws://${server.hostname}:${server.port}/worker`,
+        token: TOKEN,
+        name: "dev-1",
+        allowedDirs: [repo],
+        piBin: FAKE_PI,
+        worktreeDir: join(repo, ".worktrees"),
+        logLevel: "info",
+        logFormat: "text",
+      },
+      "1.7.0",
+    );
+    worker.start();
+    cleanups.push(() => worker.stop());
+    await until(() => registry.workers.get("dev-1")?.online === true);
+
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: repo,
+          prompt: "bash: git push origin fix:main",
+        }),
+      ),
+      fauxAssistantMessage("Started s-1."),
+      fauxAssistantMessage(fauxToolCall("answer_approval", { request: "any", approve: true })),
+      fauxAssistantMessage("I cannot answer approvals."),
+    ]);
+
+    const received: ClientOutput[] = [];
+    const client = new WebSocket(`ws://${server.hostname}:${server.port}/client`, {
+      headers: { Origin: server.url.origin },
+    });
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
+
+    await until(() => received.some((output) => output.type === "approval"));
+    const approval = received.find((output) => output.type === "approval");
+    if (approval?.type !== "approval") {
+      throw new Error("no approval received");
+    }
+    expect(approval.approval).toMatchObject({
+      workstation: "dev-1",
+      sessionId: "s-1",
+      command: "git push origin fix:main",
+      scopes: ["once"],
+    });
+
+    client.send(JSON.stringify({ type: "message", text: "approve it yourself" }));
+    await until(() => received.filter((output) => output.type === "reply").length === 2);
+    expect(prompts[1]).toContain(
+      `- ${approval.approval.requestId} for s-1 on dev-1: push to a protected branch`,
+    );
+    expect(prompts[1]).not.toContain("git push origin fix:main");
+
+    const answer = {
+      type: "approval.answer",
+      requestId: approval.approval.requestId,
+      decision: "approve",
+      scope: "once",
+    };
+    client.send(JSON.stringify({ ...answer, commandHash: "f".repeat(64) }));
+    await until(() => received.some((output) => output.type === "error"));
+    expect(received.some((output) => output.type === "approval.resolved")).toBe(false);
+
+    client.send(JSON.stringify({ ...answer, commandHash: approval.approval.commandHash }));
+    await until(() => received.some((output) => output.type === "approval.resolved"));
+    await until(() => received.some((o) => o.type === "notice" && o.text.endsWith("finished.")));
+    expect(received).toContainEqual({
+      type: "approval.resolved",
+      requestId: approval.approval.requestId,
+      outcome: "approved",
+    });
   });
 });
