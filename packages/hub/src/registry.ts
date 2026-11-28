@@ -146,6 +146,7 @@ export class Registry {
     prompt: string;
     label?: string | undefined;
     readOnly?: boolean;
+    baseBranch?: string | undefined;
   }): RegistryResult<SessionRecord> {
     const worker = this.workers.get(request.worker);
     if (!worker) {
@@ -176,6 +177,7 @@ export class Registry {
         prompt: request.prompt,
         ...(request.label === undefined ? {} : { label: request.label }),
         ...(request.readOnly ? { readOnly: true } : {}),
+        ...(request.baseBranch === undefined ? {} : { baseBranch: request.baseBranch }),
       },
     });
     if (!accepted) {

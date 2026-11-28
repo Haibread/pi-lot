@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ApprovalRequest, ClientOutput } from "@pi-lot/protocol";
-import { HUB_TOOL_NAMES } from "../src/agent.ts";
+import { HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
 import { type ClientHandle, Hub, untrusted } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
 import { fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
@@ -11,10 +14,22 @@ function client(id = "c1"): ClientHandle & { received: ClientOutput[] } {
   return { id, received, send: (output) => received.push(output) };
 }
 
-async function setup() {
+function toolResultOf(context: { messages: { role: string; content?: unknown }[] }): string {
+  const last = context.messages.at(-1);
+  if (last?.role !== "toolResult" || !Array.isArray(last.content)) {
+    return "";
+  }
+  return last.content.map((part) => ("text" in part ? part.text : "")).join("");
+}
+
+async function setup(configFile?: string) {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
-  const hub = new Hub({ registry, agent: scripted.agent });
+  const hub = new Hub({
+    router: scripted.router,
+    agent: scripted.agent,
+    ...(configFile === undefined ? {} : { configFile }),
+  });
   return { registry, hub, ...scripted };
 }
 
@@ -153,6 +168,100 @@ describe("Hub", () => {
       body: { sessionId: "s-1", excerpt: "x" },
     });
     expect(c.received).toEqual([]);
+  });
+});
+
+describe("designating a workstation", () => {
+  test("@<workstation> holds the turn to that workstation and reaches the LLM without the prefix", async () => {
+    const { registry, hub, script, prompts } = await setup();
+    const sent = fakeWorker(registry, { name: "dev-1" });
+    fakeWorker(registry, { name: "dev-2" });
+    let refusal = "";
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", { workstation: "dev-1", cwd: "/srv/repos", prompt: "go" }),
+      ),
+      (context) => {
+        refusal = toolResultOf(context);
+        return fauxAssistantMessage("Only dev-2, then.");
+      },
+    ]);
+    const c = client();
+    hub.submit(c, "@dev-2 run the tests");
+    await hub.idle();
+    expect(sent).toEqual([]);
+    expect(refusal).toBe("Refused: the user designated dev-2 for this message");
+    expect(prompts[0]).toContain("The user designated workstation dev-2 for this message");
+    expect(prompts[0]).toEndWith("\n\nrun the tests");
+    expect(hub.router.designated).toBeNull();
+  });
+
+  test("an unknown workstation is answered by the hub's code, without the LLM", async () => {
+    const { hub, prompts } = await setup();
+    const c = client();
+    hub.submit(c, "@dev-9 run the tests");
+    hub.submit(c, "@dev-9");
+    await hub.idle();
+    expect(c.received).toEqual([
+      { type: "error", text: "Unknown workstation @dev-9." },
+      { type: "queued", position: 1 },
+      { type: "error", text: "Unknown workstation @dev-9." },
+    ]);
+    expect(prompts).toEqual([]);
+  });
+});
+
+describe("/reload", () => {
+  test("reads hub.yaml and RULES.md again, and keeps them when the new ones are invalid", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-reload-"));
+    const configFile = join(dir, "hub.yaml");
+    const { hub, agent, script, prompts } = await setup(configFile);
+    expect(agent.systemPrompt()).toContain(SYSTEM_PROMPT);
+    writeFileSync(
+      configFile,
+      "projects:\n  - name: app\n    path: /srv/repos/app\n    workstations: [dev-1]\n",
+    );
+    writeFileSync(join(dir, "RULES.md"), "Route every request to app.");
+    const c = client();
+    hub.submit(c, "/reload");
+    await hub.idle();
+    expect(c.received).toEqual([{ type: "notice", text: "Reloaded: 1 project, RULES.md." }]);
+    expect(agent.systemPrompt()).toContain("Route every request to app.");
+    expect(agent.systemPrompt()).not.toContain(SYSTEM_PROMPT);
+
+    writeFileSync(configFile, "projects: [");
+    hub.submit(c, "/reload");
+    await hub.idle();
+    expect(c.received.at(-1)).toMatchObject({ type: "error" });
+    expect(hub.router.projects.map((p) => p.name)).toEqual(["app"]);
+
+    script([fauxAssistantMessage("ok")]);
+    hub.submit(c, "hi");
+    await hub.idle();
+    expect(prompts[0]).toContain("- app: in /srv/repos/app; on dev-1");
+  });
+
+  test("starts a project's session through the tool", async () => {
+    const { registry, hub, script, router } = await setup();
+    router.setProjects([
+      {
+        name: "app",
+        keywords: [],
+        path: "/srv/repos",
+        workstations: ["dev-1"],
+        offline: "fallback",
+      },
+    ]);
+    const sent = fakeWorker(registry);
+    script([
+      fauxAssistantMessage(fauxToolCall("create_session", { project: "app", prompt: "fix it" })),
+      fauxAssistantMessage("Started."),
+    ]);
+    hub.submit(client(), "fix the app");
+    await hub.idle();
+    expect(sent).toMatchObject([
+      { type: "session.create", body: { cwd: "/srv/repos", label: "app" } },
+    ]);
   });
 });
 

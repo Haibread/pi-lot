@@ -16,6 +16,7 @@ export const HubConfig = z.object({
       message: "passkeys need a host name, not an IP address: use localhost or a domain",
     }),
   stateDir: z.string().min(1),
+  configFile: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
 });
@@ -31,6 +32,8 @@ Options (each one also reads the environment variable in brackets):
                           (default: http://localhost:<port>) [PI_LOT_PUBLIC_URL]
   --state-dir <dir>       Where the hub keeps its database
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
+  --config-file <file>    The hub's projects; RULES.md beside it is the hub's system prompt
+                          (default: $XDG_CONFIG_HOME/pi-lot/hub.yaml) [PI_LOT_CONFIG_FILE]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   -h, --help              Show this help`;
@@ -54,6 +57,7 @@ export function loadHubConfig(
         model: { type: "string" },
         "public-url": { type: "string" },
         "state-dir": { type: "string" },
+        "config-file": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -83,6 +87,11 @@ export function loadHubConfig(
       flag("state-dir") ??
         env.PI_LOT_STATE_DIR ??
         join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "pi-lot"),
+    ),
+    configFile: resolve(
+      flag("config-file") ??
+        env.PI_LOT_CONFIG_FILE ??
+        join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pi-lot", "hub.yaml"),
     ),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",

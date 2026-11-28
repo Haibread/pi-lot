@@ -9,7 +9,9 @@ import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Registry } from "./registry.ts";
+import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
+import { loadSettings } from "./settings.ts";
 import { Store } from "./store.ts";
 import { Workstations } from "./workstations.ts";
 
@@ -25,6 +27,18 @@ if (result.kind === "error") {
 const { config } = result;
 await configureLogging(config.logLevel, config.logFormat);
 
+const loaded = loadSettings(config.configFile);
+if (!loaded.ok) {
+  log.fatal("config.invalid", { error: loaded.error });
+  process.exit(2);
+}
+const { settings } = loaded;
+log.info("config.loaded", {
+  configFile: config.configFile,
+  projects: settings.projects.length,
+  rulesFile: settings.rulesFile,
+});
+
 const modelRuntime = await ModelRuntime.create();
 const [provider = "", ...rest] = config.model.split("/");
 const model = modelRuntime.getModel(provider, rest.join("/"));
@@ -37,8 +51,9 @@ if (!model) {
 const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
 const store = new Store(join(config.stateDir, "hub.db"));
 const registry = new Registry({ persistence: store });
-const agent = await createHubAgent({ registry, cwd, modelRuntime, model });
-const hub = new Hub({ registry, agent });
+const router = new Router(registry, settings.projects);
+const agent = await createHubAgent({ router, rules: settings.rules, cwd, modelRuntime, model });
+const hub = new Hub({ router, agent, configFile: config.configFile });
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const server = startServer({
