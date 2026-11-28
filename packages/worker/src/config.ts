@@ -1,5 +1,5 @@
-import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { homedir, hostname } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
@@ -12,6 +12,7 @@ export const WorkerConfig = z.object({
   name: z.string().min(1),
   allowedDirs: z.array(z.string().min(1)).min(1),
   piBin: z.string().min(1),
+  worktreeDir: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
 });
@@ -24,6 +25,8 @@ Options (each one also reads the environment variable in brackets):
   --name <name>           Name this workstation announces (default: hostname) [PI_LOT_WORKER_NAME]
   --allowed-dirs <dirs>   Comma-separated directories sessions may run in [PI_LOT_ALLOWED_DIRS]
   --pi-bin <path>         Pi binary to launch (default: pi) [PI_LOT_PI_BIN]
+  --worktree-dir <dir>    Where sessions get their git worktrees
+                          (default: $XDG_CACHE_HOME/pi-lot/worktrees) [PI_LOT_WORKTREE_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   -h, --help              Show this help
@@ -48,6 +51,7 @@ export function loadWorkerConfig(
         name: { type: "string" },
         "allowed-dirs": { type: "string" },
         "pi-bin": { type: "string" },
+        "worktree-dir": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -75,6 +79,11 @@ export function loadWorkerConfig(
       .filter((dir) => dir.length > 0)
       .map((dir) => resolve(dir)),
     piBin: flag("pi-bin") ?? env.PI_LOT_PI_BIN ?? "pi",
+    worktreeDir: resolve(
+      flag("worktree-dir") ??
+        env.PI_LOT_WORKTREE_DIR ??
+        join(env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "pi-lot", "worktrees"),
+    ),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
   });

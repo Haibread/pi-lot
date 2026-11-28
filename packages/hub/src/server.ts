@@ -114,10 +114,16 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             sendClient(socket, { type: "error", text: "Unreadable message." });
             return;
           }
-          hub.submit(
-            { id: data.id, send: (output) => sendClient(socket, output) },
-            input.data.text,
-          );
+          const handle = {
+            id: data.id,
+            send: (output: ClientOutput) => sendClient(socket, output),
+          };
+          if (input.data.type === "approval.answer") {
+            const { type: _type, ...answer } = input.data;
+            hub.answerApproval(handle, answer);
+          } else {
+            hub.submit(handle, input.data.text);
+          }
           return;
         }
         const parsed = parseWorkerEvent(raw);

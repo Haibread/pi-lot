@@ -15,15 +15,18 @@ flowchart LR
   end
   subgraph ws1["workstation"]
     worker["worker<br/>packages/worker"]
-    pi["pi --mode rpc"]
+    approvals["approvals.ts<br/>127.0.0.1 endpoint"]
+    pi["pi --mode rpc<br/>+ packages/extension"]
   end
   browser -->|"WebSocket /client, JSON"| server
   server --> hub
   hub -->|"prompt with state"| agent
-  agent -->|"create_session, send_to_session"| registry
+  agent -->|"create_session, send_to_session, abort_session"| registry
   worker -->|"WebSocket /worker, outbound, bearer token"| server
-  registry -->|"session.create, session.send"| worker
+  registry -->|"session.create, .send, .abort"| worker
+  hub -->|"approval.answer, from the browser only"| worker
   worker -->|"JSONL over stdin/stdout"| pi
+  pi -->|"every tool call, HTTP + session token"| approvals
 ```
 
 ## Components
@@ -32,7 +35,7 @@ flowchart LR
 
 The messages exchanged between hub and worker, and between the web client and the hub, as zod schemas. Every hub ↔ worker message is an envelope carrying the protocol version, an id and a per-connection sequence number. A message with another version, an unknown type or a body that fails its schema is rejected at parse time, on both sides.
 
-Hub → worker commands: `session.create`, `session.send`. Worker → hub events: `worker.hello`, `session.started`, `session.finished`, `session.error`.
+Hub → worker commands: `session.create`, `session.send`, `session.abort`, `approval.answer`. Worker → hub events: `worker.hello`, `session.started`, `session.finished`, `session.error`, `approval.requested`, `approval.resolved`.
 
 ### `packages/hub`
 
@@ -40,20 +43,25 @@ One process, holding everything the hub knows in memory.
 
 - [`server.ts`](packages/hub/src/server.ts) serves the web client and two WebSocket endpoints. `/worker` accepts a connection only with the shared worker token; `/client` accepts one only from the hub's own origin. A second worker connection under a name already connected replaces the first.
 - [`registry.ts`](packages/hub/src/registry.ts) holds the connected workstations, the directories each allows, and the sessions with their status. It is the only code that sends commands to workers, and it refuses a session on an unknown or offline workstation, or in a directory the workstation does not allow.
-- [`agent.ts`](packages/hub/src/agent.ts) is the hub's LLM: a Pi SDK session kept in memory, with an empty resource loader (no extensions, skills, prompt templates or context files) and two tools of its own, `create_session` and `send_to_session`, both answered by the registry. It has no tool that reads files, runs commands or fetches pages.
-- [`hub.ts`](packages/hub/src/hub.ts) runs one turn at a time. Each turn's prompt is built by code: the registry's state, the session results received since the last turn, then the user's message.
+- [`agent.ts`](packages/hub/src/agent.ts) is the hub's LLM: a Pi SDK session kept in memory, with an empty resource loader (no extensions, skills, prompt templates or context files) and three tools of its own, `create_session`, `send_to_session` and `abort_session`, all answered by the registry. It has no tool that reads files, runs commands, fetches pages or answers an approval.
+- [`hub.ts`](packages/hub/src/hub.ts) runs one turn at a time. Each turn's prompt is built by code: the registry's state, the pending approvals (id, session, rule, never the command), the session results received since the last turn, then the user's message. It also holds the pending approvals, shows them to every browser, and relays a browser's answer to the workstation after checking it names a pending request and its command hash.
 
 ### `packages/worker`
 
 A service on each workstation. It connects to the hub, announces itself with `worker.hello` (name, allowed directories, Pi version, its sessions), and runs each session as its own `pi --mode rpc` subprocess.
 
 - [`connection.ts`](packages/worker/src/connection.ts) keeps the WebSocket to the hub open, reconnecting with exponential backoff.
-- [`sessions.ts`](packages/worker/src/sessions.ts) checks every requested directory itself against its allowed directories, symlinks resolved, launches Pi there with the read-only tools (`read`, `grep`, `find`, `ls`) and project-local Pi files ignored, and reports the last assistant message when Pi settles.
+- [`sessions.ts`](packages/worker/src/sessions.ts) checks every requested directory itself against its allowed directories, symlinks resolved, and launches Pi with project-local Pi files ignored and the interception extension loaded. A read-only session runs in place with the read tools (`read`, `grep`, `find`, `ls`); any other session in a git repository runs in a worktree of its own ([`worktrees.ts`](packages/worker/src/worktrees.ts)), on a branch `pi-lot/<session id>` cut from `origin/HEAD`, under the worker's worktree directory. It reports the last assistant message when Pi settles.
+- [`approvals.ts`](packages/worker/src/approvals.ts) listens on `127.0.0.1` for the extension's questions. Each session gets its own random token, passed to Pi in its environment. The endpoint evaluates the call against the policy ([`policy.ts`](packages/worker/src/policy.ts)), checks the grants already given, and otherwise emits `approval.requested` and holds the call until an `approval.answer` arrives from the hub, the session is aborted, or Pi exits. It takes questions, never answers.
 - [`rpc.ts`](packages/worker/src/rpc.ts) drives one Pi subprocess over its JSONL protocol.
+
+### `packages/extension`
+
+A Pi extension the worker loads into every session with `-e`. On each `tool_call` it posts the tool name and input to the worker's approvals endpoint and blocks the call unless the answer is `allow`. An unreachable endpoint, a missing token or an unreadable answer blocks too. It holds no policy of its own, and it waits on the session's abort signal, so aborting the session ends the wait.
 
 ### `packages/web`
 
-A React chat page, bundled and served by the hub. It sends messages and shows replies, queue positions and notices.
+A React chat page, bundled and served by the hub. It sends messages and shows replies, queue positions and notices. Pending approvals appear above the conversation as a separate sheet labelled "not session output": the exact command, the workstation, the session, the directory and the rule, the scopes the rule offers, then **Deny** and **Run once on …**. No key approves; Esc denies.
 
 ## Data flow
 
@@ -81,6 +89,29 @@ sequenceDiagram
 
 The reply comes back to the client that sent the message. A message that arrives during a turn waits in the queue, and its client gets its position.
 
+### An approval
+
+```mermaid
+sequenceDiagram
+  participant P as pi + extension
+  participant G as worker approvals.ts
+  participant H as hub
+  participant C as web client
+  P->>G: POST /decide (tool, input), session token
+  G->>G: policy: push to a protected branch
+  G->>H: approval.requested (command, cwd, rule, scopes, hash)
+  H-->>C: approval sheet
+  C->>H: approval.answer (request id, hash, decision, scope)
+  H->>H: request pending? hash matches?
+  H->>G: approval.answer
+  G->>G: hash matches? scope offered?
+  G-->>P: allow, or block with the reason
+  G->>H: approval.resolved
+  H-->>C: remove the sheet
+```
+
+The answer is checked twice, by the hub and by the worker, against the request id and the SHA-256 of the session, tool, directory and command: an answer for a command that changed, or for a request already settled, does nothing. A request settles once. A sensitive rule only offers **Once**; otherwise **For this session** and **Always** record a grant for that rule, in the worker's memory, that later calls match before asking.
+
 ### A session result
 
 When a session settles, the worker sends its last assistant message, truncated, as `session.finished`. The hub's code updates the registry and tells the last active client in one line, without the LLM. The excerpt waits for the next turn, wrapped in an `<untrusted>` envelope whose markup is escaped, so text in the excerpt cannot close it or forge the state block.
@@ -89,21 +120,25 @@ When a session settles, the worker sends its last assistant message, truncated, 
 
 All hub state is in memory: registry, queue, pending results, and the agent's conversation. A hub restart forgets every workstation and session until workers reconnect and send `worker.hello` again, which carries their sessions.
 
-Each worker keeps its sessions in memory as running subprocesses. Pi writes each session's transcript to its own session files, as it does for any session.
+Each worker keeps its sessions in memory as running subprocesses, and its pending approvals and grants in memory too: a worker restart interrupts every pending approval and forgets every grant. Pi writes each session's transcript to its own session files, as it does for any session. Worktrees stay on disk after their session ends.
 
 ## Design decisions
 
 - **Workers connect out.** No workstation opens a port, and the network only has to reach the hub. The cost is that the hub has no way to reach a workstation whose worker is down.
 - **Pi runs as a subprocess, not in the worker's process.** A crash takes down one session, never the worker, and the worker drives the same `pi` binary the user runs by hand. The worker speaks Pi's RPC protocol itself because the SDK's `RpcClient` starts `node` on a script path, which a compiled `pi` binary does not have.
 - **The hub's LLM has no general-purpose tools.** It routes; it never reads a file or a page. Everything it learns about work comes through a truncated excerpt marked untrusted, which keeps a prompt injected into a repository from reaching the hub with the hub's own authority.
+- **The policy lives in the worker, not in the extension.** The extension forwards every tool call and the worker decides, so the rules and the grants sit in one process the session cannot edit, and a session that tampers with its extension can only lose the ability to run tools.
+- **Sessions get worktrees, not the user's checkout.** Two sessions on one repository never share a working tree, and the user's own checkout and branch are never touched. A worktree isolates the repository only: databases, ports, cluster contexts and credentials stay shared with the rest of the workstation.
 - **Both sides check the directory.** The registry refuses a directory outside a workstation's allowed list, and the worker checks again after resolving symlinks: a compromised or confused hub cannot make a worker run outside the directories its own configuration allows.
 - **Bun runs the TypeScript directly.** No build step: each package exports its sources, and the hub bundles the web client when it serves it.
 
 ## Invariants and constraints
 
-- The hub agent's active tools are exactly `create_session` and `send_to_session`.
+- The hub agent's active tools are exactly `create_session`, `send_to_session` and `abort_session`; none answers an approval.
+- An approval answer only comes from a browser connected to `/client`, and only reaches a worker when it names a pending request with its command hash.
+- Every session the worker starts loads the interception extension, and a tool call it cannot clear with the worker is blocked.
 - A worker never starts a session outside its allowed directories, whatever the hub sends.
-- Workstation sessions run with read-only tools only.
+- A writing session in a git repository runs in its own worktree, never in the directory the hub named.
 - Every message crossing a WebSocket is validated against its schema before it is acted on.
 - The Pi version is the same for the hub's SDK and the workers' `pi`: Pi's RPC protocol changes between releases. Workers report theirs in `worker.hello`.
 
@@ -112,4 +147,8 @@ Each worker keeps its sessions in memory as running subprocesses. Pi writes each
 - The web interface has no authentication: the hub listens on `127.0.0.1` by default and must not be exposed.
 - Workers authenticate with one shared token.
 - Messages sent while a connection is down are dropped; nothing is acknowledged or resent.
-- Sessions cannot change files, run commands or push: nothing asks for an approval.
+- The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
+- Sessions run as the worker's user and can read what that user reads, credentials included.
+- Anyone who can reach the web interface can answer approvals, since it has no authentication.
+- A Pi process a session starts itself (a sub-agent, `pi -p`) does not load the extension unless the session passes it on.
+- Worktrees are never removed by pi-lot.

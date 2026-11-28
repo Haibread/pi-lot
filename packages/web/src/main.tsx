@@ -1,7 +1,8 @@
-import { ClientOutput } from "@pi-lot/protocol";
+import { type ApprovalAnswer, ClientOutput } from "@pi-lot/protocol";
 import { type FormEvent, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
+import { ApprovalSheet } from "./approval.tsx";
 import { chatReducer, type Entry, initialChat } from "./chat.ts";
 
 const RECONNECT_MS = 2000;
@@ -48,6 +49,10 @@ function App() {
     };
   }, []);
 
+  const answer = (reply: ApprovalAnswer) => {
+    socket.current?.send(JSON.stringify({ type: "approval.answer", ...reply }));
+  };
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const text = draft.trim();
@@ -70,6 +75,13 @@ function App() {
           {state.connected ? "Connected" : "Reconnecting…"}
         </span>
       </header>
+      {state.approvals.length > 0 ? (
+        <div className="approvals">
+          {state.approvals.map((approval) => (
+            <ApprovalSheet key={approval.requestId} approval={approval} answer={answer} />
+          ))}
+        </div>
+      ) : null}
       <ol className="entries">
         {state.entries.map((entry, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: entries are append-only, so the index is stable

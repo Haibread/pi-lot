@@ -1,11 +1,66 @@
+/* Greys carry the interface; the accent is neutral; green, amber and red mean a status. */
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
+  --gray-1: #fcfcfc;
+  --gray-2: #f9f9f9;
+  --gray-3: #f0f0f0;
+  --gray-4: #e8e8e8;
+  --gray-6: #d9d9d9;
+  --gray-8: #bbbbbb;
+  --gray-9: #8d8d8d;
+  --gray-11: #646464;
+  --gray-12: #202020;
+  --bg: var(--gray-1);
+  --bg-raised: #ffffff;
+  --bg-inset: var(--gray-3);
+  --bg-hover: var(--gray-4);
+  --border: var(--gray-6);
+  --border-strong: var(--gray-8);
+  --fg: var(--gray-12);
+  --fg-muted: var(--gray-11);
+  --fg-faint: var(--gray-9);
+  --amber-text: #ab6400;
+  --red-text: #ce2c31;
+  --red-border: #f4a9aa;
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas,
+    monospace;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --gray-1: #111111;
+    --gray-2: #191919;
+    --gray-3: #222222;
+    --gray-4: #2a2a2a;
+    --gray-6: #3a3a3a;
+    --gray-8: #606060;
+    --gray-9: #6e6e6e;
+    --gray-11: #b4b4b4;
+    --gray-12: #eeeeee;
+    --bg-raised: var(--gray-2);
+    --amber-text: #ffca16;
+    --red-text: #ff9592;
+    --red-border: #8c3a3e;
+    color-scheme: dark;
+  }
 }
 
 body {
   margin: 0;
+  accent-color: var(--fg);
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px / 20px var(--font-sans);
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
 }
 
 main {
@@ -14,40 +69,45 @@ main {
   min-height: 100dvh;
   max-width: 48rem;
   margin: 0 auto;
-  padding: 0.75rem;
+  padding-block: 12px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
   box-sizing: border-box;
-  gap: 0.75rem;
+  gap: 16px;
 }
 
 header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 16px;
 }
 
 h1 {
-  font-size: 1.25rem;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
   margin: 0;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .brand img {
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 24px;
+  height: 24px;
 }
 
 .status {
-  font-size: 0.875rem;
+  font-size: 13px;
+  color: var(--fg-muted);
 }
 
 .status.offline {
-  color: #b45309;
+  color: var(--amber-text);
 }
 
 .entries {
@@ -57,12 +117,12 @@ h1 {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .entry {
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
+  padding: 8px 12px;
+  border-radius: 6px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -70,38 +130,219 @@ h1 {
 
 .entry-user {
   align-self: flex-end;
-  background: color-mix(in srgb, CanvasText 10%, Canvas);
+  background: var(--bg-inset);
 }
 
 .entry-hub {
   align-self: flex-start;
-  border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas);
+  padding-inline: 0;
 }
 
 .entry-notice,
 .entry-waiting {
-  font-size: 0.875rem;
-  opacity: 0.75;
+  font-size: 13px;
+  color: var(--fg-muted);
+  padding-inline: 0;
 }
 
 .entry-error {
-  color: #b91c1c;
+  color: var(--red-text);
+  padding-inline: 0;
 }
 
 form {
   display: flex;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 textarea {
   flex: 1;
   min-width: 0;
   font: inherit;
-  padding: 0.5rem;
+  font-size: 16px;
+  padding: 8px;
   resize: vertical;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 
 button {
   font: inherit;
-  padding: 0.5rem 1rem;
+  font-weight: 600;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+button:disabled {
+  color: var(--fg-faint);
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--gray-12);
+  outline-offset: 2px;
+}
+
+.approvals {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.approval {
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+}
+
+.approval-header {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.approval-header strong {
+  color: var(--fg);
+}
+
+.approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+
+.approval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+
+.approval h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+.command {
+  margin: 0;
+  background: var(--bg-inset);
+  border-radius: 6px;
+  padding: 8px 12px 12px;
+}
+
+.command figcaption {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.command pre {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--fg-muted);
+}
+
+.facts dd {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sensitive {
+  color: var(--amber-text);
+  font-size: 13px;
+}
+
+.scopes {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.scopes legend {
+  padding: 0 0 4px;
+  color: var(--fg-muted);
+}
+
+.scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  border-top: 1px solid var(--border);
+}
+
+.scope-off {
+  color: var(--fg-faint);
+}
+
+.scope-note {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.button-deny {
+  color: var(--red-text);
+  border-color: var(--red-border);
+}
+
+.button-primary {
+  background: var(--fg);
+  color: var(--bg);
+  border-color: var(--fg);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--fg);
+  opacity: 0.9;
+}
+
+.approval-hint {
+  margin: 0;
+  text-align: right;
+  font-size: 12px;
+  color: var(--fg-muted);
 }

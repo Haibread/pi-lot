@@ -13,7 +13,8 @@ A single, always-on entry point for [Pi](https://github.com/earendil-works/pi) t
 pi-lot is a hub you talk to from any channel. It answers simple requests itself and hands the rest to `pi --mode rpc` sessions on your workstations, then reports the result back where you asked.
 
 - **One hub, many workstations.** Each workstation runs a small worker service that opens an outbound connection to the hub: no VPN, no open port on the workstation.
-- **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages, and workstation sessions run with read-only tools.
+- **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages, and it never answers an approval.
+- **Sessions work in worktrees, and risky commands wait for you.** A session that can write gets a git worktree of its own, never your checkout; a push to a protected branch waits until you approve it in the web interface.
 - **Plain Pi.** The hub embeds the Pi SDK; workstations run the `pi` binary they already have.
 
 pi-lot serves one user per instance. It is not a multi-user service.
@@ -74,15 +75,16 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Worker** (`packages/worker/src/main.ts`)
 
-| Variable              | Flag             | Required | Default      | Description                                                         |
-| --------------------- | ---------------- | -------- | ------------ | ------------------------------------------------------------------- |
-| `PI_LOT_WORKER_TOKEN` | —                | yes      | —            | Token the hub expects                                               |
-| `PI_LOT_HUB_URL`      | `--hub-url`      | yes      | —            | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
-| `PI_LOT_ALLOWED_DIRS` | `--allowed-dirs` | yes      | —            | Comma-separated directories sessions may run in                     |
-| `PI_LOT_WORKER_NAME`  | `--name`         | no       | the hostname | Name the workstation announces                                      |
-| `PI_LOT_PI_BIN`       | `--pi-bin`       | no       | `pi`         | Pi binary to launch                                                 |
-| `PI_LOT_LOG_LEVEL`    | `--log-level`    | no       | `info`       | Same as the hub                                                     |
-| `PI_LOT_LOG_FORMAT`   | `--log-format`   | no       | `text`       | Same as the hub                                                     |
+| Variable              | Flag             | Required | Default                            | Description                                                         |
+| --------------------- | ---------------- | -------- | ---------------------------------- | ------------------------------------------------------------------- |
+| `PI_LOT_WORKER_TOKEN` | —                | yes      | —                                  | Token the hub expects                                               |
+| `PI_LOT_HUB_URL`      | `--hub-url`      | yes      | —                                  | The hub's worker endpoint, `ws://<host>:<port>/worker` or `wss://…` |
+| `PI_LOT_ALLOWED_DIRS` | `--allowed-dirs` | yes      | —                                  | Comma-separated directories sessions may run in                     |
+| `PI_LOT_WORKER_NAME`  | `--name`         | no       | the hostname                       | Name the workstation announces                                      |
+| `PI_LOT_PI_BIN`       | `--pi-bin`       | no       | `pi`                               | Pi binary to launch                                                 |
+| `PI_LOT_WORKTREE_DIR` | `--worktree-dir` | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                              |
+| `PI_LOT_LOG_LEVEL`    | `--log-level`    | no       | `info`                             | Same as the hub                                                     |
+| `PI_LOT_LOG_FORMAT`   | `--log-format`   | no       | `text`                             | Same as the hub                                                     |
 
 The web interface has no authentication: keep the hub on `127.0.0.1`, and reach it from another machine only through a tunnel you control, such as `ssh -L 8484:127.0.0.1:8484 <hub host>`.
 
@@ -100,7 +102,9 @@ Start a worker on a workstation, with the same token in `PI_LOT_WORKER_TOKEN`:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-Open <http://127.0.0.1:8484> and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a read-only Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+Open <http://127.0.0.1:8484> and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+
+A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits and the web interface shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it.
 
 ## Contributing
 

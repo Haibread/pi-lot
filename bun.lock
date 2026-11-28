@@ -10,6 +10,13 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/extension": {
+      "name": "@pi-lot/extension",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@earendil-works/pi-coding-agent": "1.7.0",
+      },
+    },
     "packages/hub": {
       "name": "@pi-lot/hub",
       "version": "0.0.0",
@@ -57,6 +64,7 @@
       },
       "dependencies": {
         "@logtape/logtape": "2.4.3",
+        "@pi-lot/extension": "workspace:*",
         "@pi-lot/protocol": "workspace:*",
         "zod": "4.6.7",
       },
@@ -151,6 +159,8 @@
     "@isaacs/nonrecursive-glob-match": ["@isaacs/nonrecursive-glob-match@1.1.0", "", {}, "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw=="],
 
     "@logtape/logtape": ["@logtape/logtape@2.4.3", "", {}, "sha512-EkXZ9QjKT3yTeA3HN3eCNlMJ0heTx3+WIC1RUAH68qvkqIZRwIbRSBzM7vBXSjtf4qSON9h0j9X1gvQeIywr+w=="],
+
+    "@pi-lot/extension": ["@pi-lot/extension@workspace:packages/extension"],
 
     "@pi-lot/hub": ["@pi-lot/hub@workspace:packages/hub"],
 

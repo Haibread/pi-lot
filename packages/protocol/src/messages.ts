@@ -13,18 +13,54 @@ export type SessionSummary = z.infer<typeof SessionSummary>;
 export const Delivery = z.enum(["steer", "followUp"]);
 export type Delivery = z.infer<typeof Delivery>;
 
+export const ApprovalScope = z.enum(["once", "session", "always"]);
+export type ApprovalScope = z.infer<typeof ApprovalScope>;
+
+export const ApprovalDecision = z.enum(["approve", "deny"]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
+
+export const ApprovalOutcome = z.enum(["approved", "denied", "cancelled", "interrupted"]);
+export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
+
+export const ApprovalRequest = z.object({
+  requestId: z.string().min(1),
+  sessionId: z.string().min(1),
+  tool: z.string().min(1),
+  command: z.string(),
+  cwd: z.string().min(1),
+  rule: z.object({ id: z.string().min(1), description: z.string().min(1) }),
+  sensitive: z.boolean(),
+  scopes: z.array(ApprovalScope).min(1),
+  commandHash: z.string().regex(/^[0-9a-f]{64}$/),
+  requestedAt: z.iso.datetime(),
+});
+export type ApprovalRequest = z.infer<typeof ApprovalRequest>;
+
+export const ApprovalAnswer = z.object({
+  requestId: z.string().min(1),
+  commandHash: z.string().regex(/^[0-9a-f]{64}$/),
+  decision: ApprovalDecision,
+  scope: ApprovalScope,
+});
+export type ApprovalAnswer = z.infer<typeof ApprovalAnswer>;
+
 export const HubCommands = {
   "session.create": z.object({
     sessionId: z.string().min(1),
     cwd: z.string().min(1),
     prompt: z.string().min(1),
     label: z.string().min(1).optional(),
+    readOnly: z.boolean().optional(),
   }),
   "session.send": z.object({
     sessionId: z.string().min(1),
     text: z.string().min(1),
     delivery: Delivery.optional(),
   }),
+  "session.abort": z.object({
+    sessionId: z.string().min(1),
+  }),
+  "approval.answer": ApprovalAnswer,
 } as const;
 
 export const WorkerEvents = {
@@ -45,6 +81,12 @@ export const WorkerEvents = {
   "session.error": z.object({
     sessionId: z.string().min(1),
     message: z.string(),
+  }),
+  "approval.requested": ApprovalRequest,
+  "approval.resolved": z.object({
+    requestId: z.string().min(1),
+    sessionId: z.string().min(1),
+    outcome: ApprovalOutcome,
   }),
 } as const;
 

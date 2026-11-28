@@ -1,0 +1,57 @@
+import { mkdirSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
+import { log } from "./log.ts";
+
+export async function git(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
+  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) {
+    log.debug("git.failed", { cwd, args, code, stderr: stderr.trim() });
+  }
+  return { ok: code === 0, stdout: stdout.trim() };
+}
+
+export async function repoRoot(cwd: string): Promise<string | null> {
+  const result = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  return result.ok ? result.stdout : null;
+}
+
+export async function currentBranch(cwd: string): Promise<string | null> {
+  const result = await git(cwd, ["branch", "--show-current"]);
+  return result.ok && result.stdout.length > 0 ? result.stdout : null;
+}
+
+export interface Worktree {
+  path: string;
+  cwd: string;
+  branch: string;
+  base: string;
+}
+
+// The base is the remote's default branch as last fetched, so a session never starts from
+// whatever the user has checked out; the repository's own HEAD when it has no remote.
+export async function createWorktree(options: {
+  cwd: string;
+  root: string;
+  sessionId: string;
+}): Promise<Worktree | null> {
+  const top = await repoRoot(options.cwd);
+  if (top === null) {
+    return null;
+  }
+  const remoteHead = await git(top, ["rev-parse", "--verify", "--quiet", "origin/HEAD"]);
+  const base = remoteHead.ok ? "origin/HEAD" : "HEAD";
+  const path = join(options.root, basename(top), options.sessionId);
+  const branch = `pi-lot/${options.sessionId}`;
+  mkdirSync(dirname(path), { recursive: true });
+  const added = await git(top, ["worktree", "add", "-b", branch, path, base]);
+  if (!added.ok) {
+    throw new Error(`git worktree add failed in ${top}`);
+  }
+  log.info("worktree.created", { path, branch, base });
+  return { path, cwd: join(path, relative(top, options.cwd)), branch, base };
+}

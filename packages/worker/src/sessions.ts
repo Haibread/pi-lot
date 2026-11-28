@@ -9,14 +9,19 @@ import {
   truncateExcerpt,
   type WorkerEvent,
 } from "@pi-lot/protocol";
+import type { Approvals } from "./approvals.ts";
 import { log } from "./log.ts";
 import { PiRpc, type PiRpcOptions } from "./rpc.ts";
+import { createWorktree } from "./worktrees.ts";
 
 export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 
 export interface SessionsOptions {
   piBin: string;
   allowedDirs: string[];
+  worktreeRoot: string;
+  extensionPath: string;
+  approvals: Approvals;
   emit: (event: WorkerEvent) => void;
   startPi?: (options: PiRpcOptions) => PiRpc;
 }
@@ -75,18 +80,42 @@ export class Sessions {
       this.#error(sessionId, "a session with this id already exists");
       return;
     }
-    const cwd = this.resolveCwd(body.cwd);
-    if (cwd === null) {
+    const requested = this.resolveCwd(body.cwd);
+    if (requested === null) {
       log.warning("session.refused", { sessionId, cwd: body.cwd });
       this.#error(sessionId, `${body.cwd} is not inside an allowed directory`);
       return;
     }
-    const args = ["--tools", READ_ONLY_TOOLS.join(","), "--no-approve"];
+    let cwd = requested;
+    const args: string[] = [];
+    if (body.readOnly) {
+      args.push("--tools", READ_ONLY_TOOLS.join(","));
+    } else {
+      try {
+        const worktree = await createWorktree({
+          cwd: requested,
+          root: this.#options.worktreeRoot,
+          sessionId,
+        });
+        cwd = worktree?.cwd ?? requested;
+      } catch (error) {
+        log.error("worktree.failed", { sessionId, cwd: requested, error });
+        this.#error(sessionId, `could not create a worktree for ${requested}`);
+        return;
+      }
+    }
+    args.push("-e", this.#options.extensionPath, "--no-approve");
     if (body.label) {
       args.push("--name", body.label);
     }
+    const gate = this.#options.approvals.register(sessionId, cwd);
     const start = this.#options.startPi ?? PiRpc.start;
-    const rpc = start({ bin: this.#options.piBin, cwd, args });
+    const rpc = start({
+      bin: this.#options.piBin,
+      cwd,
+      args,
+      env: { PI_LOT_APPROVAL_URL: gate.url, PI_LOT_APPROVAL_TOKEN: gate.token },
+    });
     const session: Session = { rpc, cwd, status: "idle" };
     this.#sessions.set(sessionId, session);
     rpc.onEvent((event) => {
@@ -99,28 +128,48 @@ export class Sessions {
     });
     void rpc.exited.then((code) => {
       session.status = "exited";
+      this.#options.approvals.unregister(sessionId);
       if (!this.#stopping) {
         log.warning("session.exited", { sessionId, code });
         this.#error(sessionId, `pi exited with code ${code}`);
       }
     });
-    log.info("session.started", { sessionId, cwd, pid: rpc.pid });
+    log.info("session.started", { sessionId, cwd, readOnly: body.readOnly === true, pid: rpc.pid });
     this.#options.emit({ type: "session.started", body: { sessionId, cwd } });
     await this.#prompt(sessionId, session, body.prompt);
   }
 
   async send(body: HubCommand<"session.send">["body"]) {
-    const session = this.#sessions.get(body.sessionId);
-    if (!session || session.status === "exited") {
-      this.#error(body.sessionId, "no running session with this id");
+    const session = this.#running(body.sessionId);
+    if (session) {
+      await this.#prompt(body.sessionId, session, body.text, body.delivery);
+    }
+  }
+
+  async abort(body: HubCommand<"session.abort">["body"]) {
+    const session = this.#running(body.sessionId);
+    if (!session) {
       return;
     }
-    await this.#prompt(body.sessionId, session, body.text, body.delivery);
+    this.#options.approvals.cancelSession(body.sessionId);
+    const response = await session.rpc.command({ type: "abort" });
+    if (!response.success) {
+      this.#error(body.sessionId, failure(response) ?? "unexpected response");
+    }
   }
 
   async stopAll(): Promise<void> {
     this.#stopping = true;
     await Promise.all([...this.#sessions.values()].map(({ rpc }) => rpc.stop()));
+  }
+
+  #running(sessionId: string): Session | null {
+    const session = this.#sessions.get(sessionId);
+    if (!session || session.status === "exited") {
+      this.#error(sessionId, "no running session with this id");
+      return null;
+    }
+    return session;
   }
 
   async #prompt(

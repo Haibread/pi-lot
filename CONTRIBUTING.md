@@ -22,12 +22,13 @@ task setup
 
 The code is TypeScript, run by Bun directly: there is no build step. Each package under [`packages/`](packages) exports its `src/index.ts`:
 
-| Package                         | Holds                                                            |
-| ------------------------------- | ---------------------------------------------------------------- |
-| [`protocol`](packages/protocol) | message schemas shared by the hub, the worker and the web client |
-| [`hub`](packages/hub)           | the hub process                                                  |
-| [`worker`](packages/worker)     | the workstation service                                          |
-| [`web`](packages/web)           | the chat page the hub serves                                     |
+| Package                           | Holds                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------- |
+| [`protocol`](packages/protocol)   | message schemas shared by the hub, the worker and the web client       |
+| [`hub`](packages/hub)             | the hub process                                                        |
+| [`worker`](packages/worker)       | the workstation service                                                |
+| [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
+| [`web`](packages/web)             | the chat page the hub serves                                           |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together.
 
@@ -53,8 +54,9 @@ task test -- -t "malformed JSON"
 
 Tests live in each package's `test/` directory and use `bun:test`. None needs a network or an LLM key:
 
-- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts));
-- one worker test starts the `pi` that mise installs and talks RPC to it; it is skipped when no `pi` is on the `PATH`.
+- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension;
+- two worker tests start the `pi` that mise installs: one talks RPC to it, the other gives it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts)); both are skipped when no `pi` is on the `PATH`;
+- the worker's session tests create throwaway git repositories, so `git` must be installed.
 
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
