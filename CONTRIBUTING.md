@@ -78,6 +78,14 @@ task test:proxy
 
 It starts a hub behind Caddy over https, with Caddy's internal certificate authority, and checks the page, the `Secure` session cookie, the `/client` WebSocket accepted or refused by origin and session, and a real worker connecting over `wss://` ([`proxy.proxy.ts`](packages/browser/test/proxy.proxy.ts)). Like the browser tests, it is not named `*.test.ts`, so `bun test` skips it.
 
+The routing cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) are replayed against a real model by hand, never by `task test` or CI:
+
+```sh
+PI_LOT_MODEL=<provider/id> task eval
+```
+
+It needs the model's credentials in the environment and spends tokens; see the [README](README.md) for its options. `task test` only checks that the case file loads and that the comparison and the replay work against a scripted model ([`evals.test.ts`](packages/hub/test/evals.test.ts)). A change to the hub's built-in rules or to how its prompt is built comes with a case when it changes which tool the hub picks.
+
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
 ## Pre-commit hooks

@@ -38,3 +38,8 @@ tasks:
     desc: Run the hub behind Caddy over https with deploy/Caddyfile
     cmds:
       - bun test ./packages/browser/test/proxy.proxy.ts
+
+  eval:
+    desc: Replay the routing cases against the hub's agent with the real model (needs PI_LOT_MODEL and its credentials)
+    cmds:
+      - bun packages/hub/src/evals.ts {{.CLI_ARGS}}

@@ -26,6 +26,7 @@ export async function scriptedAgent(
   router = new Router(registry),
   memoryDir?: string,
   store = new Store(":memory:"),
+  onToolCall?: (name: string, args: unknown) => void,
 ): Promise<ScriptedAgent> {
   const archive = new Archive(store);
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
@@ -43,6 +44,7 @@ export async function scriptedAgent(
     cwd: dir,
     modelRuntime,
     model: faux.getModel(),
+    ...(onToolCall ? { onToolCall } : {}),
   });
   const prompts: string[] = [];
   return {
