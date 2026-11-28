@@ -8,6 +8,7 @@ import type {
   ClientApproval,
   ClientBudget,
   ClientSession,
+  ClientWaiting,
   HistoryEntry,
 } from "@pi-lot/protocol";
 
@@ -62,6 +63,7 @@ export type Output =
   | { type: "sessions"; sessions: ClientSession[] }
   | { type: "budget"; budget: ClientBudget }
   | { type: "history"; entries: HistoryEntry[] }
+  | { type: "waiting"; requests: ClientWaiting[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 // A session just started on behalf of a conversation, as an adapter that can give it a

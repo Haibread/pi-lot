@@ -82,6 +82,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
   const { auth, publicOrigin, workstations, link } = options;
   const inboundQueued = options.inboundQueued ?? new Map<string, number>();
+  // A request can wait for an enrolled workstation that has not connected since the hub started.
+  hub.registry.enrolled = () =>
+    workstations
+      .list()
+      .filter((w) => w.status === "approved")
+      .map((w) => w.name);
   const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
     socket.send(encodeEnvelope(command.type, command.body));
   };
@@ -473,6 +479,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             }
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
+          } else if (input.data.type === "waiting.cancel") {
+            hub.cancelWaiting(conversation, input.data.id);
           } else {
             hub.receive(conversation, {
               channel: "web",

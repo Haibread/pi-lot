@@ -560,6 +560,7 @@ describe("hub server", () => {
           output.type !== "workstations" &&
           output.type !== "sessions" &&
           output.type !== "budget" &&
+          output.type !== "waiting" &&
           output.type !== "history",
       ),
     ).toEqual([

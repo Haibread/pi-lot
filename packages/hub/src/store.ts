@@ -8,6 +8,7 @@ import type { SpendLedger } from "./budget.ts";
 import type { ThreadLink, ThreadStore } from "./channels/discord.ts";
 import type { ConversationHistory } from "./hub.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
+import type { WaitingPersistence, WaitingRequest } from "./waiting.ts";
 
 export type WorkstationStatus = "pending" | "approved" | "revoked";
 
@@ -115,11 +116,28 @@ const MIGRATIONS = [
      channel_id TEXT NOT NULL,
      session_id TEXT NOT NULL
    );`,
+  `CREATE TABLE waiting (
+     id TEXT PRIMARY KEY,
+     created_at INTEGER NOT NULL,
+     workstations TEXT NOT NULL,
+     project TEXT,
+     cwd TEXT,
+     prompt TEXT NOT NULL,
+     label TEXT,
+     read_only INTEGER NOT NULL,
+     conversation TEXT
+   );`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
 export class Store
-  implements SessionPersistence, SpendLedger, ConversationHistory, ArchiveStore, ThreadStore
+  implements
+    SessionPersistence,
+    SpendLedger,
+    ConversationHistory,
+    ArchiveStore,
+    ThreadStore,
+    WaitingPersistence
 {
   readonly #db: Database;
   readonly link: LinkStore;
@@ -182,6 +200,61 @@ export class Store
         session.result ?? null,
         Date.now(),
       );
+  }
+
+  waiting(): WaitingRequest[] {
+    return this.#db
+      .query<
+        {
+          id: string;
+          created_at: number;
+          workstations: string;
+          project: string | null;
+          cwd: string | null;
+          prompt: string;
+          label: string | null;
+          read_only: number;
+          conversation: string | null;
+        },
+        []
+      >(
+        "SELECT id, created_at, workstations, project, cwd, prompt, label, read_only, conversation FROM waiting ORDER BY created_at",
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        createdAt: row.created_at,
+        workstations: JSON.parse(row.workstations) as string[],
+        project: row.project,
+        cwd: row.cwd,
+        prompt: row.prompt,
+        label: row.label,
+        readOnly: row.read_only === 1,
+        conversation: row.conversation,
+      }));
+  }
+
+  addWaiting(request: WaitingRequest): void {
+    this.#db
+      .query(
+        `INSERT INTO waiting (id, created_at, workstations, project, cwd, prompt, label, read_only, conversation)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        request.id,
+        request.createdAt,
+        JSON.stringify(request.workstations),
+        request.project,
+        request.cwd,
+        request.prompt,
+        request.label,
+        request.readOnly ? 1 : 0,
+        request.conversation,
+      );
+  }
+
+  removeWaiting(id: string): void {
+    this.#db.query("DELETE FROM waiting WHERE id = ?").run(id);
   }
 
   addSpend(at: number, amount: number): void {

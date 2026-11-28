@@ -135,7 +135,7 @@ function client(id = "c1"): Recorded {
     send: (output) => {
       if (output.type === "budget") {
         budgets.push(output);
-      } else if (output.type !== "sessions") {
+      } else if (output.type !== "sessions" && output.type !== "waiting") {
         received.push(output);
       }
     },
