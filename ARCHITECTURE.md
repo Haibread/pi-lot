@@ -178,7 +178,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
 - A signed-in browser answers approvals with its session: an approval asks for no passkey of its own.
-- The hub serves plain HTTP; exposing it beyond `localhost` takes a reverse proxy that terminates TLS.
+- The hub serves plain HTTP; exposing it beyond `localhost` takes a reverse proxy that terminates TLS ([`deploy/Caddyfile`](deploy/Caddyfile), described in the README).
 - A Pi process a session starts itself (a sub-agent, `pi -p`) does not load the extension unless the session passes it on.
 - Worktrees are never removed by pi-lot.
 - A project has one directory, the same path on each of its workstations.
