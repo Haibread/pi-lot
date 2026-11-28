@@ -13,6 +13,8 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simp
 import type { Server, ServerWebSocket } from "bun";
 import { z } from "zod";
 import type { Auth, AuthResult } from "./auth.ts";
+import type { Conversation } from "./channel.ts";
+import { webConversation } from "./channels/web.ts";
 import type { Hub } from "./hub.ts";
 import { log } from "./log.ts";
 import { PI_VERSION } from "./pi.ts";
@@ -32,7 +34,7 @@ type SocketData =
       publicKey: string | null;
       pending: Hello | null;
     }
-  | { kind: "client"; id: string };
+  | { kind: "client"; id: string; conversation: Conversation | null };
 
 export interface ServerOptions {
   hub: Hub;
@@ -66,6 +68,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   const workerSockets = new Map<string, ServerWebSocket<SocketData>>();
   // Connections from keys waiting for approval stay open, so an approval lets them in at once.
   const pendingSockets = new Map<string, ServerWebSocket<SocketData>>();
+  const clientSockets = new Set<ServerWebSocket<SocketData>>();
 
   const { auth, publicOrigin, workstations, link } = options;
   const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
@@ -108,7 +111,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         };
       }),
   });
-  const announceWorkstations = () => hub.broadcast(workstationsOutput());
+  const announceWorkstations = () => {
+    const output = JSON.stringify(workstationsOutput());
+    for (const socket of clientSockets) {
+      socket.send(output);
+    }
+  };
   const acceptWorker = (socket: ServerWebSocket<SocketData>, name: string, hello: Hello) => {
     if (socket.data.kind !== "worker") {
       return;
@@ -274,7 +282,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           log.warning("client.rejected", { reason: "not signed in" });
           return new Response("unauthorized", { status: 401 });
         }
-        const data: SocketData = { kind: "client", id: crypto.randomUUID() };
+        const data: SocketData = { kind: "client", id: crypto.randomUUID(), conversation: null };
         return server.upgrade(request, { data })
           ? undefined
           : new Response("upgrade failed", { status: 400 });
@@ -287,11 +295,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           control(socket, { type: "hub.challenge", body: { nonce: socket.data.nonce } });
           return;
         }
-        const handle = {
-          id: socket.data.id,
-          send: (output: ClientOutput) => sendClient(socket, output),
-        };
-        hub.addClient(handle);
+        const conversation = webConversation(socket.data.id, (output) =>
+          sendClient(socket, output),
+        );
+        socket.data.conversation = conversation;
+        clientSockets.add(socket);
+        hub.connect(conversation);
         sendClient(socket, workstationsOutput());
         log.info("client.connected", { client: socket.data.id });
       },
@@ -299,6 +308,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         const raw = typeof message === "string" ? message : message.toString();
         const data = socket.data;
         if (data.kind === "client") {
+          const conversation = data.conversation;
+          if (!conversation) {
+            return;
+          }
           let json: unknown;
           try {
             json = JSON.parse(raw);
@@ -310,31 +323,32 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             sendClient(socket, { type: "error", text: "Unreadable message." });
             return;
           }
-          const handle = {
-            id: data.id,
-            send: (output: ClientOutput) => sendClient(socket, output),
-          };
           if (input.data.type === "approval.answer") {
             const { type: _type, ...answer } = input.data;
-            hub.answerApproval(handle, answer);
+            hub.answerApproval(conversation, answer);
           } else if (input.data.type === "workstation.decide") {
             const result = workstations.decide(input.data.publicKey, input.data.decision);
             if (!result.ok) {
-              handle.send({ type: "error", text: result.error });
+              conversation.send({ type: "error", text: result.error });
             }
           } else if (input.data.type === "session.send") {
             const { sessionId, text, delivery } = input.data;
             const result = hub.registry.sendToSession(sessionId, text, delivery);
             if (!result.ok) {
-              handle.send({ type: "error", text: result.error });
+              conversation.send({ type: "error", text: result.error });
             }
           } else if (input.data.type === "session.abort") {
             const result = hub.registry.abortSession(input.data.sessionId);
             if (!result.ok) {
-              handle.send({ type: "error", text: result.error });
+              conversation.send({ type: "error", text: result.error });
             }
           } else {
-            hub.submit(handle, input.data.text);
+            hub.receive(conversation, {
+              channel: "web",
+              user: "owner",
+              text: input.data.text,
+              attachments: [],
+            });
           }
           return;
         }
@@ -401,7 +415,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       close(socket, code, reason) {
         const data = socket.data;
         if (data.kind === "client") {
-          hub.removeClient(data.id);
+          clientSockets.delete(socket);
+          if (data.conversation) {
+            hub.disconnect(data.conversation.id);
+          }
           log.info("client.disconnected", { client: data.id });
           return;
         }

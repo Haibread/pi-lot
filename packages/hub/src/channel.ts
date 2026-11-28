@@ -1,0 +1,135 @@
+// The contract between the hub and the channels the owner talks to it from. An adapter
+// translates both ways and holds no logic of its own: the hub never knows which channel
+// it is talking to beyond the capabilities the conversation declares.
+import type {
+  ApprovalAnswer,
+  ApprovalOutcome,
+  ClientApproval,
+  ClientSession,
+} from "@pi-lot/protocol";
+
+export interface Capabilities {
+  buttons: boolean;
+  files: boolean;
+  markdown: boolean;
+  maxLength: number;
+  // A live conversation shows the hub's state as it changes: it receives the session list
+  // and every pending approval, wherever the owner last wrote from.
+  live: boolean;
+}
+
+export interface Attachment {
+  kind: "voice" | "image" | "file";
+  name: string;
+  contentType: string | null;
+  url: string;
+}
+
+export interface Inbound {
+  channel: string;
+  user: string;
+  text: string;
+  attachments: Attachment[];
+}
+
+export interface Choice {
+  label: string;
+}
+
+export interface OutboundFile {
+  name: string;
+  contentType: string;
+  data: Uint8Array;
+}
+
+export interface Reply {
+  type: "reply";
+  text: string;
+  choices?: Choice[];
+  files?: OutboundFile[];
+}
+
+export type Output =
+  | Reply
+  | { type: "notice"; text: string }
+  | { type: "queued"; position: number }
+  | { type: "error"; text: string }
+  | { type: "approval"; approval: ClientApproval }
+  | { type: "approval.resolved"; requestId: string; outcome: ApprovalOutcome }
+  | { type: "sessions"; sessions: ClientSession[] };
+
+export interface Conversation {
+  id: string;
+  channel: string;
+  capabilities: Capabilities;
+  send: (output: Output) => void;
+}
+
+// What an adapter may ask of the hub. An adapter passes on the owner's messages only.
+export interface ChannelHub {
+  connect: (conversation: Conversation) => void;
+  disconnect: (id: string) => void;
+  receive: (conversation: Conversation, message: Inbound) => void;
+  answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
+}
+
+const CUT = "\n… (cut)";
+const CUT_ATTACHED = "\n… (cut: the full text is attached)";
+
+// Brings a reply down to what the conversation can show: choices become a numbered list
+// without buttons, files become their names without file support, and a text over the
+// length limit is cut, with the full text attached when files are supported.
+export function fitReply(reply: Reply, capabilities: Capabilities): Reply {
+  let text = reply.text;
+  let choices = reply.choices ?? [];
+  let files = reply.files ?? [];
+  if (choices.length > 0 && !capabilities.buttons) {
+    text += `\n\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join("\n")}`;
+    choices = [];
+  }
+  if (files.length > 0 && !capabilities.files) {
+    text += `\n\nNot shown on this channel: ${files.map((file) => file.name).join(", ")}`;
+    files = [];
+  }
+  if (text.length > capabilities.maxLength) {
+    const full = text;
+    const marker = capabilities.files ? CUT_ATTACHED : CUT;
+    text = `${full.slice(0, Math.max(0, capabilities.maxLength - marker.length))}${marker}`;
+    if (capabilities.files) {
+      files = [
+        ...files,
+        { name: "reply.md", contentType: "text/markdown", data: new TextEncoder().encode(full) },
+      ];
+    }
+  }
+  return {
+    type: "reply",
+    text,
+    ...(choices.length > 0 ? { choices } : {}),
+    ...(files.length > 0 ? { files } : {}),
+  };
+}
+
+export interface ApprovalChoice {
+  label: string;
+  decision: ApprovalAnswer["decision"];
+  scope: ApprovalAnswer["scope"];
+}
+
+// The answers an approval offers, as the web interface shows them: deny first, then the
+// scopes its rule allows.
+export function approvalChoices(approval: ClientApproval): ApprovalChoice[] {
+  const labels: Record<ApprovalAnswer["scope"], string> = {
+    once: `Run once on ${approval.workstation}`,
+    session: "Allow for this session",
+    always: `Always allow on ${approval.workstation}`,
+  };
+  return [
+    { label: "Deny", decision: "deny", scope: "once" },
+    ...approval.scopes.map((scope) => ({
+      label: labels[scope],
+      decision: "approve" as const,
+      scope,
+    })),
+  ];
+}

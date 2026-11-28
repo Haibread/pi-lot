@@ -1,17 +1,18 @@
-import type { ApprovalAnswer, ApprovalRequest, ClientOutput, WorkerEvent } from "@pi-lot/protocol";
+import type {
+  ApprovalAnswer,
+  ApprovalOutcome,
+  ApprovalRequest,
+  WorkerEvent,
+} from "@pi-lot/protocol";
 import type { Agent } from "./agent.ts";
+import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import { log } from "./log.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
 import { loadSettings } from "./settings.ts";
 
-export interface ClientHandle {
-  id: string;
-  send: (output: ClientOutput) => void;
-}
-
 interface Turn {
-  client: ClientHandle;
+  conversation: Conversation;
   text: string;
 }
 
@@ -20,6 +21,7 @@ export const RELOAD_COMMAND = "/reload";
 interface PendingApproval {
   request: ApprovalRequest;
   worker: string;
+  shownIn: Set<string>;
 }
 
 export function untrusted(source: string, text: string): string {
@@ -31,12 +33,12 @@ function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
 }
 
-export class Hub {
+export class Hub implements ChannelHub {
   readonly registry: Registry;
   readonly router: Router;
   #agent: Agent;
   #configFile: string | undefined;
-  #clients = new Map<string, ClientHandle>();
+  #conversations = new Map<string, Conversation>();
   #lastActive: string | null = null;
   #queue: Turn[] = [];
   #busy = false;
@@ -59,12 +61,17 @@ export class Hub {
       this.#sessionsDirty = true;
       queueMicrotask(() => {
         this.#sessionsDirty = false;
-        this.broadcast(this.sessionsOutput());
+        const output = this.sessionsOutput();
+        for (const conversation of this.#conversations.values()) {
+          if (conversation.capabilities.live) {
+            conversation.send(output);
+          }
+        }
       });
     });
   }
 
-  sessionsOutput(): ClientOutput {
+  sessionsOutput(): Output {
     return {
       type: "sessions",
       sessions: [...this.registry.sessions.values()].map((s) => ({
@@ -79,23 +86,37 @@ export class Hub {
     };
   }
 
-  addClient(client: ClientHandle): void {
-    this.#clients.set(client.id, client);
-    client.send(this.sessionsOutput());
-    for (const { request, worker } of this.#approvals.values()) {
-      client.send({ type: "approval", approval: { ...request, workstation: worker } });
+  connect(conversation: Conversation): void {
+    this.#conversations.set(conversation.id, conversation);
+    if (!conversation.capabilities.live) {
+      return;
+    }
+    conversation.send(this.sessionsOutput());
+    for (const pending of this.#approvals.values()) {
+      this.#showApproval(conversation, pending);
     }
   }
 
-  removeClient(id: string): void {
-    this.#clients.delete(id);
+  disconnect(id: string): void {
+    this.#conversations.delete(id);
   }
 
-  submit(client: ClientHandle, text: string): void {
-    this.#lastActive = client.id;
-    this.#queue.push({ client, text });
+  receive(conversation: Conversation, message: Inbound): void {
+    this.#lastActive = conversation.id;
+    for (const pending of this.#approvals.values()) {
+      if (!pending.shownIn.has(conversation.id)) {
+        this.#showApproval(conversation, pending);
+      }
+    }
+    if (message.attachments.length > 0) {
+      conversation.send({ type: "notice", text: "Attachments are not read: the hub takes text." });
+    }
+    if (message.text.trim() === "") {
+      return;
+    }
+    this.#queue.push({ conversation, text: message.text });
     if (this.#busy) {
-      client.send({ type: "queued", position: this.#queue.length });
+      conversation.send({ type: "queued", position: this.#queue.length });
       return;
     }
     void this.#drain();
@@ -105,17 +126,20 @@ export class Hub {
     return this.#idle;
   }
 
-  // Approval answers go from the client straight to the workstation: the hub's LLM never
+  // Approval answers go from the channel straight to the workstation: the hub's LLM never
   // sees them and has no tool that could produce one.
-  answerApproval(client: ClientHandle, answer: ApprovalAnswer): void {
+  answerApproval(conversation: Conversation, answer: ApprovalAnswer): void {
     const pending = this.#approvals.get(answer.requestId);
     if (!pending) {
-      client.send({ type: "error", text: `Approval ${answer.requestId} is no longer pending.` });
+      conversation.send({
+        type: "error",
+        text: `Approval ${answer.requestId} is no longer pending.`,
+      });
       return;
     }
     if (pending.request.commandHash !== answer.commandHash) {
       log.warning("approval.answer.hash_mismatch", { requestId: answer.requestId });
-      client.send({
+      conversation.send({
         type: "error",
         text: `Approval ${answer.requestId} does not match its command.`,
       });
@@ -123,13 +147,17 @@ export class Hub {
     }
     const worker = this.registry.workers.get(pending.worker);
     if (!worker?.online) {
-      client.send({ type: "error", text: `${pending.worker} is offline; the approval waits.` });
+      conversation.send({
+        type: "error",
+        text: `${pending.worker} is offline; the approval waits.`,
+      });
       return;
     }
     worker.send({ type: "approval.answer", body: answer });
     log.info("approval.answer.sent", {
       requestId: answer.requestId,
       worker: pending.worker,
+      channel: conversation.channel,
       decision: answer.decision,
       scope: answer.scope,
     });
@@ -171,15 +199,34 @@ export class Hub {
     }
   }
 
+  // An approval shows in every live conversation and in the one the owner last wrote from,
+  // or everywhere when there is none; a conversation that is not live gets no other notice.
   #approvalRequested(worker: string, request: ApprovalRequest): void {
     if (this.#approvals.has(request.requestId)) {
       return;
     }
-    this.#approvals.set(request.requestId, { request, worker });
-    this.broadcast({ type: "approval", approval: { ...request, workstation: worker } });
-    this.#notify(
-      `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`,
-    );
+    const pending: PendingApproval = { request, worker, shownIn: new Set() };
+    this.#approvals.set(request.requestId, pending);
+    const last = this.#last();
+    for (const conversation of this.#conversations.values()) {
+      if (conversation.capabilities.live || !last || conversation === last) {
+        this.#showApproval(conversation, pending);
+      }
+    }
+    const text = `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`;
+    for (const conversation of last ? [last] : this.#conversations.values()) {
+      if (conversation.capabilities.live) {
+        conversation.send({ type: "notice", text });
+      }
+    }
+  }
+
+  #showApproval(conversation: Conversation, pending: PendingApproval): void {
+    pending.shownIn.add(conversation.id);
+    conversation.send({
+      type: "approval",
+      approval: { ...pending.request, workstation: pending.worker },
+    });
   }
 
   // A worker's hello lists the requests it still holds. The hub adds the ones it lost in a
@@ -189,8 +236,7 @@ export class Hub {
     const held = new Set(requests.map((request) => request.requestId));
     for (const [requestId, pending] of [...this.#approvals]) {
       if (pending.worker === worker && !held.has(requestId)) {
-        this.#approvals.delete(requestId);
-        this.broadcast({ type: "approval.resolved", requestId, outcome: "interrupted" });
+        this.#settle(requestId, pending, "interrupted");
       }
     }
     for (const request of requests) {
@@ -205,18 +251,18 @@ export class Hub {
     if (!pending || pending.worker !== worker) {
       return;
     }
-    this.#approvals.delete(body.requestId);
-    this.broadcast({
-      type: "approval.resolved",
-      requestId: body.requestId,
-      outcome: body.outcome,
-    });
+    this.#settle(body.requestId, pending, body.outcome);
   }
 
-  broadcast(output: ClientOutput): void {
-    for (const client of this.#clients.values()) {
-      client.send(output);
+  #settle(requestId: string, pending: PendingApproval, outcome: ApprovalOutcome): void {
+    this.#approvals.delete(requestId);
+    for (const id of pending.shownIn) {
+      this.#conversations.get(id)?.send({ type: "approval.resolved", requestId, outcome });
     }
+  }
+
+  #last(): Conversation | undefined {
+    return this.#lastActive ? this.#conversations.get(this.#lastActive) : undefined;
   }
 
   #describeApprovals(): string {
@@ -235,12 +281,12 @@ export class Hub {
   }
 
   #notify(text: string): void {
-    const last = this.#lastActive ? this.#clients.get(this.#lastActive) : undefined;
-    const targets = last ? [last] : [...this.#clients.values()];
-    for (const client of targets) {
-      client.send({ type: "notice", text });
+    const last = this.#last();
+    const targets = last ? [last] : [...this.#conversations.values()];
+    for (const conversation of targets) {
+      conversation.send({ type: "notice", text });
     }
-    log.info("notice", { text, clients: targets.length });
+    log.info("notice", { text, conversations: targets.length });
   }
 
   #compose(text: string): string {
@@ -262,7 +308,7 @@ export class Hub {
       let turn = this.#queue.shift();
       while (turn) {
         if (turn.text.trim() === RELOAD_COMMAND) {
-          this.#reload(turn.client);
+          this.#reload(turn.conversation);
         } else {
           await this.#turn(turn);
         }
@@ -275,15 +321,15 @@ export class Hub {
   }
 
   // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
-  #reload(client: ClientHandle): void {
+  #reload(conversation: Conversation): void {
     if (this.#configFile === undefined) {
-      client.send({ type: "error", text: "This hub has no configuration file to reload." });
+      conversation.send({ type: "error", text: "This hub has no configuration file to reload." });
       return;
     }
     const result = loadSettings(this.#configFile);
     if (!result.ok) {
       log.error("config.reload.failed", { error: result.error });
-      client.send({
+      conversation.send({
         type: "error",
         text: `Reload failed; the previous configuration stays.\n${result.error}`,
       });
@@ -294,7 +340,7 @@ export class Hub {
     this.#agent.setRules(rules);
     log.info("config.reloaded", { projects: projects.length, rulesFile });
     const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
-    client.send({
+    conversation.send({
       type: "notice",
       text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}.`,
     });
@@ -303,26 +349,32 @@ export class Hub {
   async #turn(turn: Turn): Promise<void> {
     const designation = parseDesignation(turn.text);
     if (designation !== null && !this.registry.workers.has(designation.workstation)) {
-      turn.client.send({ type: "error", text: `Unknown workstation @${designation.workstation}.` });
+      turn.conversation.send({
+        type: "error",
+        text: `Unknown workstation @${designation.workstation}.`,
+      });
       return;
     }
     if (designation !== null && designation.text === "") {
-      turn.client.send({ type: "error", text: `Add a message after @${designation.workstation}.` });
+      turn.conversation.send({
+        type: "error",
+        text: `Add a message after @${designation.workstation}.`,
+      });
       return;
     }
     const started = performance.now();
     this.router.designate(designation?.workstation ?? null);
     try {
       const reply = await this.#agent.ask(this.#compose(designation?.text ?? turn.text));
-      turn.client.send({ type: "reply", text: reply });
+      turn.conversation.send({ type: "reply", text: reply });
       log.info("turn.done", {
-        client: turn.client.id,
+        conversation: turn.conversation.id,
         designated: designation?.workstation,
         ms: Math.round(performance.now() - started),
       });
     } catch (error) {
-      log.error("turn.failed", { client: turn.client.id, error });
-      turn.client.send({ type: "error", text: "The hub could not answer this message." });
+      log.error("turn.failed", { conversation: turn.conversation.id, error });
+      turn.conversation.send({ type: "error", text: "The hub could not answer this message." });
     } finally {
       this.router.designate(null);
     }

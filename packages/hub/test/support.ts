@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { HubCommand, WorkerEvent } from "@pi-lot/protocol";
+import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import { Registry } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
@@ -71,3 +71,19 @@ export function sequentialIds(): () => string {
 }
 
 export { Registry };
+
+export function approvalRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
+  return {
+    requestId: "apr-1",
+    sessionId: "s-1",
+    tool: "bash",
+    command: "git push origin fix:main",
+    cwd: "/srv/repos/app",
+    rule: { id: "protected-push", description: "push to a protected branch" },
+    sensitive: true,
+    scopes: ["once"],
+    commandHash: "a".repeat(64),
+    requestedAt: "2026-11-28T12:00:00.000Z",
+    ...overrides,
+  };
+}

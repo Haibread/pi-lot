@@ -2,13 +2,15 @@
 
 ## Overview
 
-pi-lot is a hub that a user talks to from a chat, and a worker service on each workstation that runs Pi sessions for it. The hub decides where a message goes; the workers run the work. Workers connect out to the hub, so the hub is the only component that listens on the network.
+pi-lot is a hub that a user talks to from a chat, and a worker service on each workstation that runs Pi sessions for it. The hub decides where a message goes; the workers run the work. Workers connect out to the hub, and so does its Discord bot, so the hub is the only component that listens on the network.
 
 ```mermaid
 flowchart LR
   browser["web client<br/>packages/web"]
+  discordapi["Discord"]
   subgraph hubproc["hub process (packages/hub)"]
-    server["server.ts"]
+    server["server.ts<br/>+ channels/web.ts"]
+    discord["channels/discord.ts"]
     hub["hub.ts<br/>turn queue"]
     agent["agent.ts<br/>Pi SDK session"]
     registry["registry.ts"]
@@ -19,12 +21,14 @@ flowchart LR
     pi["pi --mode rpc<br/>+ packages/extension"]
   end
   browser -->|"WebSocket /client, JSON"| server
-  server --> hub
+  discord -->|"gateway WebSocket + HTTP API, outbound"| discordapi
+  server -->|"channel.ts contract"| hub
+  discord -->|"channel.ts contract"| hub
   hub -->|"prompt with state"| agent
   agent -->|"create_session, send_to_session, abort_session"| registry
   worker -->|"WebSocket /worker, outbound, signed challenge"| server
   registry -->|"session.create, .send, .abort"| worker
-  hub -->|"approval.answer, from the browser only"| worker
+  hub -->|"approval.answer, from the owner on a channel"| worker
   worker -->|"JSONL over stdin/stdout"| pi
   pi -->|"every tool call, HTTP + session token"| approvals
 ```
@@ -43,7 +47,7 @@ Web client → hub: `message`, `approval.answer`, `workstation.decide`, `session
 
 One process, holding everything the hub knows in memory.
 
-- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` sends each new connection a random challenge and admits it as the workstation its key was approved as (see `workstations.ts`); `/client` accepts one only from the hub's public origin and with a signed-in session cookie. Every `POST` must come from the public origin too. A browser's `session.send` (with its delivery, steer or follow-up) and `session.abort` go straight to the registry, past the LLM, as its approval answers and workstation decisions do. A second worker connection under a name already connected replaces the first.
+- [`server.ts`](packages/hub/src/server.ts) serves the web client, the `/auth/*` routes, and two WebSocket endpoints. `/worker` sends each new connection a random challenge and admits it as the workstation its key was approved as (see `workstations.ts`); `/client` accepts one only from the hub's public origin and with a signed-in session cookie, and makes it a web conversation ([`channels/web.ts`](packages/hub/src/channels/web.ts)). Every `POST` must come from the public origin too. A browser's `session.send` (with its delivery, steer or follow-up) and `session.abort` go straight to the registry, past the LLM, as its approval answers and workstation decisions do. A second worker connection under a name already connected replaces the first.
 - [`auth.ts`](packages/hub/src/auth.ts) signs the owner in with a passkey (WebAuthn, through SimpleWebAuthn). While no passkey is registered, the hub holds a one-time setup token and prints a link carrying it in the URL fragment; that link registers the first passkey, and the token is gone after it. Every sign-in after that is a passkey assertion with user verification, against a challenge that is used once and lives five minutes. A sign-in opens a session: a random token in an `HttpOnly`, `SameSite=Strict` cookie, `Secure` when the public URL is `https`, stored hashed with a 30-day expiry.
 - [`workstations.ts`](packages/hub/src/workstations.ts) decides which keys may connect. A worker answers the challenge with its Ed25519 public key and a signature over the challenge and its name. A valid signature from an unknown key becomes a pending request, shown in the browser with an eight-character code derived from the key, and its connection is held open; approving it lets that connection in at once, under the name and role stored with the key. A rejected or revoked key is refused at every later connection. At most ten requests wait at once.
 - [`store.ts`](packages/hub/src/store.ts) is the hub's SQLite file in its state directory: the passkeys (public key, signature counter), the web sessions, and the workstations (public key, name, code, role, status).
@@ -51,7 +55,10 @@ One process, holding everything the hub knows in memory.
 - [`settings.ts`](packages/hub/src/settings.ts) reads `hub.yaml` and the `RULES.md` beside it, at start-up and on `/reload`. `hub.yaml` declares the projects (name, description, keywords, repository, directory, preferred workstations, base branch, offline rule), checked by a zod schema that refuses unknown keys; `RULES.md` is the agent's system prompt, and the built-in prompt of `agent.ts` stands in when the file is absent.
 - [`routing.ts`](packages/hub/src/routing.ts) resolves where the agent's tools act. A session started for a project runs in the project's directory, on its first online preferred workstation (only the first under `offline: refuse`), cut from its base branch. It also holds the workstation the user designated for the current turn, and refuses a tool call aimed at any other.
 - [`agent.ts`](packages/hub/src/agent.ts) is the hub's LLM: a Pi SDK session kept in memory, with an empty resource loader (no extensions, skills, prompt templates or context files) and three tools of its own, `create_session`, `send_to_session` and `abort_session`, answered by the router and the registry. It has no tool that reads files, runs commands, fetches pages or answers an approval.
-- [`hub.ts`](packages/hub/src/hub.ts) runs one turn at a time. Each turn's prompt is built by code: the registry's state, the declared projects, the pending approvals (id, session, rule, never the command), the session results received since the last turn, then the user's message. Two forms of message are read by its code, never by the LLM: `/reload`, which runs in the turn queue so no turn sees half of the old settings, and `@<workstation>` at the start of a message, which names the workstation the router holds that turn to; an unknown workstation is answered without the LLM. It sends every browser the list of sessions (workstation, directory, label, status, cost, last result) when it connects and after each change, one list per tick. It also holds the pending approvals, shows them to every browser, and relays a browser's answer to the workstation after checking it names a pending request and its command hash.
+- [`channel.ts`](packages/hub/src/channel.ts) is the contract every channel adapter meets. An adapter turns what the owner sends into a normalised message (channel, user, text, attachments) and passes only the owner's; the hub answers with neutral output (text with optional choices and files, notices, queue positions, errors, approvals and their outcome, and the session list for a live conversation) on a conversation, which declares what its channel can show: buttons, files, Markdown, a length limit, and whether it is live. `fitReply` brings a reply down to those capabilities: choices become a numbered list without buttons, files become their names, and a text over the limit is cut, attached whole where files are supported.
+- [`channels/web.ts`](packages/hub/src/channels/web.ts) is the web adapter: each signed-in `/client` socket is a live conversation, its output the JSON the web client reads.
+- [`channels/discord.ts`](packages/hub/src/channels/discord.ts) is the Discord adapter, over a gateway interface that [`channels/discord-js.ts`](packages/hub/src/channels/discord-js.ts) implements with discord.js. It listens to the owner in direct messages and in the server channels the configuration lists, and each such channel is a conversation; anyone else's message or click, and the owner's anywhere else, is ignored without a reply. Replies go back to the channel the message came from, one message at a time in the order the hub produced them, cut at 2000 characters with the full text attached. An approval is a message with the command in a code block and one button per answer. Each button's id carries the request id, the answer and the command hash, and a click from the owner hands them to `hub.ts` unchanged, as the web interface's answer is: a button left from an earlier request matches no pending hash and does nothing. The message is edited to show the outcome once the workstation settles it. An approval whose message, with room for that outcome, would pass Discord's limits shows no buttons and points to the web interface instead. A reply's choices are buttons, and clicking one sends its label as the owner's message. No message the bot sends parses mentions. Text the hub's code did not write is escaped: notices and approval fields show as written, and in the LLM's replies a masked link shows the address it points to. A Discord the hub cannot reach is logged and leaves the hub running for the web interface.
+- [`hub.ts`](packages/hub/src/hub.ts) runs one turn at a time. Each turn's prompt is built by code: the registry's state, the declared projects, the pending approvals (id, session, rule, never the command), the session results received since the last turn, then the user's message. Two forms of message are read by its code, never by the LLM: `/reload`, which runs in the turn queue so no turn sees half of the old settings, and `@<workstation>` at the start of a message, which names the workstation the router holds that turn to; an unknown workstation is answered without the LLM. The reply goes to the conversation the message came from; a notice goes to the conversation the owner last wrote from, or to all when there is none. It sends every live conversation the list of sessions (workstation, directory, label, status, cost, last result) when it connects and after each change, one list per tick. The hub holds the pending approvals, shows each in every live conversation and in the one the owner last wrote from, shows a conversation the ones it has not seen when the owner writes from it, and relays an answer from any conversation to the workstation after checking it names a pending request and its command hash. It reads no attachment: a message that carries one gets a notice saying so.
 
 ### `packages/worker`
 
@@ -84,7 +91,7 @@ Statuses are a shape and a word, never a colour alone. What a session wrote (its
 
 ```mermaid
 sequenceDiagram
-  participant C as web client
+  participant C as channel (web, Discord)
   participant H as hub
   participant A as hub agent
   participant W as worker
@@ -102,7 +109,7 @@ sequenceDiagram
   H-->>C: notice "Session … finished"
 ```
 
-The reply comes back to the client that sent the message. A message that arrives during a turn waits in the queue, and its client gets its position.
+The reply comes back to the conversation that sent the message: the browser tab, or the Discord channel. A message that arrives during a turn waits in the queue, and its conversation gets its position.
 
 ### An approval
 
@@ -111,19 +118,21 @@ sequenceDiagram
   participant P as pi + extension
   participant G as worker approvals.ts
   participant H as hub
-  participant C as web client
+  participant C as channel (web, Discord)
   P->>G: POST /decide (tool, input), session token
   G->>G: policy: push to a protected branch
   G->>H: approval.requested (command, cwd, rule, scopes, hash)
-  H-->>C: approval sheet
+  H-->>C: approval sheet, or message with buttons
   C->>H: approval.answer (request id, hash, decision, scope)
   H->>H: request pending? hash matches?
   H->>G: approval.answer
   G->>G: hash matches? scope offered?
   G-->>P: allow, or block with the reason
   G->>H: approval.resolved
-  H-->>C: remove the sheet
+  H-->>C: remove the sheet, or show the outcome
 ```
+
+The approval goes to every live conversation (each open browser tab) and to the conversation the owner last wrote from, or to every conversation when there is none; a conversation the owner writes from later is shown the pending approvals it has not seen. A Discord button carries the request id, the decision, the scope and the command hash, which the adapter passes unchanged to the same hub method a browser's answer reaches.
 
 The answer is checked twice, by the hub and by the worker, against the request id and the SHA-256 of the session, tool, directory and command: an answer for a command that changed, or for a request already settled, does nothing. A request settles once. A sensitive rule only offers **Once**; otherwise **For this session** and **Always** record a grant for that rule, in the worker's memory, that later calls match before asking.
 
@@ -137,13 +146,13 @@ On SIGTERM the worker drains: it refuses new sessions and messages, waits up to 
 
 ### A session result
 
-When a session settles, the worker sends its last assistant message, truncated, and the session's cost from Pi's session stats as `session.finished`. The hub's code updates the registry and tells the last active client in one line, without the LLM. The registry keeps the excerpt as the session's last result, which browsers get with the session list. For the LLM, the excerpt waits for the next turn, wrapped in an `<untrusted>` envelope whose markup is escaped, so text in the excerpt cannot close it or forge the state block.
+When a session settles, the worker sends its last assistant message, truncated, and the session's cost from Pi's session stats as `session.finished`. The hub's code updates the registry and tells the conversation the owner last wrote from in one line, without the LLM. The registry keeps the excerpt as the session's last result, which browsers get with the session list. For the LLM, the excerpt waits for the next turn, wrapped in an `<untrusted>` envelope whose markup is escaped, so text in the excerpt cannot close it or forge the state block.
 
 ## State and persistence
 
 `hub.yaml` and `RULES.md` are the owner's files: the hub reads them and never writes them.
 
-The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost, last result) and one link queue per workstation; all of it survives a restart. The agent's conversation, the turn queue, the pending results and the pending approvals are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status and the approval requests it still holds, which the hub shows again; requests the hub still lists that the workstation no longer holds are dropped.
+The hub's SQLite file, under its state directory, holds the passkeys, web sessions, workstations, the sessions the registry knows (workstation, directory, label, status, cost, last result) and one link queue per workstation; all of it survives a restart. The agent's conversation, the turn queue, the pending results, the pending approvals and the conversations with their channels are in memory. After a restart the registry has every session back, and each workstation's next `worker.hello` brings their current status and the approval requests it still holds, which the hub shows again; requests the hub still lists that the workstation no longer holds are dropped.
 
 Each worker keeps a SQLite file in its state directory: its sessions (id, directory, label, read-only, status) and its link queue to the hub. A worker that restarts brings its sessions back dormant, with no process; the next message to one starts Pi again with the same `--session-id` in the same directory, which reopens its transcript. A session that was mid-turn is reported `session.interrupted`. Pending approvals and grants stay in memory: a restart interrupts the first and forgets the second. Worktrees stay on disk after their session ends.
 
@@ -152,6 +161,9 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - **A passkey, and a public URL with a host name.** The owner signs in with a passkey: nothing to remember or to leak, and phishing-resistant, since the browser binds each passkey to the hub's host name. That binding is why the hub needs `PI_LOT_PUBLIC_URL` and why it refuses an IP address there: WebAuthn takes a domain as relying party, `localhost` included. A passkey also needs a secure context, so a hub reached by any name other than `localhost` is served over `https`.
 - **A key per workstation, approved by the owner.** No secret travels or sits on the hub: the hub stores public keys only, and a stolen hub database admits nobody. The name and role come from the hub's record, so a worker cannot rename itself into another workstation's place. The code the user compares is 40 bits of the key's hash: enough that an attacker cannot grind a key matching the code of a request the user is expecting while it waits.
 - **Workers connect out.** No workstation opens a port, and the network only has to reach the hub. The cost is that the hub has no way to reach a workstation whose worker is down.
+- **Channels are adapters inside the hub process.** An adapter translates and holds no logic: which conversation gets a reply, a notice or an approval is decided once, in `hub.ts`, for every channel. Running the adapters in-process lets a Discord click call the same approval method as a browser, with no second credential for a bridge to hold. Discord is reached through its gateway, an outbound WebSocket, so it needs no public address either. [ADR 0001](docs/adr/0001-reach-the-hub-from-discord-through-a-bot-adapter.md) records the choice.
+- **The Discord owner is one user id, and everyone else gets silence.** A bot sees every message in the channels it reads; answering a stranger, even with a refusal, tells them the bot is live and whose it is. The bot answers in direct messages, and in a server channel only when the configuration lists it: in any other channel, its replies and approvals (commands, directories) would show to everyone on the server. The bot token is read from the environment only: a flag would put it in the process list, which every user of the machine can read, and the hub never logs it.
+- **A live conversation gets every approval; another gets those raised while it was the last one written from.** The web interface is where the owner looks to see what waits, so every tab shows every pending approval. A Discord channel is a chat: posting each approval in every channel the owner ever wrote in would bury the conversation.
 - **Pi runs as a subprocess, not in the worker's process.** A crash takes down one session, never the worker, and the worker drives the same `pi` binary the user runs by hand. The worker speaks Pi's RPC protocol itself because the SDK's `RpcClient` starts `node` on a script path, which a compiled `pi` binary does not have.
 - **The hub's LLM has no general-purpose tools.** It routes; it never reads a file or a page. Everything it learns about work comes through a truncated excerpt marked untrusted, which keeps a prompt injected into a repository from reaching the hub with the hub's own authority.
 - **A `pi` wrapper first on the session's `PATH`, not a Pi settings file.** Pi loads an extension given with `-e` even under `--no-extensions`, while one listed in a settings file is skipped by that flag, and only read from an agent directory the session could move with `--agent-dir` or `PI_CODING_AGENT_DIR`; pointing every session at an agent directory of the worker's would also separate its credentials and transcripts from the user's own. The wrapper leaves the user's Pi configuration untouched. A child that drops the approvals variables still loads the extension, which then blocks every tool call.
@@ -165,7 +177,8 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 
 - The hub agent's active tools are exactly `create_session`, `send_to_session` and `abort_session`; none answers an approval.
 - A message designated with `@<workstation>` starts and messages sessions on that workstation only: the router enforces it, whatever the LLM asks for.
-- An approval answer only comes from a browser connected to `/client`, and only reaches a worker when it names a pending request with its command hash.
+- An approval answer only comes from the owner through a channel adapter (a signed-in browser on `/client`, or the configured Discord user's button click), and only reaches a worker when it names a pending request with its command hash.
+- A channel adapter passes on the owner's messages and clicks only, and answers nobody else.
 - Every session the worker starts loads the interception extension, and a tool call it cannot clear with the worker is blocked.
 - A `pi` a session runs by name loads the interception extension, and its approval requests belong to that session.
 - A worker never starts a session outside its allowed directories, whatever the hub sends.
@@ -180,7 +193,11 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - A workstation whose queue is full stops accepting new sessions until the hub catches up; nothing alerts the user beyond the refusal.
 - The only rule asks before a push to `main` or `master`, and it reads the shell text of `bash` calls: `sh -c`, a script written then run, or an alias get past it. It guards against a mistake, not against a session set on escaping it.
 - Sessions run as the worker's user and can read what that user reads, credentials included.
-- A signed-in browser answers approvals with its session: an approval asks for no passkey of its own.
+- A signed-in browser answers approvals with its session: an approval asks for no passkey of its own. On Discord, whoever controls the owner's Discord account answers them.
+- Discord keeps every message the bot sends there, session excerpts included, outside pi-lot's control.
+- The hub reads no attachment: voice messages, images and files sent on Discord get a notice and no answer.
+- Every Discord channel is one conversation with the hub: a thread is not tied to a session.
+- A Discord approval shown before a hub restart keeps its buttons; clicking one answers that the approval is no longer pending, or applies it when the workstation still holds that very request.
 - The hub serves plain HTTP; exposing it beyond `localhost` takes a reverse proxy that terminates TLS ([`deploy/Caddyfile`](deploy/Caddyfile), described in the README).
 - A Pi process a session starts without going through the wrapper does not load the extension: the real binary run by its absolute path, through `npx` or `bunx`, under a `PATH` that leaves out the wrapper's directory or puts another `pi` before it (Pi itself puts its agent directory's `bin/` first in `bash`), or after the session edits the wrapper, which its user can write.
 - Worktrees are never removed by pi-lot.
