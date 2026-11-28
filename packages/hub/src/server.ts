@@ -316,6 +316,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     } else if (input.data.type === "session.send") {
       const { sessionId, text, delivery } = input.data;
       hub.sendToSession(conversation, sessionId, text, delivery);
+    } else if (input.data.type === "proposal.apply") {
+      hub.applyProposal(conversation, { id: input.data.id, hash: input.data.hash });
     }
   };
 
@@ -653,6 +655,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             }
           } else if (input.data.type === "waiting.cancel") {
             hub.cancelWaiting(conversation, input.data.id);
+          } else if (input.data.type === "proposal.apply") {
+            hub.applyProposal(conversation, { id: input.data.id, hash: input.data.hash });
           } else {
             hub.receive(conversation, {
               channel: "web",

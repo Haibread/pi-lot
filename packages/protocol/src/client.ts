@@ -9,6 +9,7 @@ import {
   Delivery,
 } from "./messages.ts";
 import { PolicyApproval, PolicyChange } from "./policy.ts";
+import { Proposal, ProposalAnswer, ProposalId, ProposalOutcome } from "./proposal.ts";
 
 export const FEEDBACK_COMMENT_MAX = 1000;
 
@@ -38,6 +39,8 @@ export const ClientInput = z.discriminatedUnion("type", [
   // The owner's click on the loosening they saw, by the hashes of the policies it goes from
   // and to; the browser confirms with a passkey first.
   PolicyApproval.extend({ type: z.literal("policy.approve") }),
+  // The owner's click on a proposed change, by the hash of the diff they saw.
+  ProposalAnswer.extend({ type: z.literal("proposal.apply") }),
   // The session the page shows, whose activity the hub then relays to it; null for none.
   z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
   z.object({ type: z.literal("waiting.cancel"), id: z.string().min(1) }),
@@ -158,6 +161,9 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("history"), entries: z.array(HistoryEntry) }),
   z.object({ type: z.literal("policies"), changes: z.array(ClientPolicyChange) }),
   z.object({ type: z.literal("waiting"), requests: z.array(ClientWaiting) }),
+  // Every proposal waiting for the owner, after each change.
+  z.object({ type: z.literal("proposals"), proposals: z.array(Proposal) }),
+  z.object({ type: z.literal("proposal.resolved"), id: ProposalId, outcome: ProposalOutcome }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
   z.object({
@@ -168,11 +174,12 @@ export const ClientOutput = z.discriminatedUnion("type", [
 ]);
 export type ClientOutput = z.infer<typeof ClientOutput>;
 
-// What a terminal may send: follow a session and message it. The hub refuses every other input
-// from a terminal, whatever its token.
+// What a terminal may send: follow a session, message it, and apply a proposal whose class is
+// `click`. The hub refuses every other input from a terminal, whatever its token.
 export const TERMINAL_INPUTS: ReadonlySet<ClientInput["type"]> = new Set([
   "session.follow",
   "session.send",
+  "proposal.apply",
 ]);
 
 // What the hub sends a terminal: an approval reaches it as a notice, never as something to answer.
@@ -181,5 +188,6 @@ export const TerminalOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error"), text: z.string() }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
+  z.object({ type: z.literal("proposals"), proposals: z.array(Proposal) }),
 ]);
 export type TerminalOutput = z.infer<typeof TerminalOutput>;

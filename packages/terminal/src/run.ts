@@ -88,7 +88,11 @@ export function run(options: RunOptions): Promise<number> {
           code = 1;
           leave();
         }
-      } else if (command.kind === "follow" && output.activity.sessionId === command.sessionId) {
+      } else if (
+        output.type === "activity" &&
+        command.kind === "follow" &&
+        output.activity.sessionId === command.sessionId
+      ) {
         const next = applyActivity(shown, output);
         for (const line of activityLines(shown, next, output)) {
           write(line);

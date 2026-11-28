@@ -8,6 +8,7 @@ import {
   type ClientActivity,
   ClientInput,
   type ClientOutput,
+  TERMINAL_INPUTS,
   type TerminalOutput,
   type WorkerEvent,
 } from "@pi-lot/protocol";
@@ -1088,6 +1089,7 @@ const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K 
   },
   "session.follow": { type: "session.follow", sessionId: "s-1" },
   "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
+  "proposal.apply": { type: "proposal.apply", id: "0a1b2c", hash: "0".repeat(64) },
 };
 
 describe("terminal", () => {
@@ -1232,7 +1234,7 @@ describe("terminal", () => {
     expect(listed[0]).toMatchObject({ connected: true, lastUsedAt: expect.any(Number) });
   });
 
-  test("the hub refuses every input of a terminal but following and messaging a session", async () => {
+  test("the hub refuses every input of a terminal but following and messaging a session, and applying a proposal", async () => {
     const hub = await startHub();
     const cookie = await hub.signIn();
     const { body } = await createTerminal(hub, cookie);
@@ -1245,6 +1247,7 @@ describe("terminal", () => {
     hub.hub.approvePolicy = () => calls.push("approvePolicy");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");
+    hub.hub.applyProposal = () => calls.push("applyProposal");
     hub.registry.abortSession = () => {
       calls.push("abortSession");
       return { ok: false, error: "spied" };
@@ -1262,7 +1265,7 @@ describe("terminal", () => {
       const errors = terminal.received.filter((output) => output.type === "error").length;
       const before = calls.length;
       terminal.socket.send(JSON.stringify(input));
-      if (input.type === "session.follow" || input.type === "session.send") {
+      if (TERMINAL_INPUTS.has(input.type)) {
         await until(() => calls.length > before);
         continue;
       }
@@ -1274,7 +1277,7 @@ describe("terminal", () => {
         text: `A terminal cannot send ${input.type}: use the web interface.`,
       });
     }
-    expect(calls).toEqual(["sendToSession", "follow"]);
+    expect(calls).toEqual(["sendToSession", "follow", "applyProposal"]);
   });
 
   test("a terminal follows a session, and its message marks the turn it starts", async () => {

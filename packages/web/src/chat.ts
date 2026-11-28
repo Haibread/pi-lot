@@ -11,6 +11,7 @@ import {
   type ClientWorkstation,
   type Feedback,
   type HistoryEntry,
+  type Proposal,
 } from "@pi-lot/protocol";
 
 export type Entry =
@@ -40,6 +41,8 @@ export interface ChatState {
   waitingRequests: ClientWaiting[];
   // Policy changes that loosen a workstation and wait for the owner.
   policies: ClientPolicyChange[];
+  // Changes the hub's agent proposed, waiting for the owner's click.
+  proposals: Proposal[];
   budget: ClientBudget | null;
   // The followed session's activity, as the hub relays it.
   activity: ClientActivity | null;
@@ -64,6 +67,7 @@ export const initialChat: ChatState = {
   sessions: [],
   waitingRequests: [],
   policies: [],
+  proposals: [],
   budget: null,
   activity: null,
   waiting: 0,
@@ -159,6 +163,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return { ...state, waitingRequests: output.requests };
         case "policies":
           return { ...state, policies: output.changes };
+        case "proposals":
+          return { ...state, proposals: output.proposals };
+        case "proposal.resolved":
+          return state;
         case "budget":
           return { ...state, budget: output.budget };
         case "activity":

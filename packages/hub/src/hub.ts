@@ -8,6 +8,7 @@ import type {
   Feedback,
   HistoryEntry,
   PolicyApproval,
+  ProposalAnswer,
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
@@ -276,6 +277,11 @@ export class Hub implements ChannelHub {
     if (!result.ok) {
       conversation.send({ type: "error", text: result.error });
     }
+  }
+
+  // The owner's click on a proposed change, by the hash of what they were shown.
+  applyProposal(conversation: Conversation, _answer: ProposalAnswer): void {
+    conversation.send({ type: "error", text: "This proposal is no longer pending." });
   }
 
   waitingOutput(): Output {
