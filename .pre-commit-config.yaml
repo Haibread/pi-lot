@@ -1,0 +1,86 @@
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+
+default_stages:
+  - pre-commit
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args:
+          - --allow-multiple-documents
+      - id: check-added-large-files
+        exclude: ^bun\.lock$
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: cba56bcde1fdd01c1deb3f945e69764c291a6530 # frozen: v1.38.0
+    hooks:
+      - id: yamllint
+        args:
+          - --strict
+
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
+    hooks:
+      - id: check-taskfile
+      - id: check-github-workflows
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      - id: actionlint-system
+
+  - repo: https://github.com/renovatebot/pre-commit-hooks
+    rev: 42231acbc2639d91b43116d09f4619135bc18be3 # frozen: 45.3.2
+    hooks:
+      - id: renovate-config-validator
+        args:
+          - --strict
+          - --no-global
+
+  - repo: local
+    hooks:
+      - id: biome
+        name: biome check
+        entry: bun x --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        language: system
+        types_or:
+          - ts
+          - tsx
+          - javascript
+          - json
+          - yaml
+      - id: typecheck
+        name: tsc --noEmit
+        entry: bun x --no-install tsc --noEmit -p tsconfig.json
+        language: system
+        types_or:
+          - ts
+          - tsx
+        pass_filenames: false
+      - id: mise-fmt
+        name: mise fmt
+        entry: mise fmt
+        language: system
+        files: ^mise\.toml$
+        pass_filenames: false
+      - id: no-co-authors
+        name: no co-authors in commit message
+        entry: '^\s*co-authored-by:|\bgenerated with\b'
+        language: pygrep
+        args:
+          - --ignore-case
+        stages:
+          - commit-msg

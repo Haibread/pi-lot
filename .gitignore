@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+.task/
+
+mise.local.toml
+mise.local.lock
+.env

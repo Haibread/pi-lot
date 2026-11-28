@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+version: "3"
+
+set:
+  - errexit
+  - nounset
+  - pipefail
+
+tasks:
+  default:
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Install the workspace dependencies and the git hooks
+    cmds:
+      - bun install --frozen-lockfile
+      - pre-commit install
+
+  lint:
+    desc: Run every pre-commit hook on the whole repository
+    cmds:
+      - pre-commit run --all-files
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - bun test {{.CLI_ARGS}}
