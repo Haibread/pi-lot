@@ -41,6 +41,12 @@ export interface ConversationHistory {
   between(from: number, to: number): HistoryEntry[];
 }
 
+const SESSIONS_EVERY_MS = 1000;
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 // `/rule accept <id>` or `/rule reject <id>`: the owner's answer to a proposed rule, read by
 // code. The LLM's tool only proposes; nothing else writes RULES.md.
 const RULE_COMMAND = /^\/rule(?:\s+(accept|reject)\s+([0-9a-f]{6}))?\s*$/i;
@@ -102,6 +108,8 @@ export class Hub implements ChannelHub {
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
   #sessionsDirty = false;
+  #sessionsTimer: ReturnType<typeof setTimeout> | undefined;
+  #sessionsEveryMs: number;
   #unavailable = new Set<string>();
   #held: HeldNotice[] = [];
   #quietShown = false;
@@ -116,7 +124,9 @@ export class Hub implements ChannelHub {
     memory: Memory;
     configFile?: string;
     history?: ConversationHistory;
+    sessionsEveryMs?: number;
   }) {
+    this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
     this.#history = options.history;
     this.router = options.router;
     this.registry = options.router.registry;
@@ -145,15 +155,20 @@ export class Hub implements ChannelHub {
   sessionsOutput(): Output {
     return {
       type: "sessions",
-      sessions: [...this.registry.sessions.values()].map((s) => ({
-        sessionId: s.sessionId,
-        workstation: s.worker,
-        cwd: s.cwd,
-        label: s.label ?? null,
-        status: s.status,
-        cost: s.cost,
-        result: s.result ?? null,
-      })),
+      sessions: [...this.registry.sessions.values()].map((s) => {
+        const { turn, context } = this.#activity.snapshot(s.sessionId);
+        return {
+          sessionId: s.sessionId,
+          workstation: s.worker,
+          cwd: s.cwd,
+          label: s.label ?? null,
+          status: s.status,
+          cost: s.cost,
+          result: s.result ?? null,
+          turn,
+          context,
+        };
+      }),
     };
   }
 
@@ -329,6 +344,18 @@ export class Hub implements ChannelHub {
     }
   }
 
+  // A turn or a context moves with every batch: one list per interval, not one per batch.
+  #scheduleSessions(): void {
+    if (this.#sessionsTimer !== undefined) {
+      return;
+    }
+    this.#sessionsTimer = setTimeout(() => {
+      this.#sessionsTimer = undefined;
+      this.#toLive(this.sessionsOutput());
+    }, this.#sessionsEveryMs);
+    this.#sessionsTimer.unref?.();
+  }
+
   // Activity is session output: it goes to the conversations following the session, never
   // into a turn's prompt.
   #relayActivity(worker: string, body: WorkerEvent<"session.activity">["body"]): void {
@@ -336,7 +363,12 @@ export class Hub implements ChannelHub {
       log.debug("worker.activity.unmatched", { worker, sessionId: body.sessionId });
       return;
     }
+    const before = this.#activity.snapshot(body.sessionId);
     const activity = this.#activity.apply(body);
+    const after = this.#activity.snapshot(body.sessionId);
+    if (!sameJson(before.turn, after.turn) || !sameJson(before.context, after.context)) {
+      this.#scheduleSessions();
+    }
     for (const [id, sessionId] of this.#following) {
       if (sessionId === body.sessionId) {
         this.#conversations.get(id)?.send({ type: "activity", reset: false, activity });

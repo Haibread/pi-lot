@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
-import type { Glyph, StatusView } from "./model.ts";
+import type { ContextUse, SessionTurn } from "@pi-lot/protocol";
+import { type ReactNode, useEffect, useState } from "react";
+import { duration, elapsedMs, type Glyph, type StatusView } from "./model.ts";
 
 const SHAPES: Record<Glyph, ReactNode> = {
   run: <circle cx="6" cy="6" r="4" className="fill-green" />,
@@ -76,5 +77,37 @@ export function Untrusted({ children, end }: { children: ReactNode; end?: ReactN
       </div>
       <div className="frame-b">{children}</div>
     </div>
+  );
+}
+
+export function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) {
+      return;
+    }
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+export function Elapsed({ turn, running }: { turn: SessionTurn | null; running: boolean }) {
+  const live = running && turn !== null && turn.endedAt === null;
+  const now = useNow(live);
+  const ms = elapsedMs(turn, running, now);
+  return <>{ms === null ? "—" : duration(ms)}</>;
+}
+
+export function ContextMeter({ context }: { context: ContextUse | null }) {
+  const percent = context?.percent == null ? null : Math.round(context.percent);
+  return (
+    <>
+      {percent === null ? "—" : `${percent}%`}
+      <span className="meter" aria-hidden="true">
+        <i style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
+      </span>
+    </>
   );
 }

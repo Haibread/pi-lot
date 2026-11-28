@@ -4,6 +4,7 @@ import type {
   ClientBudget,
   ClientSession,
   ClientWorkstation,
+  SessionTurn,
 } from "@pi-lot/protocol";
 
 // Each status has a shape of its own; colour only reinforces it.
@@ -132,6 +133,18 @@ export function duration(ms: number): string {
     return `${minutes} min`;
   }
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+// Null until the session has run a turn, or when a running turn has no end to count to.
+export function elapsedMs(turn: SessionTurn | null, running: boolean, now: number): number | null {
+  if (turn === null) {
+    return null;
+  }
+  const start = Date.parse(turn.startedAt);
+  if (turn.endedAt !== null) {
+    return Date.parse(turn.endedAt) - start;
+  }
+  return running ? now - start : null;
 }
 
 export function tokenCount(n: number): string {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ClientApproval, ClientSession } from "@pi-lot/protocol";
 import {
   duration,
+  elapsedMs,
   firstLine,
   followed,
   lineTotals,
@@ -24,6 +25,21 @@ const session = (sessionId: string, status: ClientSession["status"]): ClientSess
   status,
   cost: 0,
   result: null,
+  turn: null,
+  context: null,
+});
+
+describe("elapsed time", () => {
+  const started = "2026-11-28T10:00:00.000Z";
+  const now = Date.parse(started) + 90_000;
+  test("a turn that ended, one that runs, none", () => {
+    expect(elapsedMs({ startedAt: started, endedAt: "2026-11-28T10:00:30.000Z" }, true, now)).toBe(
+      30_000,
+    );
+    expect(elapsedMs({ startedAt: started, endedAt: null }, true, now)).toBe(90_000);
+    expect(elapsedMs({ startedAt: started, endedAt: null }, false, now)).toBeNull();
+    expect(elapsedMs(null, true, now)).toBeNull();
+  });
 });
 
 describe("routes", () => {
