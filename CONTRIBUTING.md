@@ -4,7 +4,7 @@ Issues and pull requests go through [GitHub](https://github.com/Haibread/pi-lot)
 
 ## Development setup
 
-Install [mise](https://mise.jdx.dev/getting-started.html); it installs every other tool at the version [`mise.toml`](mise.toml) pins (Bun, Pi, Task, pre-commit, actionlint, Trivy). From a fresh clone:
+Install [mise](https://mise.jdx.dev/getting-started.html); it installs every other tool at the version [`mise.toml`](mise.toml) pins (Bun, Pi, Task, pre-commit, actionlint, Trivy, Caddy). From a fresh clone:
 
 ```sh
 mise trust
@@ -68,6 +68,14 @@ task test:browser
 
 It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, and a message steering a session from **Live**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
+The reverse proxy configuration in [`deploy/Caddyfile`](deploy/Caddyfile) is tested separately, against the Caddy that `mise.toml` pins:
+
+```sh
+task test:proxy
+```
+
+It starts a hub behind Caddy over https, with Caddy's internal certificate authority, and checks the page, the `Secure` session cookie, the `/client` WebSocket accepted or refused by origin and session, and a real worker connecting over `wss://` ([`proxy.proxy.ts`](packages/browser/test/proxy.proxy.ts)). Like the browser tests, it is not named `*.test.ts`, so `bun test` skips it.
+
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
 ## Pre-commit hooks
@@ -93,13 +101,13 @@ pre-commit run <hook-id> --all-files
 
 ## Continuous integration
 
-| Workflow                                             | Purpose                                                   | Reproduce locally                             |
-| ---------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------- |
-| [`quality.yaml`](.github/workflows/quality.yaml)     | quality gate: every hook, the tests, the browser tests    | `task lint`, `task test`, `task test:browser` |
-| [`security.yaml`](.github/workflows/security.yaml)   | vulnerability and secret scan of the checkout, also daily | `trivy fs --scanners vuln,secret .`           |
-| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grading of the repository               | —                                             |
+| Workflow                                             | Purpose                                                                | Reproduce locally                                                |
+| ---------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| [`quality.yaml`](.github/workflows/quality.yaml)     | quality gate: every hook, the tests, the browser tests, the proxy test | `task lint`, `task test`, `task test:browser`, `task test:proxy` |
+| [`security.yaml`](.github/workflows/security.yaml)   | vulnerability and secret scan of the checkout, also daily              | `trivy fs --scanners vuln,secret .`                              |
+| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grading of the repository                            | —                                                                |
 
-The `lint`, `test` and `browser` jobs of `quality` and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
+The `lint`, `test`, `browser` and `proxy` jobs of `quality` and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
 
 ## Logo
 
