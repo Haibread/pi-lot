@@ -1,6 +1,7 @@
 import { ClientOutput } from "@pi-lot/protocol";
 import { type FormEvent, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import logo from "../../../docs/images/logo.svg";
 import { chatReducer, type Entry, initialChat } from "./chat.ts";
 
 const RECONNECT_MS = 2000;
@@ -61,7 +62,10 @@ function App() {
   return (
     <main>
       <header>
-        <h1>pi-lot</h1>
+        <h1 className="brand">
+          <img src={logo} alt="" />
+          pi-lot
+        </h1>
         <span className={state.connected ? "status online" : "status offline"}>
           {state.connected ? "Connected" : "Reconnecting…"}
         </span>
