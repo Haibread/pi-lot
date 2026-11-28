@@ -16,8 +16,13 @@ import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
 import { loadSettings } from "./settings.ts";
+import { buildStatus, runStatus, startStatusServer, statusSocketPath } from "./status.ts";
 import { Store } from "./store.ts";
 import { Workstations } from "./workstations.ts";
+
+if (Bun.argv[2] === "status") {
+  process.exit(await runStatus(Bun.argv.slice(3), process.env));
+}
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
 if (result.kind === "help") {
@@ -80,15 +85,21 @@ const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
+const inboundQueued = new Map<string, number>();
+const workstations = new Workstations(store);
 const server = startServer({
   hub,
   auth,
   host: config.host,
   port: config.port,
   publicOrigin,
-  workstations: new Workstations(store),
+  workstations,
   link: store.link,
+  inboundQueued,
 });
+const statusServer = startStatusServer(statusSocketPath(config.stateDir), () =>
+  buildStatus({ hub, workstations, link: store.link, inboundQueued }),
+);
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {
   // The fragment never reaches a server log or a Referer header.
@@ -119,6 +130,7 @@ async function shutdown(signal: string): Promise<void> {
   log.info("hub.stopping", { signal });
   clearInterval(quietTimer);
   await server.stop();
+  await statusServer.stop();
   await hub.idle();
   await discord?.stop();
   agent.dispose();
