@@ -3,6 +3,7 @@ import type {
   ApprovalGrant,
   ClientApproval,
   ClientSession,
+  ClientWaiting,
   ClientWorkstation,
 } from "@pi-lot/protocol";
 import {
@@ -21,6 +22,8 @@ import {
   spendAgainstBudget,
   splitPath,
   tokenCount,
+  waitingStatus,
+  waitingTitle,
   workstationStatus,
 } from "../src/model.ts";
 import { href, parseRoute } from "../src/route.ts";
@@ -100,6 +103,33 @@ describe("statuses", () => {
       glyph: "off",
       tone: null,
     });
+  });
+});
+
+describe("waiting requests", () => {
+  const request: ClientWaiting = {
+    id: "w-1",
+    workstations: ["dev-1"],
+    project: "app",
+    cwd: null,
+    label: null,
+    prompt: "\nrun the benchmarks\nand report",
+    createdAt: 0,
+    expiresAt: 1,
+    held: null,
+  };
+
+  test("a held request is amber, a waiting one is not", () => {
+    expect(waitingStatus(request)).toMatchObject({ word: "Waiting", tone: null });
+    expect(waitingStatus({ ...request, held: "the limit is 1" })).toMatchObject({
+      word: "Held",
+      tone: "amber",
+    });
+  });
+
+  test("a request reads as its label, else the first line of its prompt", () => {
+    expect(waitingTitle(request)).toBe("run the benchmarks");
+    expect(waitingTitle({ ...request, label: "bench" })).toBe("bench");
   });
 });
 

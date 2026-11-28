@@ -219,3 +219,29 @@ describe("sessions", () => {
     expect(state.sessions).toEqual([session]);
   });
 });
+
+describe("waiting requests", () => {
+  test("the latest list from the hub replaces the previous one", () => {
+    const request = {
+      id: "w-1",
+      workstations: ["dev-1"],
+      project: null,
+      cwd: "/repo",
+      label: "bench",
+      prompt: "run the benchmarks",
+      createdAt: 0,
+      expiresAt: 1,
+      held: null,
+    };
+    const listed = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "waiting", requests: [request] },
+    });
+    expect(listed.waitingRequests).toEqual([request]);
+    const cleared = chatReducer(listed, {
+      type: "received",
+      output: { type: "waiting", requests: [] },
+    });
+    expect(cleared.waitingRequests).toEqual([]);
+  });
+});

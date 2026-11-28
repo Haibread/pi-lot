@@ -95,6 +95,7 @@ describe("archive", () => {
             DROP TABLE messages_fts; DROP TABLE results_fts; DROP TABLE results;
             ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
+            DROP TABLE waiting;
             PRAGMA user_version = 6;`);
     db.run(
       "INSERT INTO messages (at, kind, channel, text) VALUES (10, 'user', 'web', 'kept cobalt')",
@@ -107,6 +108,33 @@ describe("archive", () => {
   });
 });
 
+describe("waiting requests", () => {
+  test("survive a restart until removed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
+    const path = join(dir, "hub.db");
+    const request = {
+      id: "w-1",
+      createdAt: 1000,
+      workstations: ["dev-1", "dev-2"],
+      project: null,
+      cwd: "/srv/repos/app",
+      prompt: "run the benchmarks",
+      label: null,
+      readOnly: true,
+      conversation: "web:c1",
+    };
+    const first = new Store(path);
+    first.addWaiting(request);
+    first.close();
+    const second = new Store(path);
+    expect(second.waiting()).toEqual([request]);
+    second.removeWaiting("w-1");
+    expect(second.waiting()).toEqual([]);
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe("passkeys", () => {
   test("the upgrade ends the sessions opened before they named their passkey", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
@@ -115,6 +143,7 @@ describe("passkeys", () => {
     const db = new Database(path);
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
+            DROP TABLE waiting;
             PRAGMA user_version = 7;`);
     db.query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)").run(
       "old",

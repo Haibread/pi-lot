@@ -7,6 +7,7 @@ import { DEFAULT_RETENTION_DAYS } from "../src/archive.ts";
 import { NO_LIMITS } from "../src/budget.ts";
 import { DEFAULT_ROTATION } from "../src/handover.ts";
 import { loadSettings } from "../src/settings.ts";
+import { DEFAULT_WAIT_HOURS } from "../src/waiting.ts";
 
 const dirs: string[] = [];
 
@@ -34,6 +35,7 @@ describe("loadSettings", () => {
         limits: NO_LIMITS,
         retentionDays: DEFAULT_RETENTION_DAYS,
         rotation: DEFAULT_ROTATION,
+        waitHours: DEFAULT_WAIT_HOURS,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
       },
@@ -191,6 +193,20 @@ describe("loadSettings", () => {
       "rotation:\n  contextPercent: 99\n",
       "rotation:\n  contextPercent: 50.5\n",
       "rotation:\n  turns: 10\n",
+    ]) {
+      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
+    }
+  });
+
+  test("reads how long a request waits for an offline workstation, and refuses odd values", () => {
+    expect(loadSettings(configDir({ "hub.yaml": "waiting:\n  hours: 2.5\n" }))).toMatchObject({
+      ok: true,
+      settings: { waitHours: 2.5 },
+    });
+    for (const yaml of [
+      "waiting:\n  hours: 0\n",
+      "waiting:\n  hours: 721\n",
+      "waiting:\n  days: 1\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
     }

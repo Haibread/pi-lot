@@ -4,6 +4,7 @@ import type {
   ClientApproval,
   ClientBudget,
   ClientSession,
+  ClientWaiting,
   ClientWorkstation,
   SessionTurn,
 } from "@pi-lot/protocol";
@@ -41,6 +42,16 @@ export const NEEDS_APPROVAL: StatusView = {
   tone: "amber",
   pulse: false,
 };
+
+export function waitingStatus(request: ClientWaiting): StatusView {
+  return request.held === null
+    ? { glyph: "idle", word: "Waiting", tone: null, pulse: false }
+    : { glyph: "idle", word: "Held", tone: "amber", pulse: false };
+}
+
+export function waitingTitle(request: ClientWaiting): string {
+  return request.label ?? firstLine(request.prompt);
+}
 
 export function sessionStatus(session: ClientSession, approvals: ClientApproval[]): StatusView {
   if (approvals.some((a) => a.sessionId === session.sessionId)) {

@@ -5,7 +5,7 @@
 import { chmodSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { ApprovalGrant } from "@pi-lot/protocol";
+import type { ApprovalGrant, ClientWaiting } from "@pi-lot/protocol";
 import type { LinkStore } from "@pi-lot/protocol/link";
 import { defaultStateDir } from "./config.ts";
 import type { Hub } from "./hub.ts";
@@ -33,6 +33,7 @@ export interface StatusReport {
     label: string | null;
   }>;
   approvals: ReturnType<Hub["pendingApprovals"]>;
+  waiting: ClientWaiting[];
   limits: { perWorkstation: number | null; total: number | null; active: number };
   budget: { spent: number; daily: number | null };
 }
@@ -75,6 +76,7 @@ export function buildStatus({
         label: s.label ?? null,
       })),
     approvals: hub.pendingApprovals(),
+    waiting: hub.waiting.summaries(),
     limits: { ...budget.sessionLimits, active: active.length },
     budget: { spent: budget.spentToday(), daily: budget.status().daily },
   };
@@ -145,6 +147,16 @@ export function formatStatus(report: StatusReport): string {
     lines.push(`  ${a.requestId}  ${a.sessionId} on ${a.worker}: ${a.rule}`);
   }
   if (report.approvals.length === 0) {
+    lines.push("  none");
+  }
+  lines.push("Waiting for a workstation");
+  for (const w of report.waiting) {
+    const title = w.label ?? w.prompt.trim().split("\n")[0] ?? "";
+    lines.push(
+      `  ${w.id}  ${w.workstations.join(" or ")}  since ${new Date(w.createdAt).toISOString()}, until ${new Date(w.expiresAt).toISOString()}  "${title}"${w.held === null ? "" : `  held: ${w.held}`}`,
+    );
+  }
+  if (report.waiting.length === 0) {
     lines.push("  none");
   }
   lines.push("Grants");

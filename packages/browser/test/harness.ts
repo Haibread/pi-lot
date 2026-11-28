@@ -87,6 +87,7 @@ export async function startTestHub() {
     auth,
     store,
     registry,
+    router: scripted.router,
     workstations,
     script: scripted.script,
     startWorker,

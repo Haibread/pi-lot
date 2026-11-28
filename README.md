@@ -66,7 +66,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention and session rotation                              |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation and waiting requests            |
 | `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
@@ -90,7 +90,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation and when the hub starts a new LLM session. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation, when the hub starts a new LLM session and how long a request waits for an offline workstation. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -145,7 +145,7 @@ The hub adds up what sessions cost per local day. Past the budget, or when the s
 bun packages/hub/src/main.ts status
 ```
 
-prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, each workstation's grants, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
+prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the requests waiting for a workstation, each workstation's grants, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
 
 **Recovering access**
 
@@ -173,6 +173,15 @@ rotation:
 ```
 
 The hub's LLM session lives in memory and grows with every message. The hub replaces it with a new one after `rotation.idleHours` without a message from you (4 by default, a fraction allowed, at most 720; a workstation's events do not count), after a turn that leaves its context at `rotation.contextPercent` of the model's window or more (a whole number from 10 to 95, 50 by default), and when you send `/new`. A restart starts a new session too. The conversation goes on for you: the new session's first message carries a hand-over the hub's code builds, with a summary the previous session writes for it and your last exchanges with the hub, both cut to a bounded size, on top of the state and the notes every message carries. A rotation never interrupts a turn: it waits for the current one to end. The hub tells you of each one in a notice. `/reload` reads these keys again.
+
+**Offline workstations**
+
+```yaml
+waiting:
+  hours: 24
+```
+
+A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**, and `status` prints them; they survive a hub restart. `/reload` reads this key again.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 

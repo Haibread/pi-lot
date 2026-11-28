@@ -20,6 +20,7 @@ import { startServer } from "./server.ts";
 import { loadSettings } from "./settings.ts";
 import { buildStatus, runStatus, startStatusServer, statusSocketPath } from "./status.ts";
 import { Store } from "./store.ts";
+import { WaitingRequests } from "./waiting.ts";
 import { Workstations } from "./workstations.ts";
 
 if (Bun.argv[2] === "status") {
@@ -75,7 +76,8 @@ const store = new Store(join(config.stateDir, "hub.db"));
 const registry = new Registry({ persistence: store });
 const budget = new Budget(store);
 budget.configure(settings.limits);
-const router = new Router(registry, settings.projects, budget);
+const waiting = new WaitingRequests({ persistence: store, hours: settings.waitHours });
+const router = new Router(registry, settings.projects, budget, waiting);
 const archive = new Archive(store, { retentionDays: settings.retentionDays });
 archive.purge();
 // Nothing else ages the archive between reloads.
@@ -105,6 +107,9 @@ quietTimer.unref();
 // Idleness is the absence of a message, so nothing but the clock can notice it.
 const rotationTimer = setInterval(() => hub.rotateIfIdle(), 60_000);
 rotationTimer.unref();
+// A request expires, and the budget resets at midnight, with no event to say so.
+const waitingTimer = setInterval(() => hub.checkWaiting(), 60_000);
+waitingTimer.unref();
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const inboundQueued = new Map<string, number>();
@@ -156,6 +161,7 @@ async function shutdown(signal: string): Promise<void> {
   clearInterval(quietTimer);
   clearInterval(purgeTimer);
   clearInterval(rotationTimer);
+  clearInterval(waitingTimer);
   await server.stop();
   await statusServer.stop();
   await hub.idle();
