@@ -45,9 +45,8 @@ export function messageOptions(message: DiscordOutgoing) {
   };
 }
 
-export class DiscordJsGateway implements DiscordGateway {
-  #token: string;
-  #client = new Client({
+const newClient = () =>
+  new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
@@ -58,11 +57,18 @@ export class DiscordJsGateway implements DiscordGateway {
     partials: [Partials.Channel],
   });
 
+export class DiscordJsGateway implements DiscordGateway {
+  #token: string;
+  #client = newClient();
+
   constructor(token: string) {
     this.#token = token;
   }
 
   async start(handlers: Parameters<DiscordGateway["start"]>[0]): Promise<void> {
+    // A client that failed to log in is dropped, so a retry does not stack handlers on it.
+    await this.#client.destroy();
+    this.#client = newClient();
     const client = this.#client;
     client.on(Events.MessageCreate, (message) => {
       handlers.message({

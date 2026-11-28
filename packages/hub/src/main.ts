@@ -76,16 +76,17 @@ if (auth.setupToken !== null) {
   });
 }
 
-// A Discord that cannot be reached leaves the hub running for the web interface.
+// A Discord that cannot be reached leaves the hub running for the web interface, and is retried.
 const discord = config.discord
   ? new DiscordChannel({
       hub,
       gateway: new DiscordJsGateway(config.discord.token),
       ownerId: config.discord.ownerId,
       channelIds: config.discord.channelIds,
+      onStatus: (available) => hub.channelStatus("Discord", available),
     })
   : null;
-discord?.start().catch((error: unknown) => log.error("discord.start_failed", { error }));
+void discord?.connect();
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
