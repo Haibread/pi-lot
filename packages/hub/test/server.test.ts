@@ -1079,6 +1079,7 @@ const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K 
   "workstation.decide": { type: "workstation.decide", publicKey: "k", decision: "approve" },
   "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
   "session.abort": { type: "session.abort", sessionId: "s-1" },
+  feedback: { type: "feedback", id: 1, rating: "up" },
   "session.follow": { type: "session.follow", sessionId: "s-1" },
   "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
 };
@@ -1165,6 +1166,7 @@ describe("terminal", () => {
     hub.hub.answerApproval = () => calls.push("answerApproval");
     hub.hub.revokeGrant = () => calls.push("revokeGrant");
     hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
+    hub.hub.rate = () => calls.push("rate");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");
     hub.registry.abortSession = () => {
