@@ -218,6 +218,14 @@ Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
 
 `/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
 
+To check that a change to `RULES.md` or to the model did not make the routing worse, replay the cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) against the hub's agent. Each case holds a message, the workstations, projects and sessions the hub shows, and the first decision expected: the tool (`create_session`, `send_to_session`, `abort_session`, or `none` when the hub should answer or ask) and the arguments that must match. The run uses the real model, so it costs tokens, and fake workstations, so none of yours is touched:
+
+```sh
+PI_LOT_MODEL=<provider/id> task eval -- --rules-dir <memory directory>
+```
+
+The model's credentials come from the environment, as for the hub. `--rules-dir` replays with your `RULES.md` and accepted rules instead of the built-in ones, `--only <text>` runs the cases whose id contains the text, and `--cases <file>` takes another case file. The report lists each case as `PASS` or `FAIL` with what differed, and the command exits with 1 when one fails.
+
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
 
 #### Behind a reverse proxy
