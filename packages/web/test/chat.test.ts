@@ -32,3 +32,49 @@ describe("chatReducer", () => {
     expect(failed.waiting).toBe(0);
   });
 });
+
+describe("approvals", () => {
+  const approval = {
+    requestId: "apr-5d21",
+    sessionId: "s-1",
+    tool: "bash",
+    command: "git push origin main",
+    cwd: "/repo",
+    rule: { id: "push-protected-branch", description: "push to a protected branch" },
+    sensitive: true,
+    scopes: ["once" as const],
+    commandHash: "a".repeat(64),
+    requestedAt: "2026-11-28T14:06:00.000Z",
+    workstation: "dev-laptop",
+  };
+
+  test("a pending approval shows once, even when the hub resends it", () => {
+    const once = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "approval", approval },
+    });
+    const twice = chatReducer(once, { type: "received", output: { type: "approval", approval } });
+    expect(twice.approvals).toEqual([approval]);
+  });
+
+  test("a resolved approval leaves the list and is noted in the conversation", () => {
+    const pending = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "approval", approval },
+    });
+    const resolved = chatReducer(pending, {
+      type: "received",
+      output: { type: "approval.resolved", requestId: "apr-5d21", outcome: "denied" },
+    });
+    expect(resolved.approvals).toEqual([]);
+    expect(resolved.entries).toEqual([{ kind: "notice", text: "Approval apr-5d21 denied." }]);
+  });
+
+  test("a disconnect drops the pending approvals, which the hub resends on reconnect", () => {
+    const pending = chatReducer(initialChat, {
+      type: "received",
+      output: { type: "approval", approval },
+    });
+    expect(chatReducer(pending, { type: "connection", connected: false }).approvals).toEqual([]);
+  });
+});

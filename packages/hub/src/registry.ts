@@ -92,6 +92,7 @@ export class Registry {
     cwd: string;
     prompt: string;
     label?: string | undefined;
+    readOnly?: boolean;
   }): RegistryResult<SessionRecord> {
     const worker = this.workers.get(request.worker);
     if (!worker) {
@@ -121,12 +122,32 @@ export class Registry {
         cwd: session.cwd,
         prompt: request.prompt,
         ...(request.label === undefined ? {} : { label: request.label }),
+        ...(request.readOnly ? { readOnly: true } : {}),
       },
     });
     return { ok: true, value: session };
   }
 
   sendToSession(sessionId: string, text: string): RegistryResult<SessionRecord> {
+    const target = this.#live(sessionId);
+    if (!target.ok) {
+      return target;
+    }
+    target.value.worker.send({ type: "session.send", body: { sessionId, text } });
+    target.value.session.status = "running";
+    return { ok: true, value: target.value.session };
+  }
+
+  abortSession(sessionId: string): RegistryResult<SessionRecord> {
+    const target = this.#live(sessionId);
+    if (!target.ok) {
+      return target;
+    }
+    target.value.worker.send({ type: "session.abort", body: { sessionId } });
+    return { ok: true, value: target.value.session };
+  }
+
+  #live(sessionId: string): RegistryResult<{ session: SessionRecord; worker: WorkerRecord }> {
     const session = this.sessions.get(sessionId);
     if (!session) {
       return { ok: false, error: `unknown session ${sessionId}` };
@@ -138,9 +159,7 @@ export class Registry {
     if (session.status === "exited" || session.status === "failed") {
       return { ok: false, error: `session ${sessionId} is ${session.status}` };
     }
-    worker.send({ type: "session.send", body: { sessionId, text } });
-    session.status = "running";
-    return { ok: true, value: session };
+    return { ok: true, value: { session, worker } };
   }
 
   describe(): string {

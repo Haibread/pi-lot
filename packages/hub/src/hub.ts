@@ -1,4 +1,4 @@
-import type { ClientOutput, WorkerEvent } from "@pi-lot/protocol";
+import type { ApprovalAnswer, ApprovalRequest, ClientOutput, WorkerEvent } from "@pi-lot/protocol";
 import type { Agent } from "./agent.ts";
 import { log } from "./log.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
@@ -11,6 +11,11 @@ export interface ClientHandle {
 interface Turn {
   client: ClientHandle;
   text: string;
+}
+
+interface PendingApproval {
+  request: ApprovalRequest;
+  worker: string;
 }
 
 export function untrusted(source: string, text: string): string {
@@ -30,6 +35,7 @@ export class Hub {
   #queue: Turn[] = [];
   #busy = false;
   #pending: string[] = [];
+  #approvals = new Map<string, PendingApproval>();
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
 
@@ -40,6 +46,9 @@ export class Hub {
 
   addClient(client: ClientHandle): void {
     this.#clients.set(client.id, client);
+    for (const { request, worker } of this.#approvals.values()) {
+      client.send({ type: "approval", approval: { ...request, workstation: worker } });
+    }
   }
 
   removeClient(id: string): void {
@@ -60,7 +69,45 @@ export class Hub {
     return this.#idle;
   }
 
+  // Approval answers go from the client straight to the workstation: the hub's LLM never
+  // sees them and has no tool that could produce one.
+  answerApproval(client: ClientHandle, answer: ApprovalAnswer): void {
+    const pending = this.#approvals.get(answer.requestId);
+    if (!pending) {
+      client.send({ type: "error", text: `Approval ${answer.requestId} is no longer pending.` });
+      return;
+    }
+    if (pending.request.commandHash !== answer.commandHash) {
+      log.warning("approval.answer.hash_mismatch", { requestId: answer.requestId });
+      client.send({
+        type: "error",
+        text: `Approval ${answer.requestId} does not match its command.`,
+      });
+      return;
+    }
+    const worker = this.registry.workers.get(pending.worker);
+    if (!worker?.online) {
+      client.send({ type: "error", text: `${pending.worker} is offline; the approval waits.` });
+      return;
+    }
+    worker.send({ type: "approval.answer", body: answer });
+    log.info("approval.answer.sent", {
+      requestId: answer.requestId,
+      worker: pending.worker,
+      decision: answer.decision,
+      scope: answer.scope,
+    });
+  }
+
   workerEvent(worker: string, event: WorkerEvent): void {
+    if (event.type === "approval.requested") {
+      this.#approvalRequested(worker, event.body);
+      return;
+    }
+    if (event.type === "approval.resolved") {
+      this.#approvalResolved(worker, event.body);
+      return;
+    }
     const session = this.registry.apply(worker, event);
     if (!session) {
       log.debug("worker.event.unmatched", { worker, type: event.type });
@@ -80,6 +127,43 @@ export class Hub {
     }
   }
 
+  #approvalRequested(worker: string, request: ApprovalRequest): void {
+    this.#approvals.set(request.requestId, { request, worker });
+    this.#broadcast({ type: "approval", approval: { ...request, workstation: worker } });
+    this.#notify(
+      `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`,
+    );
+  }
+
+  #approvalResolved(worker: string, body: WorkerEvent<"approval.resolved">["body"]): void {
+    const pending = this.#approvals.get(body.requestId);
+    if (!pending || pending.worker !== worker) {
+      return;
+    }
+    this.#approvals.delete(body.requestId);
+    this.#broadcast({
+      type: "approval.resolved",
+      requestId: body.requestId,
+      outcome: body.outcome,
+    });
+  }
+
+  #broadcast(output: ClientOutput): void {
+    for (const client of this.#clients.values()) {
+      client.send(output);
+    }
+  }
+
+  #describeApprovals(): string {
+    const lines = [...this.#approvals.values()].map(
+      ({ request, worker }) =>
+        `- ${request.requestId} for ${request.sessionId} on ${worker}: ${request.rule.description}`,
+    );
+    return ["Approvals waiting for the user:", ...(lines.length > 0 ? lines : ["- none"])].join(
+      "\n",
+    );
+  }
+
   #notify(text: string): void {
     const last = this.#lastActive ? this.#clients.get(this.#lastActive) : undefined;
     const targets = last ? [last] : [...this.#clients.values()];
@@ -90,7 +174,7 @@ export class Hub {
   }
 
   #compose(text: string): string {
-    const parts = [`<state>\n${this.registry.describe()}\n</state>`];
+    const parts = [`<state>\n${this.registry.describe()}\n${this.#describeApprovals()}\n</state>`];
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
