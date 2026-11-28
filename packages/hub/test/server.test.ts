@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ClientOutput } from "@pi-lot/protocol";
+import type { ClientOutput, WorkerEvent } from "@pi-lot/protocol";
 import { loadIdentity, Worker } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
@@ -30,7 +30,7 @@ function freePort(): number {
 }
 
 async function startHub() {
-  const registry = new Registry(sequentialIds());
+  const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
   const hub = new Hub({ registry, agent: scripted.agent });
   const port = freePort();
@@ -38,18 +38,25 @@ async function startHub() {
   const store = new Store(":memory:");
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
-  const server = startServer({
-    hub,
-    auth,
-    host: "127.0.0.1",
-    port,
-    publicOrigin: origin,
-    workstations,
-  });
+  const serve = () =>
+    startServer({
+      hub,
+      auth,
+      host: "127.0.0.1",
+      port,
+      publicOrigin: origin,
+      workstations,
+      link: store.link,
+    });
+  let server = serve();
   cleanups.push(() => {
     server.stop(true);
     store.close();
   });
+  const stopServer = () => server.stop(true);
+  const restartServer = () => {
+    server = serve();
+  };
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(new URL(path, server.url), {
       method: "POST",
@@ -80,28 +87,33 @@ async function startHub() {
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
     const identity = loadIdentity(stateDir);
     const name = options.name ?? "dev-1";
-    const worker = new Worker(
-      {
-        hubUrl: `ws://127.0.0.1:${port}/worker`,
-        name,
-        allowedDirs: [repo],
-        piBin: FAKE_PI,
-        worktreeDir: join(repo, ".worktrees"),
-        stateDir,
-        logLevel: "info",
-        logFormat: "text",
-      },
-      "1.7.0",
-      identity,
-    );
-    worker.start();
-    cleanups.push(() => worker.stop());
+    const launch = () => {
+      const launched = new Worker(
+        {
+          hubUrl: `ws://127.0.0.1:${port}/worker`,
+          name,
+          allowedDirs: [repo],
+          piBin: FAKE_PI,
+          worktreeDir: join(repo, ".worktrees"),
+          stateDir,
+          drainTimeoutSeconds: 5,
+          logLevel: "info",
+          logFormat: "text",
+        },
+        "1.7.0",
+        identity,
+      );
+      launched.start();
+      cleanups.push(() => launched.stop());
+      return launched;
+    };
+    const worker = launch();
     await until(() => workstations.list().some((w) => w.publicKey === identity.publicKey));
     if (options.approve !== false) {
       workstations.decide(identity.publicKey, "approve");
       await until(() => registry.workers.get(name)?.online === true, 10_000);
     }
-    return { worker, identity };
+    return { worker, identity, relaunch: launch };
   };
   return {
     registry,
@@ -114,6 +126,8 @@ async function startHub() {
     connect,
     workstations,
     startWorker,
+    stopServer,
+    restartServer,
     ...scripted,
   };
 }
@@ -249,6 +263,7 @@ describe("hub server", () => {
             allowedDirs: [],
             piVersion: "1.7.0",
             sessions: [],
+            lastReceived: 0,
           },
         }),
       );
@@ -353,4 +368,58 @@ describe("hub server", () => {
       outcome: "approved",
     });
   });
+
+  test("an event a workstation sends while the hub is down arrives once the hub is back", async () => {
+    const { hub, registry, startWorker, stopServer, restartServer } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { worker } = await startWorker(repo);
+    const seen: WorkerEvent[] = [];
+    const original = hub.workerEvent.bind(hub);
+    hub.workerEvent = (name, event) => {
+      seen.push(event);
+      original(name, event);
+    };
+
+    stopServer();
+    await until(() => registry.workers.get("dev-1")?.online === false);
+    expect(
+      worker.connection.send({
+        type: "session.error",
+        body: { sessionId: "s-x", message: "sent while the hub was down" },
+      }),
+    ).toBe(true);
+    restartServer();
+    await until(() => seen.length > 0, 15_000);
+    await Bun.sleep(200);
+    expect(seen).toEqual([
+      { type: "session.error", body: { sessionId: "s-x", message: "sent while the hub was down" } },
+    ]);
+  }, 20_000);
+
+  test("a command queued for an offline workstation reaches it when it reconnects", async () => {
+    const { hub, registry, startWorker } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const { worker, relaunch } = await startWorker(repo);
+    const seen: WorkerEvent[] = [];
+    const original = hub.workerEvent.bind(hub);
+    hub.workerEvent = (name, event) => {
+      seen.push(event);
+      original(name, event);
+    };
+
+    await worker.stop();
+    await until(() => registry.workers.get("dev-1")?.online === false);
+    const sendToDev1 = registry.workers.get("dev-1")?.send;
+    expect(
+      sendToDev1?.({
+        type: "session.create",
+        body: { sessionId: "s-q", cwd: repo, prompt: "queued while offline", readOnly: true },
+      }),
+    ).toBe(true);
+    relaunch();
+    await until(() => seen.some((e) => e.type === "session.finished"), 15_000);
+    expect(seen.map((e) => e.type)).toEqual(["session.started", "session.finished"]);
+  }, 20_000);
 });

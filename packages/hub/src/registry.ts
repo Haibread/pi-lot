@@ -1,14 +1,20 @@
 import { isAbsolute, normalize, relative } from "node:path";
 import type { HubCommand, SessionSummary, WorkerEvent } from "@pi-lot/protocol";
 
-export type HubSessionStatus = "starting" | SessionSummary["status"] | "failed";
+export type HubSessionStatus =
+  | "starting"
+  | SessionSummary["status"]
+  | "failed"
+  | "interrupted"
+  | "lost";
 
 export interface WorkerRecord {
   name: string;
   allowedDirs: string[];
   piVersion: string;
   online: boolean;
-  send: (command: HubCommand) => void;
+  // False when the workstation's queue is full and the command was not accepted.
+  send: (command: HubCommand) => boolean;
 }
 
 export interface SessionRecord {
@@ -17,9 +23,17 @@ export interface SessionRecord {
   cwd: string;
   label: string | undefined;
   status: HubSessionStatus;
+  cost: number;
+}
+
+export interface SessionPersistence {
+  load(): SessionRecord[];
+  save(session: SessionRecord): void;
 }
 
 export type RegistryResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+const ENDED: ReadonlySet<HubSessionStatus> = new Set(["exited", "failed", "lost"]);
 
 function within(dir: string, root: string): boolean {
   const rel = relative(normalize(root), normalize(dir));
@@ -30,18 +44,25 @@ export class Registry {
   readonly workers = new Map<string, WorkerRecord>();
   readonly sessions = new Map<string, SessionRecord>();
   #newId: () => string;
+  #persistence: SessionPersistence | undefined;
 
-  constructor(newId: () => string = () => `s-${crypto.randomUUID().slice(0, 8)}`) {
-    this.#newId = newId;
+  constructor(options: { newId?: () => string; persistence?: SessionPersistence } = {}) {
+    this.#newId = options.newId ?? (() => `s-${crypto.randomUUID().slice(0, 8)}`);
+    this.#persistence = options.persistence;
+    for (const session of this.#persistence?.load() ?? []) {
+      this.sessions.set(session.sessionId, session);
+    }
   }
 
+  // The workstation is the source of truth for its sessions: it reports them on every
+  // connection. A session the hub knew there and the workstation no longer reports is lost.
   connectWorker(
     hello: Pick<
       WorkerEvent<"worker.hello">["body"],
       "name" | "allowedDirs" | "piVersion" | "sessions"
     >,
     send: WorkerRecord["send"],
-  ): void {
+  ): SessionRecord[] {
     this.workers.set(hello.name, {
       name: hello.name,
       allowedDirs: hello.allowedDirs,
@@ -49,16 +70,33 @@ export class Registry {
       online: true,
       send,
     });
-    for (const session of hello.sessions) {
-      const known = this.sessions.get(session.sessionId);
-      this.sessions.set(session.sessionId, {
-        sessionId: session.sessionId,
+    const reported = new Set<string>();
+    for (const summary of hello.sessions) {
+      reported.add(summary.sessionId);
+      const known = this.sessions.get(summary.sessionId);
+      this.#save({
+        sessionId: summary.sessionId,
         worker: hello.name,
-        cwd: session.cwd,
+        cwd: summary.cwd,
         label: known?.label,
-        status: session.status,
+        status: summary.status,
+        cost: known?.cost ?? 0,
       });
     }
+    const lost: SessionRecord[] = [];
+    for (const session of this.sessions.values()) {
+      if (
+        session.worker === hello.name &&
+        !reported.has(session.sessionId) &&
+        session.status !== "starting" &&
+        !ENDED.has(session.status)
+      ) {
+        session.status = "lost";
+        this.#save(session);
+        lost.push(session);
+      }
+    }
+    return lost;
   }
 
   disconnectWorker(name: string): void {
@@ -69,7 +107,7 @@ export class Registry {
   }
 
   apply(worker: string, event: WorkerEvent): SessionRecord | undefined {
-    if (event.type === "worker.hello") {
+    if (!("sessionId" in event.body)) {
       return undefined;
     }
     const session = this.sessions.get(event.body.sessionId);
@@ -83,13 +121,22 @@ export class Registry {
         break;
       case "session.finished":
         session.status = "idle";
+        if (event.body.cost !== undefined) {
+          session.cost = event.body.cost;
+        }
+        break;
+      case "session.interrupted":
+        session.status = "interrupted";
         break;
       case "session.error":
         if (session.status === "starting") {
           session.status = "failed";
         }
         break;
+      default:
+        return session;
     }
+    this.#save(session);
     return session;
   }
 
@@ -119,9 +166,9 @@ export class Registry {
       cwd: request.cwd,
       label: request.label,
       status: "starting",
+      cost: 0,
     };
-    this.sessions.set(session.sessionId, session);
-    worker.send({
+    const accepted = worker.send({
       type: "session.create",
       body: {
         sessionId: session.sessionId,
@@ -131,6 +178,10 @@ export class Registry {
         ...(request.readOnly ? { readOnly: true } : {}),
       },
     });
+    if (!accepted) {
+      return { ok: false, error: `the queue to ${worker.name} is full` };
+    }
+    this.#save(session);
     return { ok: true, value: session };
   }
 
@@ -139,8 +190,11 @@ export class Registry {
     if (!target.ok) {
       return target;
     }
-    target.value.worker.send({ type: "session.send", body: { sessionId, text } });
+    if (!target.value.worker.send({ type: "session.send", body: { sessionId, text } })) {
+      return { ok: false, error: `the queue to ${target.value.worker.name} is full` };
+    }
     target.value.session.status = "running";
+    this.#save(target.value.session);
     return { ok: true, value: target.value.session };
   }
 
@@ -149,8 +203,15 @@ export class Registry {
     if (!target.ok) {
       return target;
     }
-    target.value.worker.send({ type: "session.abort", body: { sessionId } });
+    if (!target.value.worker.send({ type: "session.abort", body: { sessionId } })) {
+      return { ok: false, error: `the queue to ${target.value.worker.name} is full` };
+    }
     return { ok: true, value: target.value.session };
+  }
+
+  #save(session: SessionRecord): void {
+    this.sessions.set(session.sessionId, session);
+    this.#persistence?.save(session);
   }
 
   #live(sessionId: string): RegistryResult<{ session: SessionRecord; worker: WorkerRecord }> {
@@ -162,7 +223,7 @@ export class Registry {
     if (!worker?.online) {
       return { ok: false, error: `workstation ${session.worker} is offline` };
     }
-    if (session.status === "exited" || session.status === "failed") {
+    if (ENDED.has(session.status)) {
       return { ok: false, error: `session ${sessionId} is ${session.status}` };
     }
     return { ok: true, value: { session, worker } };
@@ -173,10 +234,12 @@ export class Registry {
       (w) =>
         `- ${w.name} (${w.online ? "online" : "offline"}, pi ${w.piVersion}) allows ${w.allowedDirs.join(", ")}`,
     );
-    const sessions = [...this.sessions.values()].map(
-      (s) =>
-        `- ${s.sessionId} on ${s.worker} in ${s.cwd} [${s.status}]${s.label ? ` "${s.label}"` : ""}`,
-    );
+    const sessions = [...this.sessions.values()]
+      .filter((s) => s.status !== "exited" && s.status !== "failed")
+      .map(
+        (s) =>
+          `- ${s.sessionId} on ${s.worker} in ${s.cwd} [${s.status}, $${s.cost.toFixed(2)}]${s.label ? ` "${s.label}"` : ""}`,
+      );
     return [
       "Workstations:",
       ...(workers.length > 0 ? workers : ["- none connected"]),

@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { LinkStore } from "@pi-lot/protocol/link";
+import type { SessionPersistence, SessionRecord } from "./registry.ts";
 
 export type WorkstationStatus = "pending" | "approved" | "revoked";
 
@@ -41,11 +43,21 @@ const MIGRATIONS = [
      created_at INTEGER NOT NULL,
      decided_at INTEGER
    );`,
+  `CREATE TABLE sessions (
+     session_id TEXT PRIMARY KEY,
+     worker TEXT NOT NULL,
+     cwd TEXT NOT NULL,
+     label TEXT,
+     status TEXT NOT NULL,
+     cost REAL NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store {
+export class Store implements SessionPersistence {
   readonly #db: Database;
+  readonly link: LinkStore;
 
   constructor(path: string) {
     if (path !== ":memory:") {
@@ -54,6 +66,51 @@ export class Store {
     this.#db = new Database(path, { create: true, strict: true });
     this.#db.run("PRAGMA journal_mode = WAL");
     this.#migrate();
+    this.link = new LinkStore(this.#db);
+  }
+
+  load(): SessionRecord[] {
+    return this.#db
+      .query<
+        {
+          session_id: string;
+          worker: string;
+          cwd: string;
+          label: string | null;
+          status: SessionRecord["status"];
+          cost: number;
+        },
+        []
+      >("SELECT session_id, worker, cwd, label, status, cost FROM sessions ORDER BY updated_at")
+      .all()
+      .map((row) => ({
+        sessionId: row.session_id,
+        worker: row.worker,
+        cwd: row.cwd,
+        label: row.label ?? undefined,
+        status: row.status,
+        cost: row.cost,
+      }));
+  }
+
+  save(session: SessionRecord): void {
+    this.#db
+      .query(
+        `INSERT INTO sessions (session_id, worker, cwd, label, status, cost, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (session_id) DO UPDATE SET
+           worker = excluded.worker, cwd = excluded.cwd, label = excluded.label,
+           status = excluded.status, cost = excluded.cost, updated_at = excluded.updated_at`,
+      )
+      .run(
+        session.sessionId,
+        session.worker,
+        session.cwd,
+        session.label ?? null,
+        session.status,
+        session.cost,
+        Date.now(),
+      );
   }
 
   close(): void {

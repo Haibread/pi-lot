@@ -1,4 +1,5 @@
-import { type HubCommand, Outbox, parseHubCommand, type WorkerEvent } from "@pi-lot/protocol";
+import { type HubCommand, parseHubCommand, type WorkerEvent } from "@pi-lot/protocol";
+import { CONTROL_TYPES, type DurableQueue, encodeEnvelope } from "@pi-lot/protocol/link";
 import { log } from "./log.ts";
 
 export const CLOSE_REVOKED = 4403;
@@ -6,22 +7,27 @@ export const CLOSE_REVOKED = 4403;
 export interface HubConnectionOptions {
   url: string;
   code: string;
-  hello: (nonce: string) => WorkerEvent<"worker.hello">;
-  onCommand: (command: HubCommand) => void;
+  queue: DurableQueue;
+  hello: (nonce: string, lastReceived: number) => WorkerEvent<"worker.hello">;
+  onCommand: (command: HubCommand) => Promise<void> | void;
   onWelcome?: () => void;
 }
 
 const MIN_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 
+// The worker's end of the link. Events go through a durable queue: written before they are
+// sent, resent after a reconnect until the hub acknowledges them. Commands from the hub are
+// handled one at a time, recorded, then acknowledged; a command seen before is acknowledged
+// again and not handled twice.
 export class HubConnection {
   #options: HubConnectionOptions;
   #socket: WebSocket | null = null;
-  #outbox = new Outbox();
   #backoff = MIN_BACKOFF_MS;
   #reconnect: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
   #welcomed = false;
+  #inbound: Promise<void> = Promise.resolve();
 
   constructor(options: HubConnectionOptions) {
     this.#options = options;
@@ -44,18 +50,26 @@ export class HubConnection {
     this.#socket?.close(1000, "worker shutting down");
   }
 
-  send(event: WorkerEvent): void {
-    const socket = this.#socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN || !this.#welcomed) {
-      log.warning("hub.send.dropped", { type: event.type, reason: "not connected" });
-      return;
-    }
-    this.#write(socket, event);
+  idle(): Promise<void> {
+    return this.#inbound;
   }
 
-  #write(socket: WebSocket, event: WorkerEvent): void {
-    socket.send(this.#outbox.encode(event));
-    log.debug("hub.send", { type: event.type });
+  // Queues the event and sends it now when the hub is reachable. False when the queue is full.
+  send(event: WorkerEvent): boolean {
+    const queued = this.#options.queue.enqueue(event.type, event.body);
+    if (!queued.ok) {
+      log.error("hub.queue_full", { type: event.type, size: this.#options.queue.size() });
+      return false;
+    }
+    if (this.#socket && this.#welcomed) {
+      this.#socket.send(queued.envelope);
+    }
+    log.debug("hub.send", { type: event.type, seq: queued.seq, sent: this.#welcomed });
+    return true;
+  }
+
+  #control(socket: WebSocket, event: WorkerEvent): void {
+    socket.send(encodeEnvelope(event.type, event.body));
   }
 
   #connect(): void {
@@ -63,9 +77,6 @@ export class HubConnection {
     const socket = new WebSocket(this.#options.url);
     this.#socket = socket;
     this.#welcomed = false;
-    socket.addEventListener("open", () => {
-      this.#outbox = new Outbox();
-    });
     socket.addEventListener("message", (message) => {
       const parsed = parseHubCommand(String(message.data));
       if (!parsed.ok) {
@@ -75,7 +86,8 @@ export class HubConnection {
       const command = parsed.message;
       log.debug("hub.command", { id: parsed.id, seq: parsed.seq, type: command.type });
       if (command.type === "hub.challenge") {
-        this.#write(socket, this.#options.hello(command.body.nonce));
+        const lastReceived = this.#options.queue.lastReceived();
+        this.#control(socket, this.#options.hello(command.body.nonce, lastReceived));
         return;
       }
       if (command.type === "hub.pending") {
@@ -86,17 +98,21 @@ export class HubConnection {
         return;
       }
       if (command.type === "hub.welcome") {
-        this.#welcomed = true;
-        this.#backoff = MIN_BACKOFF_MS;
-        log.info("hub.connected", { url: this.#options.url, name: command.body.name });
-        this.#options.onWelcome?.();
+        this.#welcome(socket, command.body);
         return;
       }
       if (!this.#welcomed) {
         log.warning("hub.command.before_welcome", { type: command.type });
         return;
       }
-      this.#options.onCommand(command);
+      if (command.type === "link.ack") {
+        this.#options.queue.ack(command.body.seq);
+        return;
+      }
+      if (!CONTROL_TYPES.has(command.type)) {
+        const seq = parsed.seq;
+        this.#inbound = this.#inbound.then(() => this.#handle(socket, seq, command));
+      }
     });
     socket.addEventListener("close", (event) => {
       this.#socket = null;
@@ -120,5 +136,35 @@ export class HubConnection {
       }
       this.#reconnect = setTimeout(() => this.#connect(), delay);
     });
+  }
+
+  #welcome(socket: WebSocket, body: { name: string; lastReceived: number }): void {
+    const { queue } = this.#options;
+    queue.ack(body.lastReceived);
+    this.#welcomed = true;
+    this.#backoff = MIN_BACKOFF_MS;
+    const resend = queue.unacknowledged();
+    for (const envelope of resend) {
+      socket.send(envelope);
+    }
+    log.info("hub.connected", { url: this.#options.url, name: body.name, resent: resend.length });
+    this.#options.onWelcome?.();
+  }
+
+  async #handle(socket: WebSocket, seq: number, command: HubCommand): Promise<void> {
+    const { queue } = this.#options;
+    if (queue.isNew(seq)) {
+      try {
+        await this.#options.onCommand(command);
+      } catch (error) {
+        log.error("command.failed", { type: command.type, seq, error });
+      }
+      queue.markReceived(seq);
+    } else {
+      log.debug("hub.command.duplicate", { seq, type: command.type });
+    }
+    if (socket.readyState === WebSocket.OPEN) {
+      this.#control(socket, { type: "link.ack", body: { seq } });
+    }
   }
 }

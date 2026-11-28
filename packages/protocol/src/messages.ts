@@ -53,6 +53,10 @@ export const HubCommands = {
   }),
   "hub.welcome": z.object({
     name: z.string().min(1),
+    lastReceived: z.number().int().nonnegative(),
+  }),
+  "link.ack": z.object({
+    seq: z.number().int().positive(),
   }),
   "session.create": z.object({
     sessionId: z.string().min(1),
@@ -84,6 +88,10 @@ export const WorkerEvents = {
     allowedDirs: z.array(z.string().min(1)),
     piVersion: z.string().min(1),
     sessions: z.array(SessionSummary),
+    lastReceived: z.number().int().nonnegative(),
+  }),
+  "link.ack": z.object({
+    seq: z.number().int().positive(),
   }),
   "session.started": z.object({
     sessionId: z.string().min(1),
@@ -92,6 +100,11 @@ export const WorkerEvents = {
   "session.finished": z.object({
     sessionId: z.string().min(1),
     excerpt: z.string(),
+    cost: z.number().nonnegative().optional(),
+  }),
+  "session.interrupted": z.object({
+    sessionId: z.string().min(1),
+    reason: z.string(),
   }),
   "session.error": z.object({
     sessionId: z.string().min(1),

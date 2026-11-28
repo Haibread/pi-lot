@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HubCommand } from "@pi-lot/protocol";
 import { Approvals } from "./approvals.ts";
@@ -7,6 +8,7 @@ import type { Identity } from "./identity.ts";
 import { log } from "./log.ts";
 import { DEV_DEFAULT_POLICY } from "./policy.ts";
 import { Sessions } from "./sessions.ts";
+import { WorkerStore } from "./store.ts";
 import { currentBranch } from "./worktrees.ts";
 
 export const EXTENSION_PATH = fileURLToPath(import.meta.resolve("@pi-lot/extension"));
@@ -21,11 +23,34 @@ export async function piVersion(bin: string): Promise<string> {
 }
 
 export class Worker {
+  readonly store: WorkerStore;
   readonly approvals: Approvals;
   readonly sessions: Sessions;
   readonly connection: HubConnection;
+  readonly #drainTimeoutMs: number;
+  #stopped = false;
 
   constructor(config: WorkerConfig, version: string, identity: Identity) {
+    this.#drainTimeoutMs = config.drainTimeoutSeconds * 1000;
+    this.store = new WorkerStore(join(config.stateDir, "worker.db"));
+    this.connection = new HubConnection({
+      url: config.hubUrl,
+      code: identity.code,
+      queue: this.store.link.queue("hub"),
+      hello: (nonce, lastReceived) => ({
+        type: "worker.hello",
+        body: {
+          name: config.name,
+          publicKey: identity.publicKey,
+          signature: identity.signHello(nonce, config.name),
+          allowedDirs: config.allowedDirs,
+          piVersion: version,
+          sessions: this.sessions.list(),
+          lastReceived,
+        },
+      }),
+      onCommand: (command) => this.#handle(command),
+    });
     this.approvals = new Approvals({
       policy: DEV_DEFAULT_POLICY,
       currentBranch,
@@ -37,23 +62,8 @@ export class Worker {
       worktreeRoot: config.worktreeDir,
       extensionPath: EXTENSION_PATH,
       approvals: this.approvals,
+      store: this.store,
       emit: (event) => this.connection.send(event),
-    });
-    this.connection = new HubConnection({
-      url: config.hubUrl,
-      code: identity.code,
-      hello: (nonce) => ({
-        type: "worker.hello",
-        body: {
-          name: config.name,
-          publicKey: identity.publicKey,
-          signature: identity.signHello(nonce, config.name),
-          allowedDirs: config.allowedDirs,
-          piVersion: version,
-          sessions: this.sessions.list(),
-        },
-      }),
-      onCommand: (command) => void this.#handle(command),
     });
   }
 
@@ -62,30 +72,41 @@ export class Worker {
     this.connection.start();
   }
 
+  // Lets running turns finish (refusing new work meanwhile), then stops. Turns still
+  // running at the deadline are reported interrupted before the link closes.
+  async drainAndStop(): Promise<void> {
+    await this.sessions.drain(this.#drainTimeoutMs);
+    await this.stop();
+  }
+
   async stop(): Promise<void> {
-    this.connection.stop();
+    if (this.#stopped) {
+      return;
+    }
+    this.#stopped = true;
     await this.sessions.stopAll();
+    await Bun.sleep(50);
+    this.connection.stop();
     await this.approvals.stop();
+    this.store.close();
   }
 
   async #handle(command: HubCommand): Promise<void> {
-    try {
-      switch (command.type) {
-        case "session.create":
-          await this.sessions.create(command.body);
-          break;
-        case "session.send":
-          await this.sessions.send(command.body);
-          break;
-        case "session.abort":
-          await this.sessions.abort(command.body);
-          break;
-        case "approval.answer":
-          this.approvals.answer(command.body);
-          break;
-      }
-    } catch (error) {
-      log.error("command.failed", { type: command.type, error });
+    switch (command.type) {
+      case "session.create":
+        await this.sessions.create(command.body);
+        break;
+      case "session.send":
+        await this.sessions.send(command.body);
+        break;
+      case "session.abort":
+        await this.sessions.abort(command.body);
+        break;
+      case "approval.answer":
+        this.approvals.answer(command.body);
+        break;
+      default:
+        log.debug("command.ignored", { type: command.type });
     }
   }
 }

@@ -3,10 +3,10 @@ import {
   ClientInput,
   type ClientOutput,
   type HubCommand,
-  Outbox,
   parseWorkerEvent,
   type WorkerEvent,
 } from "@pi-lot/protocol";
+import { CONTROL_TYPES, encodeEnvelope, type LinkStore } from "@pi-lot/protocol/link";
 import index from "@pi-lot/web/index.html";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Server, ServerWebSocket } from "bun";
@@ -27,8 +27,8 @@ type SocketData =
       id: string;
       nonce: string;
       name: string | null;
+      publicKey: string | null;
       pending: Hello | null;
-      outbox: Outbox;
     }
   | { kind: "client"; id: string };
 
@@ -39,6 +39,7 @@ export interface ServerOptions {
   port: number;
   publicOrigin: string;
   workstations: Workstations;
+  link: LinkStore;
   development?: boolean;
 }
 
@@ -64,11 +65,20 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   // Connections from keys waiting for approval stay open, so an approval lets them in at once.
   const pendingSockets = new Map<string, ServerWebSocket<SocketData>>();
 
-  const { auth, publicOrigin, workstations } = options;
-  const workerSend = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
-    if (socket.data.kind === "worker") {
-      socket.send(socket.data.outbox.encode(command));
+  const { auth, publicOrigin, workstations, link } = options;
+  const control = (socket: ServerWebSocket<SocketData>, command: HubCommand) => {
+    socket.send(encodeEnvelope(command.type, command.body));
+  };
+  // Commands to a workstation go through its durable queue, keyed by its key so a rename
+  // keeps the queue; they are sent now when it is connected, and resent on its next welcome.
+  const reliableSender = (name: string, publicKey: string) => (command: HubCommand) => {
+    const queued = link.queue(publicKey).enqueue(command.type, command.body);
+    if (!queued.ok) {
+      log.error("worker.queue_full", { worker: name, type: command.type });
+      return false;
     }
+    workerSockets.get(name)?.send(queued.envelope);
+    return true;
   };
   const workstationsOutput = (): ClientOutput => ({
     type: "workstations",
@@ -91,19 +101,35 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     }
     const previous = workerSockets.get(name);
     if (previous && previous !== socket) {
+      workerSockets.delete(name);
       previous.close(4000, "replaced by a newer connection");
     }
     socket.data.name = name;
+    socket.data.publicKey = hello.publicKey;
     socket.data.pending = null;
     pendingSockets.delete(hello.publicKey);
     workerSockets.set(name, socket);
-    hub.registry.connectWorker({ ...hello, name }, (command) => workerSend(socket, command));
-    workerSend(socket, { type: "hub.welcome", body: { name } });
+    const queue = link.queue(hello.publicKey);
+    queue.ack(hello.lastReceived);
+    const lost = hub.registry.connectWorker(
+      { ...hello, name },
+      reliableSender(name, hello.publicKey),
+    );
+    control(socket, { type: "hub.welcome", body: { name, lastReceived: queue.lastReceived() } });
+    const resend = queue.unacknowledged();
+    for (const envelope of resend) {
+      socket.send(envelope);
+    }
+    for (const session of lost) {
+      hub.announce(`Session ${session.sessionId} on ${name} is lost: ${name} no longer has it.`);
+    }
     announceWorkstations();
     log.info("worker.connected", {
       worker: name,
       piVersion: hello.piVersion,
       sessions: hello.sessions.length,
+      resent: resend.length,
+      lost: lost.length,
     });
   };
   const sendClient = (socket: ServerWebSocket<SocketData>, output: ClientOutput) => {
@@ -204,8 +230,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           id: crypto.randomUUID(),
           nonce: randomBytes(32).toString("base64url"),
           name: null,
+          publicKey: null,
           pending: null,
-          outbox: new Outbox(),
         };
         return server.upgrade(request, { data })
           ? undefined
@@ -233,7 +259,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     websocket: {
       open(socket) {
         if (socket.data.kind === "worker") {
-          workerSend(socket, { type: "hub.challenge", body: { nonce: socket.data.nonce } });
+          control(socket, { type: "hub.challenge", body: { nonce: socket.data.nonce } });
           return;
         }
         const handle = {
@@ -279,6 +305,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         const parsed = parseWorkerEvent(raw);
         if (!parsed.ok) {
           log.warning("worker.event.invalid", { worker: data.name, error: parsed.error });
+          if (data.name === null && data.pending === null) {
+            socket.close(CLOSE_INVALID, "unreadable hello");
+          }
           return;
         }
         const event = parsed.message;
@@ -301,15 +330,23 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             pendingSockets.get(event.body.publicKey)?.close(4000, "replaced by a newer connection");
             data.pending = event.body;
             pendingSockets.set(event.body.publicKey, socket);
-            workerSend(socket, { type: "hub.pending", body: { code: verdict.code } });
+            control(socket, { type: "hub.pending", body: { code: verdict.code } });
             announceWorkstations();
             return;
           }
           acceptWorker(socket, verdict.workstation.name, event.body);
           return;
         }
-        if (data.name === null) {
+        if (data.name === null || data.publicKey === null) {
           log.warning("worker.event.before_hello", { type: event.type });
+          return;
+        }
+        const queue = link.queue(data.publicKey);
+        if (event.type === "link.ack") {
+          queue.ack(event.body.seq);
+          return;
+        }
+        if (CONTROL_TYPES.has(event.type)) {
           return;
         }
         log.debug("worker.event", {
@@ -318,7 +355,12 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           seq: parsed.seq,
           type: event.type,
         });
-        hub.workerEvent(data.name, event);
+        // Handled, then recorded, then acknowledged: a duplicate is acknowledged again only.
+        if (queue.isNew(parsed.seq)) {
+          hub.workerEvent(data.name, event);
+          queue.markReceived(parsed.seq);
+        }
+        control(socket, { type: "link.ack", body: { seq: parsed.seq } });
       },
       close(socket, code, reason) {
         const data = socket.data;
@@ -334,6 +376,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           workerSockets.delete(data.name);
           hub.registry.disconnectWorker(data.name);
           announceWorkstations();
+          if (code !== CLOSE_REVOKED) {
+            hub.announce(`${data.name} went offline.`);
+          }
           log.warning("worker.disconnected", { worker: data.name, code, reason });
         }
       },

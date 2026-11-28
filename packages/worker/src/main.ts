@@ -34,7 +34,7 @@ async function shutdown(signal: string): Promise<void> {
   }
   stopping = true;
   log.info("worker.stopping", { signal });
-  await worker.stop();
+  await worker.drainAndStop();
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
