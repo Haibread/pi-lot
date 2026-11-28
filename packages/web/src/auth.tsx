@@ -1,11 +1,21 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 
 export const AuthState = z.object({ registered: z.boolean(), authenticated: z.boolean() });
 export type AuthState = z.infer<typeof AuthState>;
 
 const ErrorBody = z.object({ error: z.string() });
+
+export const PasskeyView = z.object({
+  id: z.string().min(1),
+  createdAt: z.number(),
+  lastUsedAt: z.number().nullable(),
+  current: z.boolean(),
+});
+export type PasskeyView = z.infer<typeof PasskeyView>;
+
+const PROMPT_FAILED = "The passkey prompt was closed or failed. Try again.";
 
 export async function fetchAuthState(): Promise<AuthState> {
   return AuthState.parse(await (await fetch("/auth/state")).json());
@@ -29,19 +39,84 @@ export function setupTokenFromHash(hash: string): string | null {
   return match?.[1] ?? null;
 }
 
-export async function signOut(): Promise<void> {
-  await post("/auth/logout");
-}
-
-export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: () => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+// The address fragment, and a function to read it again after `history.replaceState`, which
+// fires no `hashchange`.
+export function useHash(): [string, () => void] {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const onHashChange = () => setHash(location.hash);
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+  return [hash, useCallback(() => setHash(location.hash), [])];
+}
+
+// A setup link opened while a passkey exists is a recovery link, shown even to a signed-in browser.
+export function recovering(state: AuthState, hash: string): boolean {
+  return state.registered && setupTokenFromHash(hash) !== null;
+}
+
+export async function signOut(): Promise<void> {
+  await post("/auth/logout");
+}
+
+export async function fetchPasskeys(): Promise<PasskeyView[]> {
+  const response = await fetch("/auth/passkeys");
+  if (!response.ok) {
+    throw new Error(await failure(response));
+  }
+  return z.array(PasskeyView).parse(await response.json());
+}
+
+// Runs the steps of a passkey change: null when it went through, else the error to show.
+async function attempt(steps: () => Promise<Response>): Promise<string | null> {
+  try {
+    const response = await steps();
+    return response.ok ? null : await failure(response);
+  } catch {
+    return PROMPT_FAILED;
+  }
+}
+
+// The hub accepts a change to its passkeys only from a session that has just used one.
+async function confirmWithPasskey(): Promise<Response> {
+  const options = await post("/auth/confirm/options");
+  if (!options.ok) {
+    return options;
+  }
+  const response = await startAuthentication({ optionsJSON: await options.json() });
+  return post("/auth/confirm", { response });
+}
+
+export function addPasskey(): Promise<string | null> {
+  return attempt(async () => {
+    const confirmed = await confirmWithPasskey();
+    if (!confirmed.ok) {
+      return confirmed;
+    }
+    const options = await post("/auth/passkeys/options");
+    if (!options.ok) {
+      return options;
+    }
+    const response = await startRegistration({ optionsJSON: await options.json() });
+    return post("/auth/passkeys", { response });
+  });
+}
+
+export function removePasskey(id: string): Promise<string | null> {
+  return attempt(async () => {
+    const confirmed = await confirmWithPasskey();
+    if (!confirmed.ok) {
+      return confirmed;
+    }
+    return fetch(`/auth/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
+  });
+}
+
+export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [hash] = useHash();
   const setupToken = setupTokenFromHash(hash);
 
   const run = async (steps: () => Promise<Response>) => {
@@ -56,7 +131,7 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
         setError(await failure(response));
       }
     } catch {
-      setError("The passkey prompt was closed or failed. Try again.");
+      setError(PROMPT_FAILED);
     } finally {
       setBusy(false);
     }
@@ -79,17 +154,49 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
       return post("/auth/login", { response });
     });
 
+  let title = "Sign in";
   let body: React.ReactNode;
-  if (state.registered) {
+  if (state.registered && setupToken) {
+    title = "Recover access";
+    body = (
+      <>
+        <p>
+          This link registers a new passkey for this hub. It signs out every browser; your other
+          passkeys stay registered, so remove the lost one under Machines.
+        </p>
+        <button
+          type="button"
+          className="button-primary"
+          disabled={busy}
+          onClick={() => register(setupToken)}
+        >
+          Register a new passkey
+        </button>
+        {state.authenticated ? (
+          <p className="sub2">
+            This browser is already signed in.{" "}
+            <a className="link" href="#overview">
+              Back to pi-lot
+            </a>
+          </p>
+        ) : null}
+      </>
+    );
+  } else if (state.registered) {
     body = (
       <>
         <p>Sign in with the passkey you registered for this hub.</p>
         <button type="button" className="button-primary" disabled={busy} onClick={login}>
           Sign in with a passkey
         </button>
+        <p className="sub2">
+          Lost every passkey? Run <span className="mono">pi-lot-hub recover</span> on the hub's
+          machine: it prints a one-time link.
+        </p>
       </>
     );
   } else if (setupToken) {
+    title = "Set up access";
     body = (
       <>
         <p>No passkey is registered yet. Register one now; it will be the only way in.</p>
@@ -104,6 +211,7 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
       </>
     );
   } else {
+    title = "Set up access";
     body = (
       <p>
         No passkey is registered yet. Open the setup link the hub printed in its log when it
@@ -114,7 +222,7 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
 
   return (
     <section className="sign-in" aria-labelledby="sign-in-title">
-      <h2 id="sign-in-title">{state.registered ? "Sign in" : "Set up access"}</h2>
+      <h2 id="sign-in-title">{title}</h2>
       {body}
       {error ? (
         <p className="sign-in-error" role="alert">

@@ -22,6 +22,7 @@ import {
   spend,
   workstationStatus,
 } from "./model.ts";
+import { PasskeysSection } from "./passkeys.tsx";
 import { href } from "./route.ts";
 import { Empty, SectionHead, StatusGlyph, Word } from "./ui.tsx";
 
@@ -292,6 +293,7 @@ export function MachinesView({
             </div>
           )}
         </section>
+        <PasskeysSection />
         <section className="sec" aria-labelledby="h-wss">
           <SectionHead id="h-wss" title="Sessions" count={sessions.length} />
           {sessions.length === 0 ? (

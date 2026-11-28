@@ -147,6 +147,14 @@ bun packages/hub/src/main.ts status
 
 prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, each workstation's grants, the session limits and the day's spend of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
 
+**Recovering access**
+
+```sh
+bun packages/hub/src/main.ts recover
+```
+
+asks the running hub, through the same `hub.sock`, for a one-time link valid fifteen minutes, and prints it. Open it and register a new passkey: every browser is signed out, the other passkeys stay registered, and you remove the lost one under **Machines**. Only an account that can open the socket on the hub's machine gets such a link.
+
 **Archive**
 
 ```yaml
@@ -201,7 +209,7 @@ Start a worker on a workstation:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on the passkey is the only way in.
+On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in, and the last one cannot be removed. When none is left, see [recovering access](#recovering-access).
 
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 

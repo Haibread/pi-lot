@@ -26,6 +26,11 @@ export interface StoredPasskey {
   transports: string[];
 }
 
+export interface PasskeyRecord extends StoredPasskey {
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 // An external-content FTS5 index over a table's `text`, kept in step by triggers. Accents are
 // folded, so "deploiement" finds "déploiement".
 function ftsIndex(table: string): string {
@@ -99,6 +104,11 @@ const MIGRATIONS = [
    ${ftsIndex("messages")}
    ${ftsIndex("results")}
    INSERT INTO messages_fts (messages_fts) VALUES ('rebuild');`,
+  // A session must name the passkey that opened it, for removing the passkey to end it: the
+  // sessions opened before cannot, so they end here and their browsers sign in again.
+  `ALTER TABLE passkeys ADD COLUMN last_used_at INTEGER;
+   ALTER TABLE web_sessions ADD COLUMN passkey_id TEXT;
+   DELETE FROM web_sessions;`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
@@ -280,10 +290,20 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
     }
   }
 
-  passkeys(): StoredPasskey[] {
+  passkeys(): PasskeyRecord[] {
     return this.#db
-      .query<{ id: string; public_key: Uint8Array; counter: number; transports: string }, []>(
-        "SELECT id, public_key, counter, transports FROM passkeys",
+      .query<
+        {
+          id: string;
+          public_key: Uint8Array;
+          counter: number;
+          transports: string;
+          created_at: number;
+          last_used_at: number | null;
+        },
+        []
+      >(
+        "SELECT id, public_key, counter, transports, created_at, last_used_at FROM passkeys ORDER BY created_at, rowid",
       )
       .all()
       .map((row) => ({
@@ -291,45 +311,64 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
         publicKey: new Uint8Array(row.public_key),
         counter: row.counter,
         transports: JSON.parse(row.transports) as string[],
+        createdAt: row.created_at,
+        lastUsedAt: row.last_used_at,
       }));
   }
 
-  addPasskey(passkey: StoredPasskey): void {
+  addPasskey(passkey: StoredPasskey, at = Date.now()): void {
     this.#db
       .query(
         "INSERT INTO passkeys (id, public_key, counter, transports, created_at) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(
-        passkey.id,
-        passkey.publicKey,
-        passkey.counter,
-        JSON.stringify(passkey.transports),
-        Date.now(),
-      );
+      .run(passkey.id, passkey.publicKey, passkey.counter, JSON.stringify(passkey.transports), at);
   }
 
-  updateCounter(id: string, counter: number): void {
-    this.#db.query("UPDATE passkeys SET counter = ? WHERE id = ?").run(counter, id);
+  passkeyUsed(id: string, counter: number, at: number): void {
+    this.#db
+      .query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?")
+      .run(counter, at, id);
   }
 
-  addWebSession(tokenHash: string, expiresAt: number): void {
+  // Removes the passkey and the web sessions it opened, unless it is the last one left.
+  removePasskey(id: string): "removed" | "last" | "unknown" {
+    return this.#db.transaction(() => {
+      const ids = this.#db.query<{ id: string }, []>("SELECT id FROM passkeys").all();
+      if (!ids.some((row) => row.id === id)) {
+        return "unknown" as const;
+      }
+      if (ids.length === 1) {
+        return "last" as const;
+      }
+      this.#db.query("DELETE FROM web_sessions WHERE passkey_id = ?").run(id);
+      this.#db.query("DELETE FROM passkeys WHERE id = ?").run(id);
+      return "removed" as const;
+    })();
+  }
+
+  addWebSession(tokenHash: string, expiresAt: number, passkeyId: string): void {
     this.#db.query("DELETE FROM web_sessions WHERE expires_at <= ?").run(Date.now());
     this.#db
-      .query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)")
-      .run(tokenHash, expiresAt);
+      .query("INSERT INTO web_sessions (token_hash, expires_at, passkey_id) VALUES (?, ?, ?)")
+      .run(tokenHash, expiresAt, passkeyId);
   }
 
-  webSessionValid(tokenHash: string): boolean {
+  // The passkey that opened a valid session, or undefined when it is unknown or expired.
+  webSession(tokenHash: string): { passkeyId: string } | undefined {
     const row = this.#db
-      .query<{ expires_at: number }, [string]>(
-        "SELECT expires_at FROM web_sessions WHERE token_hash = ?",
+      .query<{ expires_at: number; passkey_id: string }, [string]>(
+        "SELECT expires_at, passkey_id FROM web_sessions WHERE token_hash = ?",
       )
       .get(tokenHash);
-    return row !== null && row.expires_at > Date.now();
+    return row !== null && row.expires_at > Date.now() ? { passkeyId: row.passkey_id } : undefined;
   }
 
   removeWebSession(tokenHash: string): void {
     this.#db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  removeWebSessions(): void {
+    this.#db.run("DELETE FROM web_sessions");
   }
 
   workstations(): StoredWorkstation[] {

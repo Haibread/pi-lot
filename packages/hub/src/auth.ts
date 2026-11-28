@@ -10,12 +10,15 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
+import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { log } from "./log.ts";
-import type { Store } from "./store.ts";
+import type { Store, StoredPasskey } from "./store.ts";
 
 export const SESSION_COOKIE = "pi_lot_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+export const RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 export interface AuthOptions {
   store: Store;
@@ -31,6 +34,84 @@ interface Challenge {
 
 export type AuthResult = { ok: true; token: string } | { ok: false; error: string };
 
+export type Refusal = "signed-out" | "unconfirmed" | "invalid" | "last" | "unknown";
+export type ChangeResult = { ok: true } | { ok: false; reason: Refusal; error: string };
+
+export interface PasskeyView {
+  id: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  // Whether it opened the session asking.
+  current: boolean;
+}
+
+const SIGNED_OUT: ChangeResult = { ok: false, reason: "signed-out", error: "Sign in first." };
+const UNCONFIRMED: ChangeResult = {
+  ok: false,
+  reason: "unconfirmed",
+  error: "Confirm with a passkey first.",
+};
+
+// Anyone who reaches the hub can ask for a sign-in challenge: past this many, the oldest goes.
+const MAX_SIGN_IN_PROMPTS = 32;
+
+const SETUP_SLOT = "setup";
+const confirmSlot = (session: string) => `confirm:${session}`;
+const addSlot = (session: string) => `add:${session}`;
+
+// The challenge an assertion answers, read from its client data before verifying it, to find
+// which sign-in prompt it belongs to.
+function challengeOf(response: AuthenticationResponseJSON): string {
+  try {
+    const data: unknown = JSON.parse(isoBase64URL.toUTF8String(response.response.clientDataJSON));
+    return typeof data === "object" && data !== null && "challenge" in data
+      ? String(data.challenge)
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+// Challenges waiting for their answer, by slot; each is used once and only within its lifetime.
+// They all live as long, so insertion order is expiry order and pruning stops at the first one
+// still alive.
+export class Pending {
+  readonly #challenges = new Map<string, Challenge>();
+  readonly #now: () => number;
+  readonly #limit: number;
+
+  constructor(now: () => number, limit = Number.POSITIVE_INFINITY) {
+    this.#now = now;
+    this.#limit = limit;
+  }
+
+  get size(): number {
+    return this.#challenges.size;
+  }
+
+  remember(slot: string, value: string): void {
+    const now = this.#now();
+    for (const [key, challenge] of this.#challenges) {
+      if (challenge.expiresAt > now) {
+        break;
+      }
+      this.#challenges.delete(key);
+    }
+    this.#challenges.delete(slot);
+    this.#challenges.set(slot, { value, expiresAt: now + CHALLENGE_TTL_MS });
+    if (this.#challenges.size > this.#limit) {
+      const [oldest] = this.#challenges.keys();
+      this.#challenges.delete(oldest ?? "");
+    }
+  }
+
+  take(slot: string): string | null {
+    const challenge = this.#challenges.get(slot);
+    this.#challenges.delete(slot);
+    return challenge && challenge.expiresAt > this.#now() ? challenge.value : null;
+  }
+}
+
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -40,26 +121,40 @@ function sameSecret(a: string, b: string): boolean {
 }
 
 // One owner, one or more passkeys. The first passkey is registered with a one-time setup
-// token the hub prints at start; every later sign-in is a passkey assertion.
+// token the hub prints at start, and a lost one is replaced with a recovery token asked for on
+// the hub's own machine; every other change to the passkeys needs a session that has just
+// confirmed with a passkey.
 export class Auth {
   readonly #store: Store;
   readonly #origin: string;
   readonly #rpID: string;
   readonly #now: () => number;
-  #setupToken: string | null;
-  #registration: Challenge | null = null;
-  #login: Challenge | null = null;
+  #setup: { value: string; expiresAt: number | null } | null;
+  // One challenge for the setup link and one per session to confirm or to add a passkey; sign-in
+  // prompts, keyed by their challenge, apart. Asking for a challenge never voids someone else's.
+  readonly #challenges: Pending;
+  readonly #signIns: Pending;
+  // Session hash → until when its passkey confirmation holds.
+  readonly #confirmed = new Map<string, number>();
+  readonly #sessionsEnded = new Set<() => void>();
 
   constructor(options: AuthOptions) {
     this.#store = options.store;
     this.#origin = options.origin;
     this.#rpID = options.rpID;
     this.#now = options.now ?? Date.now;
-    this.#setupToken = this.registered() ? null : randomBytes(24).toString("base64url");
+    this.#challenges = new Pending(this.#now);
+    this.#signIns = new Pending(this.#now, MAX_SIGN_IN_PROMPTS);
+    this.#setup = this.registered()
+      ? null
+      : { value: randomBytes(24).toString("base64url"), expiresAt: null };
   }
 
   get setupToken(): string | null {
-    return this.#setupToken;
+    const setup = this.#setup;
+    return setup && (setup.expiresAt === null || setup.expiresAt > this.#now())
+      ? setup.value
+      : null;
   }
 
   get secureCookie(): boolean {
@@ -70,31 +165,263 @@ export class Auth {
     return this.#store.passkeys().length > 0;
   }
 
+  // Called after sessions end, so open connections of those sessions can be closed.
+  onSessionsEnded(listener: () => void): void {
+    this.#sessionsEnded.add(listener);
+  }
+
+  // A setup token that registers one more passkey within fifteen minutes and signs out every
+  // browser; it replaces any earlier one. Only the hub's local socket asks for it.
+  issueRecoveryToken(): string {
+    const value = randomBytes(24).toString("base64url");
+    this.#setup = { value, expiresAt: this.#now() + RECOVERY_TTL_MS };
+    log.warning("auth.recovery.issued", { minutes: RECOVERY_TTL_MS / 60_000 });
+    return value;
+  }
+
   async registrationOptions(
     setupToken: string,
   ): Promise<PublicKeyCredentialCreationOptionsJSON | null> {
-    if (this.#setupToken === null || !sameSecret(setupToken, this.#setupToken)) {
+    return this.#setupValid(setupToken) ? this.#creationOptions(SETUP_SLOT) : null;
+  }
+
+  async register(setupToken: string, response: RegistrationResponseJSON): Promise<AuthResult> {
+    const challenge = this.#challenges.take(SETUP_SLOT);
+    if (!this.#setupValid(setupToken)) {
+      return { ok: false, error: "The setup link is no longer valid." };
+    }
+    const setup = this.#setup;
+    if (!challenge) {
+      return { ok: false, error: "The registration expired; start again." };
+    }
+    const verified = await this.#verifyCreation(challenge, response);
+    if (typeof verified === "string") {
+      return { ok: false, error: verified };
+    }
+    if (this.#known(verified.id)) {
+      return { ok: false, error: "This passkey is already registered." };
+    }
+    const recovering = this.registered();
+    this.#store.addPasskey(verified, this.#now());
+    // A recovery token issued while this one was being verified stays valid.
+    if (this.#setup === setup) {
+      this.#setup = null;
+    }
+    if (recovering) {
+      this.#store.removeWebSessions();
+      this.#confirmed.clear();
+      log.warning("auth.recovered", { credential: verified.id.slice(0, 8) });
+      this.#ended();
+    } else {
+      log.info("auth.passkey.registered", { credential: verified.id.slice(0, 8) });
+    }
+    return { ok: true, token: this.#openSession(verified.id) };
+  }
+
+  loginOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
+    return this.#requestOptions(this.#signIns, (challenge) => challenge);
+  }
+
+  async login(response: AuthenticationResponseJSON): Promise<AuthResult> {
+    const verified = await this.#verifyAssertion(this.#signIns, challengeOf(response), response);
+    if (!verified.ok) {
+      return verified;
+    }
+    log.info("auth.login", { credential: verified.id.slice(0, 8) });
+    return { ok: true, token: this.#openSession(verified.id) };
+  }
+
+  authenticated(cookieHeader: string | null): boolean {
+    return this.#session(cookieHeader) !== null;
+  }
+
+  // The hashed token of a valid session, to recognise its connections later.
+  sessionId(cookieHeader: string | null): string | null {
+    return this.#session(cookieHeader)?.hash ?? null;
+  }
+
+  sessionValid(sessionId: string): boolean {
+    return this.#store.webSession(sessionId) !== undefined;
+  }
+
+  logout(cookieHeader: string | null): void {
+    const token = readCookie(cookieHeader, SESSION_COOKIE);
+    if (token !== null) {
+      this.#store.removeWebSession(hash(token));
+      this.#confirmed.delete(hash(token));
+      this.#ended();
+    }
+  }
+
+  passkeys(cookieHeader: string | null): PasskeyView[] | null {
+    const session = this.#session(cookieHeader);
+    if (!session) {
       return null;
     }
+    return this.#store.passkeys().map((passkey) => ({
+      id: passkey.id,
+      createdAt: passkey.createdAt,
+      lastUsedAt: passkey.lastUsedAt,
+      current: passkey.id === session.passkeyId,
+    }));
+  }
+
+  async confirmationOptions(
+    cookieHeader: string | null,
+  ): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
+    const session = this.#session(cookieHeader);
+    return session ? this.#requestOptions(this.#challenges, () => confirmSlot(session.hash)) : null;
+  }
+
+  async confirm(
+    cookieHeader: string | null,
+    response: AuthenticationResponseJSON,
+  ): Promise<ChangeResult> {
+    const session = this.#session(cookieHeader);
+    if (!session) {
+      return SIGNED_OUT;
+    }
+    const verified = await this.#verifyAssertion(
+      this.#challenges,
+      confirmSlot(session.hash),
+      response,
+    );
+    if (!verified.ok) {
+      return { ok: false, reason: "invalid", error: verified.error };
+    }
+    for (const [id, until] of this.#confirmed) {
+      if (until <= this.#now()) {
+        this.#confirmed.delete(id);
+      }
+    }
+    this.#confirmed.set(session.hash, this.#now() + CONFIRMATION_TTL_MS);
+    return { ok: true };
+  }
+
+  async additionOptions(
+    cookieHeader: string | null,
+  ): Promise<PublicKeyCredentialCreationOptionsJSON | ChangeResult> {
+    const refused = this.#unconfirmed(cookieHeader);
+    const session = this.#session(cookieHeader);
+    return refused ?? (session ? this.#creationOptions(addSlot(session.hash)) : SIGNED_OUT);
+  }
+
+  async addPasskey(
+    cookieHeader: string | null,
+    response: RegistrationResponseJSON,
+  ): Promise<ChangeResult> {
+    const refused = this.#unconfirmed(cookieHeader);
+    const session = this.#session(cookieHeader);
+    if (refused || !session) {
+      return refused ?? SIGNED_OUT;
+    }
+    const challenge = this.#challenges.take(addSlot(session.hash));
+    if (!challenge) {
+      return { ok: false, reason: "invalid", error: "The registration expired; start again." };
+    }
+    const verified = await this.#verifyCreation(challenge, response);
+    if (typeof verified === "string") {
+      return { ok: false, reason: "invalid", error: verified };
+    }
+    if (this.#known(verified.id)) {
+      return { ok: false, reason: "invalid", error: "This passkey is already registered." };
+    }
+    this.#store.addPasskey(verified, this.#now());
+    log.info("auth.passkey.added", { credential: verified.id.slice(0, 8) });
+    return { ok: true };
+  }
+
+  removePasskey(cookieHeader: string | null, id: string): ChangeResult {
+    const refused = this.#unconfirmed(cookieHeader);
+    if (refused) {
+      return refused;
+    }
+    const outcome = this.#store.removePasskey(id);
+    if (outcome === "last") {
+      return { ok: false, reason: "last", error: "The last passkey cannot be removed." };
+    }
+    if (outcome === "unknown") {
+      return {
+        ok: false,
+        reason: "unknown",
+        error: "This passkey is not registered with this hub.",
+      };
+    }
+    log.info("auth.passkey.removed", { credential: id.slice(0, 8) });
+    this.#ended();
+    return { ok: true };
+  }
+
+  sessionCookie(token: string): string {
+    const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+    const secure = this.secureCookie ? "; Secure" : "";
+    return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
+  }
+
+  clearedCookie(): string {
+    const secure = this.secureCookie ? "; Secure" : "";
+    return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`;
+  }
+
+  #session(cookieHeader: string | null): { hash: string; passkeyId: string } | null {
+    const token = readCookie(cookieHeader, SESSION_COOKIE);
+    if (token === null) {
+      return null;
+    }
+    const session = this.#store.webSession(hash(token));
+    return session ? { hash: hash(token), passkeyId: session.passkeyId } : null;
+  }
+
+  #unconfirmed(cookieHeader: string | null): ChangeResult | null {
+    const session = this.#session(cookieHeader);
+    if (!session) {
+      return SIGNED_OUT;
+    }
+    const until = this.#confirmed.get(session.hash);
+    return until !== undefined && until > this.#now() ? null : UNCONFIRMED;
+  }
+
+  #setupValid(token: string): boolean {
+    const current = this.setupToken;
+    return current !== null && sameSecret(token, current);
+  }
+
+  #ended(): void {
+    for (const listener of this.#sessionsEnded) {
+      listener();
+    }
+  }
+
+  #openSession(passkeyId: string): string {
+    const token = randomBytes(32).toString("base64url");
+    this.#store.addWebSession(hash(token), this.#now() + SESSION_TTL_MS, passkeyId);
+    return token;
+  }
+
+  #known(id: string): boolean {
+    return this.#store.passkeys().some((passkey) => passkey.id === id);
+  }
+
+  async #creationOptions(slot: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const options = await generateRegistrationOptions({
       rpName: "pi-lot",
       rpID: this.#rpID,
       userName: "owner",
       attestationType: "none",
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      excludeCredentials: this.#store.passkeys().map((passkey) => ({
+        id: passkey.id,
+        transports: passkey.transports as AuthenticatorTransport[],
+      })),
     });
-    this.#registration = { value: options.challenge, expiresAt: this.#now() + CHALLENGE_TTL_MS };
+    this.#challenges.remember(slot, options.challenge);
     return options;
   }
 
-  async register(setupToken: string, response: RegistrationResponseJSON): Promise<AuthResult> {
-    const challenge = this.#take("registration");
-    if (this.#setupToken === null || !sameSecret(setupToken, this.#setupToken)) {
-      return { ok: false, error: "The setup link is no longer valid." };
-    }
-    if (!challenge) {
-      return { ok: false, error: "The registration expired; start again." };
-    }
+  async #verifyCreation(
+    challenge: string,
+    response: RegistrationResponseJSON,
+  ): Promise<StoredPasskey | string> {
     let verification: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
     try {
       verification = await verifyRegistrationResponse({
@@ -106,24 +433,24 @@ export class Auth {
       });
     } catch (error) {
       log.warning("auth.register.rejected", { error });
-      return { ok: false, error: "The passkey could not be verified." };
+      return "The passkey could not be verified.";
     }
     if (!verification.verified) {
-      return { ok: false, error: "The passkey could not be verified." };
+      return "The passkey could not be verified.";
     }
     const { credential } = verification.registrationInfo;
-    this.#store.addPasskey({
+    return {
       id: credential.id,
       publicKey: credential.publicKey,
       counter: credential.counter,
       transports: credential.transports ?? [],
-    });
-    this.#setupToken = null;
-    log.info("auth.passkey.registered", { credential: credential.id.slice(0, 8) });
-    return { ok: true, token: this.#openSession() };
+    };
   }
 
-  async loginOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
+  async #requestOptions(
+    pending: Pending,
+    slotOf: (challenge: string) => string,
+  ): Promise<PublicKeyCredentialRequestOptionsJSON> {
     const options = await generateAuthenticationOptions({
       rpID: this.#rpID,
       userVerification: "required",
@@ -132,12 +459,16 @@ export class Auth {
         transports: passkey.transports as AuthenticatorTransport[],
       })),
     });
-    this.#login = { value: options.challenge, expiresAt: this.#now() + CHALLENGE_TTL_MS };
+    pending.remember(slotOf(options.challenge), options.challenge);
     return options;
   }
 
-  async login(response: AuthenticationResponseJSON): Promise<AuthResult> {
-    const challenge = this.#take("login");
+  async #verifyAssertion(
+    pending: Pending,
+    slot: string,
+    response: AuthenticationResponseJSON,
+  ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+    const challenge = pending.take(slot);
     if (!challenge) {
       return { ok: false, error: "The sign-in expired; start again." };
     }
@@ -167,49 +498,8 @@ export class Auth {
     if (!verification.verified) {
       return { ok: false, error: "The passkey could not be verified." };
     }
-    this.#store.updateCounter(passkey.id, verification.authenticationInfo.newCounter);
-    log.info("auth.login", { credential: passkey.id.slice(0, 8) });
-    return { ok: true, token: this.#openSession() };
-  }
-
-  authenticated(cookieHeader: string | null): boolean {
-    const token = readCookie(cookieHeader, SESSION_COOKIE);
-    return token !== null && this.#store.webSessionValid(hash(token));
-  }
-
-  logout(cookieHeader: string | null): void {
-    const token = readCookie(cookieHeader, SESSION_COOKIE);
-    if (token !== null) {
-      this.#store.removeWebSession(hash(token));
-    }
-  }
-
-  sessionCookie(token: string): string {
-    const maxAge = Math.floor(SESSION_TTL_MS / 1000);
-    const secure = this.secureCookie ? "; Secure" : "";
-    return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
-  }
-
-  clearedCookie(): string {
-    const secure = this.secureCookie ? "; Secure" : "";
-    return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`;
-  }
-
-  #openSession(): string {
-    const token = randomBytes(32).toString("base64url");
-    this.#store.addWebSession(hash(token), this.#now() + SESSION_TTL_MS);
-    return token;
-  }
-
-  // A challenge is used once, whatever the outcome, and only within its lifetime.
-  #take(kind: "registration" | "login"): string | null {
-    const challenge = kind === "registration" ? this.#registration : this.#login;
-    if (kind === "registration") {
-      this.#registration = null;
-    } else {
-      this.#login = null;
-    }
-    return challenge && challenge.expiresAt > this.#now() ? challenge.value : null;
+    this.#store.passkeyUsed(passkey.id, verification.authenticationInfo.newCounter, this.#now());
+    return { ok: true, id: passkey.id };
   }
 }
 
