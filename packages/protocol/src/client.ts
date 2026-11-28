@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClientActivity, ContextUse, SessionTurn } from "./activity.ts";
+import { ClientActivity, ClientTurn, ContextUse } from "./activity.ts";
 import {
   ApprovalAnswer,
   ApprovalGrant,
@@ -96,7 +96,7 @@ export const ClientSession = z.object({
   status: ClientSessionStatus,
   cost: z.number().nonnegative(),
   result: z.string().nullable(),
-  turn: SessionTurn.nullable(),
+  turn: ClientTurn.nullable(),
   context: ContextUse.nullable(),
 });
 export type ClientSession = z.infer<typeof ClientSession>;
@@ -167,3 +167,19 @@ export const ClientOutput = z.discriminatedUnion("type", [
   }),
 ]);
 export type ClientOutput = z.infer<typeof ClientOutput>;
+
+// What a terminal may send: follow a session and message it. The hub refuses every other input
+// from a terminal, whatever its token.
+export const TERMINAL_INPUTS: ReadonlySet<ClientInput["type"]> = new Set([
+  "session.follow",
+  "session.send",
+]);
+
+// What the hub sends a terminal: an approval reaches it as a notice, never as something to answer.
+export const TerminalOutput = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("notice"), text: z.string() }),
+  z.object({ type: z.literal("error"), text: z.string() }),
+  z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
+  z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
+]);
+export type TerminalOutput = z.infer<typeof TerminalOutput>;

@@ -1106,6 +1106,50 @@ a.row:focus-visible {
   margin-top: var(--s2);
 }
 
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  margin: 0 calc(-1 * var(--s2));
+  padding: var(--s3) var(--s2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.form-row p {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.field {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--bg-raised);
+  font-size: 16px;
+}
+
+.field:focus-visible {
+  outline-offset: 0;
+}
+
+.token {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: var(--s2) var(--s3);
+  background: var(--bg-inset);
+  border-radius: var(--r);
+  font: 13px / 18px var(--font-mono);
+  user-select: all;
+}
+
 .sec-error {
   font-size: 13px;
   line-height: 18px;

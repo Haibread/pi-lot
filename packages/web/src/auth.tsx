@@ -15,6 +15,16 @@ export const PasskeyView = z.object({
 });
 export type PasskeyView = z.infer<typeof PasskeyView>;
 
+export const TerminalView = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  createdAt: z.number(),
+  lastUsedAt: z.number().nullable(),
+  connected: z.boolean(),
+});
+export type TerminalView = z.infer<typeof TerminalView>;
+const CreatedTerminal = TerminalView.extend({ token: z.string().min(1) });
+
 const PROMPT_FAILED = "The passkey prompt was closed or failed. Try again.";
 
 export async function fetchAuthState(): Promise<AuthState> {
@@ -115,6 +125,37 @@ export function addPasskey(): Promise<string | null> {
     const response = await startRegistration({ optionsJSON: await options.json() });
     return post("/auth/passkeys", { response });
   });
+}
+
+export async function fetchTerminals(): Promise<TerminalView[]> {
+  const response = await fetch("/auth/terminals");
+  if (!response.ok) {
+    throw new Error(await failure(response));
+  }
+  return z.array(TerminalView).parse(await response.json());
+}
+
+// A token outlives the browser session that creates it, so the hub asks for a passkey first.
+// The token comes back this once and is never stored by the page.
+export async function createTerminal(
+  name: string,
+): Promise<{ ok: true; name: string; token: string } | { ok: false; error: string }> {
+  let response: Response;
+  try {
+    const confirmed = await confirmWithPasskey();
+    response = confirmed.ok ? await post("/auth/terminals", { name }) : confirmed;
+  } catch {
+    return { ok: false, error: PROMPT_FAILED };
+  }
+  if (!response.ok) {
+    return { ok: false, error: await failure(response) };
+  }
+  const created = CreatedTerminal.parse(await response.json());
+  return { ok: true, name: created.name, token: created.token };
+}
+
+export function revokeTerminal(id: string): Promise<string | null> {
+  return attempt(() => fetch(`/auth/terminals/${encodeURIComponent(id)}`, { method: "DELETE" }));
 }
 
 export function removePasskey(id: string): Promise<string | null> {

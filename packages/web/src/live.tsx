@@ -3,9 +3,9 @@ import type {
   ClientActivity,
   ClientApproval,
   ClientSession,
+  ClientTurn,
   ContextUse,
   Delivery,
-  SessionTurn,
   StreamEvent,
 } from "@pi-lot/protocol";
 import {
@@ -180,13 +180,16 @@ function ChangesList({ changes }: { changes: Changes | null }) {
   );
 }
 
-function TurnKpi({ turn, running }: { turn: SessionTurn; running: boolean }) {
+function TurnKpi({ turn, running }: { turn: ClientTurn; running: boolean }) {
   const live = running && turn.endedAt === null;
   const now = useNow(live);
   const ms = elapsedMs(turn, running, now);
   return (
     <div className="kpi">
-      <span className="k">{live ? "Running" : "Last turn"}</span>
+      <span className="k">
+        {live ? "Running" : "Last turn"}
+        {turn.from === "terminal" ? " · from the terminal" : ""}
+      </span>
       <span className="v">{ms === null ? "—" : duration(ms)}</span>
     </div>
   );

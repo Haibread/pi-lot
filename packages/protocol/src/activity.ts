@@ -59,6 +59,13 @@ export const SessionTurn = z.object({
 });
 export type SessionTurn = z.infer<typeof SessionTurn>;
 
+// The hub marks a turn a terminal's message started or steered: the terminal is a limited client.
+export const TurnFrom = z.enum(["terminal"]);
+export type TurnFrom = z.infer<typeof TurnFrom>;
+
+export const ClientTurn = SessionTurn.extend({ from: TurnFrom.nullable() });
+export type ClientTurn = z.infer<typeof ClientTurn>;
+
 export const ClientActivity = z.object({
   sessionId: z.string().min(1),
   events: z.array(StreamEvent).max(ACTIVITY_KEPT_EVENTS),
@@ -66,7 +73,7 @@ export const ClientActivity = z.object({
   earlier: z.number().int().nonnegative(),
   changes: Changes.nullable(),
   context: ContextUse.nullable(),
-  turn: SessionTurn.nullable(),
+  turn: ClientTurn.nullable(),
 });
 export type ClientActivity = z.infer<typeof ClientActivity>;
 

@@ -132,7 +132,7 @@ describe("archive", () => {
             DROP TABLE messages_fts; DROP TABLE results_fts; DROP TABLE results;
             ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
-            DROP TABLE waiting;
+            DROP TABLE waiting; DROP TABLE terminal_tokens;
             ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
             ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 6;`);
@@ -174,6 +174,53 @@ describe("waiting requests", () => {
   });
 });
 
+describe("terminal tokens", () => {
+  test("keep a hash, record their use, and are gone once removed", () => {
+    const store = new Store(":memory:");
+    store.addTerminal({
+      id: "t-1",
+      name: "laptop",
+      tokenHash: "h-1",
+      createdAt: 10,
+      passkeyId: "a",
+    });
+    expect(store.terminals()).toEqual([
+      { id: "t-1", name: "laptop", createdAt: 10, lastUsedAt: null },
+    ]);
+    expect(store.useTerminal("unknown", 20)).toBeNull();
+    expect(store.useTerminal("h-1", 20)).toEqual({
+      id: "t-1",
+      name: "laptop",
+      createdAt: 10,
+      lastUsedAt: 20,
+    });
+    expect(store.terminals()[0]?.lastUsedAt).toBe(20);
+    expect(store.removeTerminal("t-1")).toBe(true);
+    expect(store.removeTerminal("t-1")).toBe(false);
+    expect(store.useTerminal("h-1", 30)).toBeNull();
+    store.close();
+  });
+
+  test("go with the passkey that created them, and all at once on request", () => {
+    const store = new Store(":memory:");
+    const passkey = (id: string) => ({
+      id,
+      publicKey: new Uint8Array(1),
+      counter: 0,
+      transports: [],
+    });
+    store.addPasskey(passkey("a"));
+    store.addPasskey(passkey("b"));
+    store.addTerminal({ id: "t-a", name: "a", tokenHash: "h-a", createdAt: 1, passkeyId: "a" });
+    store.addTerminal({ id: "t-b", name: "b", tokenHash: "h-b", createdAt: 2, passkeyId: "b" });
+    expect(store.removePasskey("a")).toBe("removed");
+    expect(store.terminals().map((t) => t.id)).toEqual(["t-b"]);
+    store.removeTerminals();
+    expect(store.terminals()).toEqual([]);
+    store.close();
+  });
+});
+
 describe("passkeys", () => {
   test("the upgrade ends the sessions opened before they named their passkey", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
@@ -182,7 +229,7 @@ describe("passkeys", () => {
     const db = new Database(path);
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
-            DROP TABLE waiting;
+            DROP TABLE waiting; DROP TABLE terminal_tokens;
             ALTER TABLE messages DROP COLUMN rating; ALTER TABLE messages DROP COLUMN rating_comment;
             ALTER TABLE messages DROP COLUMN rated_at;
             PRAGMA user_version = 7;`);
