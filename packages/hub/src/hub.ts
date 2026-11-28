@@ -13,7 +13,14 @@ import type { Agent } from "./agent.ts";
 import type { Archive, ResultKind } from "./archive.ts";
 import type { Backup } from "./backup.ts";
 import type { Budget } from "./budget.ts";
-import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
+import type {
+  Attachment,
+  ChannelHub,
+  Conversation,
+  Inbound,
+  OutboundFile,
+  Output,
+} from "./channel.ts";
 import {
   DEFAULT_ROTATION,
   describeReason,
@@ -29,12 +36,17 @@ import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
 import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
+import { TRANSCRIBED, type Voice } from "./voice.ts";
 import { type WaitingRequest, type WaitingRequests, waitingTitle } from "./waiting.ts";
 
 interface Turn {
   conversation: Conversation;
   text: string;
+  // Heard in the queue, so the owner's messages keep their order; the reply is spoken too.
+  voice?: Attachment;
 }
+
+export const VOICE_OFF = "Voice messages are off: the hub has no speech API key.";
 
 export const RELOAD_COMMAND = "/reload";
 
@@ -154,6 +166,7 @@ export class Hub implements ChannelHub {
   #rotateFor: RotationReason | null = null;
   #handOver: string | null = null;
   #now: () => number;
+  #voice: Voice | undefined;
   // Only the owner's messages count as activity, never a workstation's events.
   #lastMessageAt: number;
 
@@ -167,9 +180,11 @@ export class Hub implements ChannelHub {
     archive?: Archive;
     rotation?: Rotation;
     backup?: Backup;
+    voice?: Voice;
     now?: () => number;
   }) {
     this.#now = options.now ?? Date.now;
+    this.#voice = options.voice;
     this.#lastMessageAt = this.#now();
     this.#rotation = options.rotation ?? DEFAULT_ROTATION;
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
@@ -312,15 +327,28 @@ export class Hub implements ChannelHub {
         this.#showApproval(conversation, pending);
       }
     }
-    if (message.attachments.length > 0) {
-      conversation.send({ type: "notice", text: "Attachments are not read: the hub takes text." });
+    const [voice, ...more] = message.attachments.filter((a) => a.kind === "voice");
+    const others = message.attachments.length - (voice ? 1 : 0) - more.length;
+    if (others > 0 || more.length > 0) {
+      const text = voice
+        ? "Only the voice message is read: the hub takes text and one voice message."
+        : "Attachments are not read: the hub takes text.";
+      conversation.send({ type: "notice", text });
     }
-    if (message.text.trim() === "") {
+    if (voice && !this.#voice) {
+      conversation.send({ type: "notice", text: VOICE_OFF });
+    }
+    const heard = this.#voice ? voice : undefined;
+    if (message.text.trim() === "" && !heard) {
       return;
     }
     this.#lastMessageAt = this.#now();
-    this.#record("user", message.channel, message.text);
-    this.#queue.push({ conversation, text: message.text });
+    if (heard) {
+      this.#queue.push({ conversation, text: message.text, voice: heard });
+    } else {
+      this.#record("user", message.channel, message.text);
+      this.#queue.push({ conversation, text: message.text });
+    }
     if (this.#busy) {
       conversation.send({ type: "queued", position: this.#queue.length });
       return;
@@ -839,9 +867,13 @@ export class Hub implements ChannelHub {
         if (this.#rotateFor !== null) {
           await this.#rotate(this.#rotateFor);
         }
-        const turn = this.#queue.shift();
-        if (!turn) {
+        const next = this.#queue.shift();
+        if (!next) {
           break;
+        }
+        const turn = next.voice ? await this.#hear(next, next.voice) : next;
+        if (!turn) {
+          continue;
         }
         const text = turn.text.trim();
         const rule = RULE_COMMAND.exec(text);
@@ -860,6 +892,23 @@ export class Hub implements ChannelHub {
       this.#busy = false;
       this.#markIdle();
     }
+  }
+
+  // The transcript joins what the owner typed beside it, marked, and becomes the turn's text.
+  async #hear(turn: Turn, voice: Attachment): Promise<Turn | null> {
+    if (!this.#voice) {
+      return null;
+    }
+    const heard = await this.#voice.hear(voice);
+    if (!heard.ok) {
+      turn.conversation.send({ type: "error", text: heard.error });
+      return null;
+    }
+    const typed = turn.text.trim();
+    const text = `${typed === "" ? "" : `${typed}\n\n`}${TRANSCRIBED} ${heard.text}`;
+    this.#record("user", turn.conversation.channel, text);
+    turn.conversation.send({ type: "notice", text: `Heard: ${heard.text}` });
+    return { ...turn, text };
   }
 
   #checkContext(): void {
@@ -994,6 +1043,16 @@ export class Hub implements ChannelHub {
     });
   }
 
+  // Undefined when the speech API failed, null when the reply has nothing to say aloud.
+  async #speak(reply: string): Promise<OutboundFile | null | undefined> {
+    try {
+      return (await this.#voice?.speak(reply)) ?? null;
+    } catch (error) {
+      log.warning("voice.speak.failed", { error });
+      return undefined;
+    }
+  }
+
   async #turn(turn: Turn): Promise<void> {
     const designation = parseDesignation(turn.text);
     if (designation !== null && !this.registry.knows(designation.workstation)) {
@@ -1017,7 +1076,19 @@ export class Hub implements ChannelHub {
     try {
       const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
       const id = this.#record("reply", turn.conversation.channel, reply);
-      turn.conversation.send({ type: "reply", text: reply, ...(id === undefined ? {} : { id }) });
+      const spoken = turn.voice ? await this.#speak(reply) : null;
+      turn.conversation.send({
+        type: "reply",
+        text: reply,
+        ...(id === undefined ? {} : { id }),
+        ...(spoken ? { files: [spoken] } : {}),
+      });
+      if (spoken === undefined) {
+        turn.conversation.send({
+          type: "notice",
+          text: "The reply could not be spoken: it is sent as text only.",
+        });
+      }
       log.info("turn.done", {
         conversation: turn.conversation.id,
         designated: designation?.workstation,

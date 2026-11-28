@@ -17,7 +17,15 @@ import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub, proposalNotice } from "../src/hub.ts";
 import { RULE_MAX_CHARS } from "../src/memory.ts";
 import { Store } from "../src/store.ts";
-import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
+import type { Voice } from "../src/voice.ts";
+import {
+  approvalRequest,
+  fakeVoice,
+  fakeWorker,
+  Registry,
+  scriptedAgent,
+  sequentialIds,
+} from "./support.ts";
 
 const OWNER = "100000000000000001";
 const STRANGER = "100000000000000002";
@@ -68,14 +76,19 @@ class FakeGateway implements DiscordGateway {
     return id;
   }
 
-  message(authorId: string, content: string, where: Where = {}): void {
+  message(
+    authorId: string,
+    content: string,
+    where: Where = {},
+    attachments: DiscordMessage["attachments"] = [],
+  ): void {
     const message: DiscordMessage = {
       channelId: where.channelId ?? "dm-1",
       parentId: where.parentId ?? null,
       direct: where.direct ?? true,
       authorId,
       content,
-      attachments: [],
+      attachments,
     };
     this.#handlers?.message(message);
   }
@@ -99,10 +112,10 @@ class FakeGateway implements DiscordGateway {
 
 const settle = () => Bun.sleep(5);
 
-async function setup() {
+async function setup(voice?: Voice) {
   const registry = new Registry({ newId: sequentialIds() });
   const { agent, router, memory, script, prompts } = await scriptedAgent(registry);
-  const hub = new Hub({ router, agent, memory });
+  const hub = new Hub({ router, agent, memory, ...(voice ? { voice } : {}) });
   const workerCommands = fakeWorker(registry);
   const gateway = new FakeGateway();
   const discord = new DiscordChannel({ hub, gateway, ownerId: OWNER, channelIds: [ALLOWED] });
@@ -340,6 +353,45 @@ describe("DiscordChannel", () => {
     gateway.click(OWNER, { id: "choice:0", label: "Use dev-1" });
     await turn();
     expect(prompts[0]).toEndWith("Use dev-1");
+  });
+});
+
+describe("DiscordChannel, voice messages", () => {
+  const voiceMessage = {
+    name: "voice-message.ogg",
+    contentType: "audio/ogg",
+    url: "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg",
+    size: 3,
+    seconds: 4,
+  };
+
+  test("a voice message is heard, and answered with the text and its speech attached", async () => {
+    const fake = fakeVoice("quoi de neuf ?");
+    const { gateway, script, prompts, turn } = await setup(fake.voice);
+    script([fauxAssistantMessage("Rien de neuf.")]);
+    gateway.message(OWNER, "", {}, [voiceMessage]);
+    await turn();
+    expect(prompts.at(-1)).toEndWith("(transcribed) quoi de neuf ?");
+    expect(fake.heard.map((clip) => clip.name)).toEqual(["voice-message.ogg"]);
+    expect(gateway.sent.map(({ message }) => [message.content, message.files])).toEqual([
+      ["Heard: quoi de neuf ?", []],
+      [
+        "Rien de neuf.",
+        [{ name: "reply.mp3", contentType: "audio/mpeg", data: new Uint8Array([1, 2, 3]) }],
+      ],
+    ]);
+  });
+
+  test("a voice message over Discord's announced duration is refused unread", async () => {
+    const fake = fakeVoice();
+    const { gateway, prompts, turn } = await setup(fake.voice);
+    gateway.message(OWNER, "", {}, [{ ...voiceMessage, seconds: 600 }]);
+    await turn();
+    expect(fake.fetched).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(gateway.sent.map(({ message }) => message.content)).toEqual([
+      "The voice message is too long: the hub reads up to 5 minutes or 5 MB.",
+    ]);
   });
 });
 

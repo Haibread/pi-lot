@@ -8,13 +8,22 @@ import { type Agent, HUB_TOOL_NAMES, SUMMARY_PROMPT, SYSTEM_PROMPT } from "../sr
 import { Budget, NO_LIMITS } from "../src/budget.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, proposalNotice, queueAlert } from "../src/hub.ts";
+import { Hub, proposalNotice, queueAlert, VOICE_OFF } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
 import { Store } from "../src/store.ts";
 import { untrusted } from "../src/untrusted.ts";
+import type { Voice } from "../src/voice.ts";
 import { WaitingRequests } from "../src/waiting.ts";
-import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
+import {
+  approvalRequest,
+  fakeVoice,
+  fakeWorker,
+  Registry,
+  scriptedAgent,
+  sequentialIds,
+  VOICE_NOTE,
+} from "./support.ts";
 
 // Session and waiting lists go to `sessions` and `waiting`, so `received` holds what the hub said.
 type Recorded = Conversation & {
@@ -58,7 +67,7 @@ function toolResultOf(context: { messages: { role: string; content?: unknown }[]
   return last.content.map((part) => ("text" in part ? part.text : "")).join("");
 }
 
-async function setup(configFile?: string, sessionsEveryMs?: number) {
+async function setup(configFile?: string, sessionsEveryMs?: number, voice?: Voice) {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(
     registry,
@@ -71,6 +80,7 @@ async function setup(configFile?: string, sessionsEveryMs?: number) {
     memory: scripted.memory,
     ...(configFile === undefined ? {} : { configFile }),
     ...(sessionsEveryMs === undefined ? {} : { sessionsEveryMs }),
+    ...(voice === undefined ? {} : { voice }),
   });
   return { registry, hub, ...scripted };
 }
@@ -826,17 +836,132 @@ describe("Hub conversations", () => {
   test("tells the owner attachments are not read, and starts no turn without text", async () => {
     const { hub, prompts } = await setup();
     const chat = client("chat", notLive);
-    hub.receive(chat, {
-      channel: "test",
-      user: "owner",
-      text: "",
-      attachments: [{ kind: "voice", name: "a.ogg", contentType: "audio/ogg", url: "u" }],
-    });
+    const image = { kind: "image" as const, name: "a.png", contentType: "image/png", url: "u" };
+    hub.receive(chat, { channel: "test", user: "owner", text: "", attachments: [image] });
     await hub.idle();
     expect(chat.received).toEqual([
       { type: "notice", text: "Attachments are not read: the hub takes text." },
     ]);
     expect(prompts).toEqual([]);
+  });
+});
+
+describe("voice messages", () => {
+  const notLive = { ...WEB_CAPABILITIES, live: false };
+
+  function speak(hub: Hub, conversation: Conversation, text = "") {
+    hub.receive(conversation, {
+      channel: "test",
+      user: "owner",
+      text,
+      attachments: [VOICE_NOTE],
+    });
+  }
+
+  test("are answered with a notice when the hub has no speech API", async () => {
+    const { hub, prompts } = await setup();
+    const chat = client("chat", notLive);
+    speak(hub, chat);
+    await hub.idle();
+    expect(chat.received).toEqual([{ type: "notice", text: VOICE_OFF }]);
+    expect(prompts).toEqual([]);
+  });
+
+  test("are heard as the owner's words, marked, and answered in text and speech", async () => {
+    const fake = fakeVoice("what runs on dev-1?");
+    const store = new Store(":memory:");
+    const registry = new Registry({ newId: sequentialIds() });
+    const scripted = await scriptedAgent(registry, undefined, undefined, store);
+    const hub = new Hub({
+      router: scripted.router,
+      agent: scripted.agent,
+      memory: scripted.memory,
+      history: store,
+      voice: fake.voice,
+    });
+    scripted.script([fauxAssistantMessage("**Nothing** runs on `dev-1`.")]);
+    const chat = client("chat", notLive);
+    speak(hub, chat);
+    await hub.idle();
+
+    expect(scripted.prompts.at(-1)).toEndWith("\n\n(transcribed) what runs on dev-1?");
+    expect(fake.spoken).toEqual(["Nothing runs on dev-1."]);
+    expect(chat.received).toEqual([
+      { type: "notice", text: "Heard: what runs on dev-1?" },
+      {
+        type: "reply",
+        text: "**Nothing** runs on `dev-1`.",
+        id: 2,
+        files: [{ name: "reply.mp3", contentType: "audio/mpeg", data: new Uint8Array([1, 2, 3]) }],
+      },
+    ]);
+    expect(store.recent(10).map(({ kind, text }) => [kind, text])).toEqual([
+      ["user", "(transcribed) what runs on dev-1?"],
+      ["reply", "**Nothing** runs on `dev-1`."],
+    ]);
+  });
+
+  test("keep their place in the queue, and a transcript is never a command", async () => {
+    const fake = fakeVoice("/reload");
+    const { hub, script, prompts } = await setup(undefined, undefined, fake.voice);
+    script([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+    const chat = client("chat", notLive);
+    speak(hub, chat, "about this:");
+    say(hub, chat, "and then");
+    await hub.idle();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toEndWith("\n\nabout this:\n\n(transcribed) /reload");
+    expect(prompts[1]).toEndWith("\n\nand then");
+    expect(chat.received.filter((output) => output.type === "reply")).toMatchObject([
+      { text: "first" },
+      { text: "second" },
+    ]);
+  });
+
+  test("one the speech API cannot read is an error, and starts no turn", async () => {
+    const fake = fakeVoice();
+    fake.fail.transcribe = true;
+    const { hub, prompts } = await setup(undefined, undefined, fake.voice);
+    const chat = client("chat", notLive);
+    speak(hub, chat);
+    await hub.idle();
+    expect(chat.received).toEqual([
+      { type: "error", text: "The voice message could not be transcribed." },
+    ]);
+    expect(prompts).toEqual([]);
+  });
+
+  test("a reply that cannot be spoken goes as text, with a notice", async () => {
+    const fake = fakeVoice();
+    fake.fail.synthesize = true;
+    const { hub, script } = await setup(undefined, undefined, fake.voice);
+    script([fauxAssistantMessage("Nothing runs.")]);
+    const chat = client("chat", notLive);
+    speak(hub, chat);
+    await hub.idle();
+    expect(chat.received.slice(1)).toEqual([
+      { type: "reply", text: "Nothing runs." },
+      { type: "notice", text: "The reply could not be spoken: it is sent as text only." },
+    ]);
+  });
+
+  test("only the first is read, beside the text, and other attachments are not", async () => {
+    const fake = fakeVoice();
+    const { hub, script } = await setup(undefined, undefined, fake.voice);
+    script([fauxAssistantMessage("ok")]);
+    const chat = client("chat", notLive);
+    hub.receive(chat, {
+      channel: "test",
+      user: "owner",
+      text: "",
+      attachments: [VOICE_NOTE, { ...VOICE_NOTE, url: "https://cdn.example.org/b.ogg" }],
+    });
+    await hub.idle();
+    expect(fake.fetched).toEqual([VOICE_NOTE.url]);
+    expect(chat.received[0]).toEqual({
+      type: "notice",
+      text: "Only the voice message is read: the hub takes text and one voice message.",
+    });
   });
 });
 

@@ -59,20 +59,24 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable                     | Flag                    | Required       | Default                            | Description                                                                                                  |
-| ---------------------------- | ----------------------- | -------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `PI_LOT_MODEL`               | `--model`               | yes            | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                                            |
-| `PI_LOT_HOST`                | `--host`                | no             | `127.0.0.1`                        | Address to listen on                                                                                         |
-| `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                            |
-| `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                    |
-| `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                          |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation, waiting requests and backup    |
-| `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                            |
-| `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                      |
-| `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                    |
-| `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                                  | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID` |
-| `PI_LOT_DISCORD_OWNER_ID`    | `--discord-owner-id`    | with the token | —                                  | Your Discord user id: the only user the bot answers                                                          |
-| `PI_LOT_DISCORD_CHANNEL_IDS` | `--discord-channel-ids` | no             | —                                  | Comma-separated server channel ids the bot answers you in, besides direct messages                           |
+| Variable                     | Flag                    | Required       | Default                            | Description                                                                                                              |
+| ---------------------------- | ----------------------- | -------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `PI_LOT_MODEL`               | `--model`               | yes            | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                                                        |
+| `PI_LOT_HOST`                | `--host`                | no             | `127.0.0.1`                        | Address to listen on                                                                                                     |
+| `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                                        |
+| `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                                |
+| `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                                      |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation, waiting requests and backup                |
+| `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                                        |
+| `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                                  |
+| `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                                |
+| `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                                  | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID`             |
+| `PI_LOT_DISCORD_OWNER_ID`    | `--discord-owner-id`    | with the token | —                                  | Your Discord user id: the only user the bot answers                                                                      |
+| `PI_LOT_DISCORD_CHANNEL_IDS` | `--discord-channel-ids` | no             | —                                  | Comma-separated server channel ids the bot answers you in, besides direct messages                                       |
+| `PI_LOT_MISTRAL_API_KEY`     | —                       | no             | —                                  | Key of the Mistral API that transcribes voice messages and speaks the replies; environment only. Turns voice messages on |
+| `PI_LOT_TRANSCRIPTION_MODEL` | `--transcription-model` | no             | `voxtral-mini-latest`              | Mistral model that transcribes voice messages                                                                            |
+| `PI_LOT_SPEECH_MODEL`        | `--speech-model`        | no             | `voxtral-mini-tts-3-0`             | Mistral model that speaks the replies to them                                                                            |
+| `PI_LOT_SPEECH_VOICE`        | `--speech-voice`        | no             | `fr_marie_neutral`                 | Mistral voice of those replies                                                                                           |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -293,6 +297,18 @@ bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5 --discord-owner
 Write to the bot in a direct message: it answers there. To use a server channel too, list its id (**Copy Channel ID**) in `PI_LOT_DISCORD_CHANNEL_IDS`; replies and approvals show to everyone who can read that channel. The bot ignores everyone else, and you in any other channel, without a reply. A session you start from a server channel gets a thread there: its notices and result appear in it, and what you write in the thread goes to that session directly, also after the hub restarts (a direct message holds no threads, so sessions started there have none). Other notices and approvals go to the channel you last wrote in; an approval raised while you were elsewhere shows when you next write there. An approval shows the command with a button per answer; a command too long for a Discord message is answered in the web interface.
 
 If Discord cannot be reached when the hub starts, the hub keeps running and retries with a growing delay; the web interface shows a notice while Discord is down.
+
+#### Voice messages
+
+With a [Mistral API key](https://console.mistral.ai/api-keys) in the hub's environment, the hub reads the voice messages you send the bot, as you would type them:
+
+```sh
+read -rs PI_LOT_MISTRAL_API_KEY && export PI_LOT_MISTRAL_API_KEY
+```
+
+The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message, and a transcript is never read as a command (`/reload`, `/new`, `/rule`, `@<workstation>`). Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
+
+Mistral receives the audio of your voice messages and the text of the replies it speaks, under [its terms](https://mistral.ai/terms); see [ADR 0002](docs/adr/0002-transcribe-and-speak-voice-messages-through-mistral.md).
 
 ## Contributing
 

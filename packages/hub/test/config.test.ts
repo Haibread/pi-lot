@@ -110,3 +110,45 @@ describe("loadHubConfig, Discord", () => {
     expect(JSON.stringify(result)).not.toContain(token);
   });
 });
+
+describe("loadHubConfig, voice", () => {
+  const key = "mistral-key-that-must-never-print";
+
+  test("is off without the Mistral key, and on with it, models and voice defaulted", () => {
+    expect(loadHubConfig([], env)).toMatchObject({ config: { voice: null } });
+    expect(loadHubConfig([], { ...env, PI_LOT_MISTRAL_API_KEY: key })).toMatchObject({
+      config: {
+        voice: {
+          apiKey: key,
+          transcriptionModel: "voxtral-mini-latest",
+          speechModel: "voxtral-mini-tts-3-0",
+          voice: "fr_marie_neutral",
+        },
+      },
+    });
+  });
+
+  test("takes the models and the voice from flags or the environment", () => {
+    const voiceEnv = {
+      ...env,
+      PI_LOT_MISTRAL_API_KEY: key,
+      PI_LOT_SPEECH_VOICE: "en_paul_neutral",
+      PI_LOT_TRANSCRIPTION_MODEL: "voxtral-small-latest",
+    };
+    expect(loadHubConfig(["--speech-model", "voxtral-tts-x"], voiceEnv)).toMatchObject({
+      config: {
+        voice: {
+          transcriptionModel: "voxtral-small-latest",
+          speechModel: "voxtral-tts-x",
+          voice: "en_paul_neutral",
+        },
+      },
+    });
+  });
+
+  test("never prints the key in an error", () => {
+    const result = loadHubConfig(["--speech-voice", ""], { ...env, PI_LOT_MISTRAL_API_KEY: key });
+    expect(result.kind).toBe("error");
+    expect(JSON.stringify(result)).not.toContain(key);
+  });
+});
