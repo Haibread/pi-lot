@@ -22,7 +22,7 @@ import {
   workstationStatus,
 } from "./model.ts";
 import { href } from "./route.ts";
-import { Empty, SectionHead, StatusGlyph } from "./ui.tsx";
+import { ContextMeter, Elapsed, Empty, SectionHead, StatusGlyph } from "./ui.tsx";
 
 export function NeedsYou({
   approvals,
@@ -106,6 +106,8 @@ function ActiveSessions({
             <span className="c-nm">Session</span>
             <span className="c-ws">Workstation</span>
             <span className="c-br">Directory</span>
+            <span className="c-el r">Elapsed</span>
+            <span className="c-cx">Context</span>
             <span className="c-co r">Cost</span>
           </div>
           {active.map((session) => {
@@ -121,6 +123,12 @@ function ActiveSessions({
                 <span className="cell c-ws">{session.workstation}</span>
                 <span className="cell c-br" title={session.cwd}>
                   {session.cwd}
+                </span>
+                <span className="cell c-el r mono">
+                  <Elapsed turn={session.turn} running={session.status === "running"} />
+                </span>
+                <span className="cell c-cx mono">
+                  <ContextMeter context={session.context} />
                 </span>
                 <span className="cell c-co r mono">{money(session.cost)}</span>
                 <span className="cell c-mt sub2">

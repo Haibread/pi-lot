@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ClientActivity } from "./activity.ts";
+import { ClientActivity, ContextUse, SessionTurn } from "./activity.ts";
 import { ApprovalAnswer, ApprovalOutcome, ApprovalRequest, Delivery } from "./messages.ts";
 
 export const ClientInput = z.discriminatedUnion("type", [
@@ -60,6 +60,8 @@ export const ClientSession = z.object({
   status: ClientSessionStatus,
   cost: z.number().nonnegative(),
   result: z.string().nullable(),
+  turn: SessionTurn.nullable(),
+  context: ContextUse.nullable(),
 });
 export type ClientSession = z.infer<typeof ClientSession>;
 

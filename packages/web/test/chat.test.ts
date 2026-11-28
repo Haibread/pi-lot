@@ -208,6 +208,8 @@ describe("sessions", () => {
       status: "running" as const,
       cost: 0,
       result: null,
+      turn: null,
+      context: null,
     };
     const state = chatReducer(initialChat, {
       type: "received",

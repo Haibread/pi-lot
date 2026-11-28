@@ -189,7 +189,7 @@ Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`,
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to `main` or `master`, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
 
-**Overview** shows what needs you, the active sessions and what they spent; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
+**Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
 
 ### Discord
 

@@ -47,7 +47,7 @@ function toolResultOf(context: { messages: { role: string; content?: unknown }[]
   return last.content.map((part) => ("text" in part ? part.text : "")).join("");
 }
 
-async function setup(configFile?: string) {
+async function setup(configFile?: string, sessionsEveryMs?: number) {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(
     registry,
@@ -59,6 +59,7 @@ async function setup(configFile?: string) {
     agent: scripted.agent,
     memory: scripted.memory,
     ...(configFile === undefined ? {} : { configFile }),
+    ...(sessionsEveryMs === undefined ? {} : { sessionsEveryMs }),
   });
   return { registry, hub, ...scripted };
 }
@@ -268,6 +269,41 @@ describe("session activity", () => {
     hub.follow(follower, null);
     hub.workerEvent("dev-1", batch("third"));
     expect(follower.received).toHaveLength(2);
+  });
+
+  test("the session list carries the turn and the context, one list per interval", async () => {
+    const { registry, hub } = await setup(undefined, 20);
+    fakeWorker(registry);
+    registry.createSession({ worker: "dev-1", cwd: "/srv/repos/app", prompt: "go" });
+    const c = client();
+    hub.connect(c);
+    const turn = { startedAt: "2026-11-28T10:00:00.000Z", endedAt: null };
+    const context = { tokens: 42_000, window: 200_000, percent: 21 };
+    await Bun.sleep(0);
+    const lists = c.sessions.length;
+    for (let i = 0; i < 5; i++) {
+      hub.workerEvent("dev-1", {
+        type: "session.activity",
+        body: {
+          sessionId: "s-1",
+          events: [event(`e${i}`)],
+          dropped: 0,
+          turn,
+          context: { ...context, tokens: 42_000 + i },
+        },
+      });
+    }
+    expect(c.sessions).toHaveLength(lists);
+    await Bun.sleep(60);
+    expect(c.sessions).toHaveLength(lists + 1);
+    expect(c.sessions.at(-1)?.[0]).toMatchObject({
+      turn,
+      context: { ...context, tokens: 42_004 },
+    });
+
+    hub.workerEvent("dev-1", batch("same"));
+    await Bun.sleep(60);
+    expect(c.sessions).toHaveLength(lists + 1);
   });
 
   test("ignores activity for a session another workstation owns, or an unknown one", async () => {
@@ -675,6 +711,8 @@ describe("Hub session list", () => {
           status: "starting",
           cost: 0,
           result: null,
+          turn: null,
+          context: null,
         },
       ],
     ]);

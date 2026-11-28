@@ -201,4 +201,14 @@ describe("the web interface in a real browser", () => {
     await page.getByText("Context of 200k").waitFor();
     await page.getByText("21%").waitFor();
   });
+
+  test("Overview's session rows show the turn's elapsed time and the context use", async () => {
+    await page.evaluate(`location.hash = "overview"`);
+    const row = page.locator(".ovs .row", { hasText: "notes" });
+    await row
+      .locator(".c-el")
+      .getByText(/^\d+ (s|min)$/)
+      .waitFor();
+    await row.locator(".c-cx").getByText("21%").waitFor();
+  });
 });
