@@ -15,7 +15,7 @@ import { z } from "zod";
 import type { Auth, AuthResult } from "./auth.ts";
 import type { Conversation } from "./channel.ts";
 import { webConversation } from "./channels/web.ts";
-import type { Hub } from "./hub.ts";
+import { type Hub, queueAlert } from "./hub.ts";
 import { log } from "./log.ts";
 import { PI_VERSION } from "./pi.ts";
 import type { Workstations } from "./workstations.ts";
@@ -84,6 +84,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     }
     workerSockets.get(name)?.send(queued.envelope);
     return true;
+  };
+  link.onQueueChange = ({ peer, level, size, limit }) => {
+    const name = workstations.list().find((w) => w.publicKey === peer)?.name;
+    if (name === undefined) {
+      return;
+    }
+    hub.alert(queueAlert(name, level, size, limit));
   };
   const pendingHello = (publicKey: string): Hello | null => {
     const data = pendingSockets.get(publicKey)?.data;

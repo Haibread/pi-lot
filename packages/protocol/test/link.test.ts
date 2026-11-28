@@ -68,4 +68,45 @@ describe("DurableQueue", () => {
     expect(store.queue("b").unacknowledged()).toEqual([]);
     expect(store.queue("b").enqueue("y", {})).toMatchObject({ seq: 1 });
   });
+
+  test("reports a queue once per threshold and again once it has drained", () => {
+    const store = new LinkStore(new Database(":memory:"), 10);
+    const changes: Array<[string, number]> = [];
+    store.onQueueChange = ({ level, size }) => changes.push([level, size]);
+    const queue = store.queue("hub");
+    for (let i = 0; i < 7; i++) {
+      queue.enqueue("a", {});
+    }
+    expect(changes).toEqual([]);
+    queue.enqueue("a", {});
+    queue.enqueue("a", {});
+    expect(changes).toEqual([["high", 8]]);
+    queue.enqueue("a", {});
+    expect(queue.enqueue("a", {})).toEqual({ ok: false });
+    expect(changes).toEqual([
+      ["high", 8],
+      ["full", 10],
+    ]);
+    queue.ack(1);
+    queue.enqueue("a", {});
+    expect(changes).toHaveLength(2);
+    queue.ack(6);
+    expect(changes.at(-1)).toEqual(["ok", 5]);
+    expect(changes).toHaveLength(3);
+  });
+
+  test("tracks each peer's queue on its own and forgets a peer", () => {
+    const store = new LinkStore(new Database(":memory:"), 2);
+    const changes: string[] = [];
+    store.onQueueChange = ({ peer, level }) => changes.push(`${peer}:${level}`);
+    store.queue("a").enqueue("x", {});
+    store.queue("a").enqueue("x", {});
+    expect(changes).toEqual(["a:full"]);
+    store.queue("b").enqueue("x", {});
+    expect(changes).toEqual(["a:full"]);
+    store.queue("b").enqueue("x", {});
+    expect(changes).toEqual(["a:full", "b:full"]);
+    store.queue("a").forget();
+    expect(changes.at(-1)).toBe("a:ok");
+  });
 });

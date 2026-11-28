@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   WorkerEvent,
 } from "@pi-lot/protocol";
+import type { QueueLevel } from "@pi-lot/protocol/link";
 import type { Agent } from "./agent.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import { log } from "./log.ts";
@@ -31,6 +32,16 @@ export function untrusted(source: string, text: string): string {
 
 function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
+}
+
+export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
+  if (level === "full") {
+    return `The queue to ${name} is full (${limit} messages): it refuses new sessions and messages until the workstation catches up.`;
+  }
+  if (level === "high") {
+    return `The queue to ${name} holds ${size} of ${limit} messages: the workstation is offline or not keeping up.`;
+  }
+  return `The queue to ${name} is back to normal (${size} of ${limit} messages).`;
 }
 
 export class Hub implements ChannelHub {
@@ -278,6 +289,14 @@ export class Hub implements ChannelHub {
   // A one-line notice from the hub's code, never from the LLM.
   announce(text: string): void {
     this.#notify(text);
+  }
+
+  // A notice to every conversation, for what the owner must see wherever they are looking.
+  alert(text: string): void {
+    for (const conversation of this.#conversations.values()) {
+      conversation.send({ type: "notice", text });
+    }
+    log.warning("alert", { text, conversations: this.#conversations.size });
   }
 
   #notify(text: string): void {
