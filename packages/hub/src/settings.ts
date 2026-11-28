@@ -1,13 +1,14 @@
 // What the owner configures by file rather than by flag: `hub.yaml` (projects, daily budget,
 // session limits, quiet hours, the archive's retention, the hub session's rotation, how long a
-// request waits for an offline workstation), and the hub agent's system prompt in the memory
-// directory. Read at start-up and on `/reload`.
+// request waits for an offline workstation, the encrypted backup), and the hub agent's system
+// prompt in the memory directory. Read at start-up and on `/reload`.
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { BranchName, WorkstationName } from "@pi-lot/protocol";
 import { z } from "zod";
 import { SYSTEM_PROMPT } from "./agent.ts";
 import { DEFAULT_RETENTION_DAYS } from "./archive.ts";
+import { type BackupConfig, DEFAULT_KEEP } from "./backup.ts";
 import { isTimezone, type Limits } from "./budget.ts";
 import { DEFAULT_ROTATION, type Rotation } from "./handover.ts";
 import { DEFAULT_WAIT_HOURS, MAX_WAIT_HOURS } from "./waiting.ts";
@@ -53,6 +54,13 @@ export const HubFile = z
       })
       .optional(),
     waiting: z.strictObject({ hours: z.number().positive().max(MAX_WAIT_HOURS) }).optional(),
+    backup: z
+      .strictObject({
+        directory: z.string().refine(isAbsolute, "expected an absolute path"),
+        recipient: z.string().regex(/^age1[a-z0-9]{58}$/, "expected an age public key (age1…)"),
+        keep: z.number().int().positive().max(3650).optional(),
+      })
+      .optional(),
     projects: z
       .array(Project)
       .default([])
@@ -81,6 +89,7 @@ export interface Settings {
   retentionDays: number;
   rotation: Rotation;
   waitHours: number;
+  backup: BackupConfig | null;
   rules: string;
   rulesFile: string | null;
 }
@@ -168,6 +177,9 @@ export function loadSettings(
         contextPercent: parsed.data.rotation?.contextPercent ?? DEFAULT_ROTATION.contextPercent,
       },
       waitHours: parsed.data.waiting?.hours ?? DEFAULT_WAIT_HOURS,
+      backup: parsed.data.backup
+        ? { ...parsed.data.backup, keep: parsed.data.backup.keep ?? DEFAULT_KEEP }
+        : null,
       ...rules.value,
     },
   };

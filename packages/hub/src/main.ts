@@ -6,6 +6,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
 import { Archive } from "./archive.ts";
 import { Auth } from "./auth.ts";
+import { Backup } from "./backup.ts";
 import { Budget } from "./budget.ts";
 import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
@@ -83,6 +84,12 @@ archive.purge();
 // Nothing else ages the archive between reloads.
 const purgeTimer = setInterval(() => archive.purge(), 3_600_000);
 purgeTimer.unref();
+const backup = new Backup({ source: store, onFailure: (text) => hub.alert(text) });
+backup.configure(settings.backup);
+// A day is long: the hour only bounds how late a missed backup is retried.
+const backupTimer = setInterval(() => void backup.runIfDue(), 3_600_000);
+backupTimer.unref();
+void backup.runIfDue();
 const agent = await createHubAgent({
   router,
   memory,
@@ -100,6 +107,7 @@ const hub = new Hub({
   history: store,
   archive,
   rotation: settings.rotation,
+  backup,
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
@@ -162,6 +170,7 @@ async function shutdown(signal: string): Promise<void> {
   clearInterval(purgeTimer);
   clearInterval(rotationTimer);
   clearInterval(waitingTimer);
+  clearInterval(backupTimer);
   await server.stop();
   await statusServer.stop();
   await hub.idle();

@@ -10,6 +10,7 @@ import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
 import type { Archive, ResultKind } from "./archive.ts";
+import type { Backup } from "./backup.ts";
 import type { Budget } from "./budget.ts";
 import type { ChannelHub, Conversation, Inbound, Output } from "./channel.ts";
 import {
@@ -119,6 +120,7 @@ export class Hub implements ChannelHub {
   readonly router: Router;
   readonly budget: Budget;
   readonly waiting: WaitingRequests;
+  readonly backup: Backup | undefined;
   #agent: Agent;
   #memory: Memory;
   #configFile: string | undefined;
@@ -161,6 +163,7 @@ export class Hub implements ChannelHub {
     sessionsEveryMs?: number;
     archive?: Archive;
     rotation?: Rotation;
+    backup?: Backup;
     now?: () => number;
   }) {
     this.#now = options.now ?? Date.now;
@@ -176,6 +179,7 @@ export class Hub implements ChannelHub {
     this.budget = options.router.budget;
     this.waiting = options.router.waiting;
     this.waiting.onChange(() => this.#toLive(this.waitingOutput()));
+    this.backup = options.backup;
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
@@ -905,7 +909,7 @@ export class Hub implements ChannelHub {
       });
       return;
     }
-    const { projects, limits, retentionDays, rotation, waitHours, rules, rulesFile } =
+    const { projects, limits, retentionDays, rotation, waitHours, backup, rules, rulesFile } =
       result.settings;
     this.#rotation = rotation;
     this.waiting.configure(waitHours);
@@ -913,6 +917,8 @@ export class Hub implements ChannelHub {
     this.budget.configure(limits);
     this.#archive?.configure(retentionDays);
     this.#archive?.purge();
+    this.backup?.configure(backup);
+    void this.backup?.runIfDue();
     this.#agent.setRules(rules);
     log.info("config.reloaded", { projects: projects.length, rulesFile });
     this.#toLive(this.#budgetOutput());
