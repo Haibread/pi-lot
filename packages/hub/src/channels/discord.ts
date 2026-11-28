@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ApprovalAnswer, ApprovalOutcome, ClientApproval } from "@pi-lot/protocol";
 import {
   type Attachment,
@@ -202,17 +203,41 @@ export class DiscordChannel {
   #conversations = new Map<string, Conversation>();
   #approvals = new Map<string, ShownApproval[]>();
   #order = new Map<string, Promise<unknown>>();
+  #onStatus: (available: boolean) => void;
+  #retry: { initialMs: number; maxMs: number };
+  #stopped = new AbortController();
 
   constructor(options: {
     hub: ChannelHub;
     gateway: DiscordGateway;
     ownerId: string;
     channelIds?: readonly string[];
+    onStatus?: (available: boolean) => void;
+    retry?: { initialMs: number; maxMs: number };
   }) {
     this.#hub = options.hub;
     this.#gateway = options.gateway;
     this.#ownerId = options.ownerId;
     this.#channelIds = new Set(options.channelIds ?? []);
+    this.#onStatus = options.onStatus ?? (() => {});
+    this.#retry = options.retry ?? { initialMs: 1000, maxMs: 5 * 60 * 1000 };
+  }
+
+  // Starts the gateway, again with a doubling delay after each failure, until it is up or the
+  // channel is stopped. Once up, discord.js reconnects a dropped connection by itself.
+  async connect(): Promise<void> {
+    for (let delay = this.#retry.initialMs; !this.#stopped.signal.aborted; ) {
+      try {
+        await this.start();
+        this.#onStatus(true);
+        return;
+      } catch (error) {
+        log.error("discord.start_failed", { error, retryInMs: delay });
+        this.#onStatus(false);
+        await sleep(delay, undefined, { signal: this.#stopped.signal }).catch(() => {});
+        delay = Math.min(delay * 2, this.#retry.maxMs);
+      }
+    }
   }
 
   start(): Promise<void> {
@@ -223,6 +248,7 @@ export class DiscordChannel {
   }
 
   async stop(): Promise<void> {
+    this.#stopped.abort();
     for (const conversation of this.#conversations.values()) {
       this.#hub.disconnect(conversation.id);
     }
