@@ -5,6 +5,7 @@ import type { HistoryEntry } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
 import type { ArchivedResult, ArchiveHit, ArchiveStore } from "./archive.ts";
 import type { SpendLedger } from "./budget.ts";
+import type { ThreadLink, ThreadStore } from "./channels/discord.ts";
 import type { ConversationHistory } from "./hub.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
 
@@ -109,10 +110,17 @@ const MIGRATIONS = [
   `ALTER TABLE passkeys ADD COLUMN last_used_at INTEGER;
    ALTER TABLE web_sessions ADD COLUMN passkey_id TEXT;
    DELETE FROM web_sessions;`,
+  `CREATE TABLE discord_threads (
+     thread_id TEXT PRIMARY KEY,
+     channel_id TEXT NOT NULL,
+     session_id TEXT NOT NULL
+   );`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store implements SessionPersistence, SpendLedger, ConversationHistory, ArchiveStore {
+export class Store
+  implements SessionPersistence, SpendLedger, ConversationHistory, ArchiveStore, ThreadStore
+{
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -262,6 +270,26 @@ export class Store implements SessionPersistence, SpendLedger, ConversationHisto
             text: row.text,
           },
     );
+  }
+
+  threads(): ThreadLink[] {
+    return this.#db
+      .query<{ threadId: string; channelId: string; sessionId: string }, []>(
+        "SELECT thread_id AS threadId, channel_id AS channelId, session_id AS sessionId FROM discord_threads",
+      )
+      .all();
+  }
+
+  addThread(link: ThreadLink): void {
+    this.#db
+      .query(
+        "INSERT OR REPLACE INTO discord_threads (thread_id, channel_id, session_id) VALUES (?, ?, ?)",
+      )
+      .run(link.threadId, link.channelId, link.sessionId);
+  }
+
+  removeThread(threadId: string): void {
+    this.#db.query("DELETE FROM discord_threads WHERE thread_id = ?").run(threadId);
   }
 
   purgeBefore(at: number): { messages: number; results: number } {

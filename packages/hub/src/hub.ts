@@ -23,7 +23,7 @@ import {
 } from "./handover.ts";
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
-import type { Registry, SessionRecord } from "./registry.ts";
+import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
 import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
@@ -315,6 +315,15 @@ export class Hub implements ChannelHub {
     if (place) {
       this.#sessionConversations.set(session.sessionId, place);
     }
+  }
+
+  resumeSession(sessionId: string, place: Conversation): boolean {
+    const session = this.registry.sessions.get(sessionId);
+    if (!session || ENDED.has(session.status)) {
+      return false;
+    }
+    this.#sessionConversations.set(sessionId, place);
+    return true;
   }
 
   sendToSession(conversation: Conversation, sessionId: string, text: string): void {

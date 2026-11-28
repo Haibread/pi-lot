@@ -208,6 +208,19 @@ function threadName(session: StartedSession): string {
   return name.length > THREAD_NAME_MAX ? `${name.slice(0, THREAD_NAME_MAX - 1)}…` : name;
 }
 
+// A session's thread, kept across hub restarts.
+export interface ThreadLink {
+  threadId: string;
+  channelId: string;
+  sessionId: string;
+}
+
+export interface ThreadStore {
+  threads(): ThreadLink[];
+  addThread(link: ThreadLink): void;
+  removeThread(threadId: string): void;
+}
+
 export class DiscordChannel {
   #hub: ChannelHub;
   #gateway: DiscordGateway;
@@ -218,6 +231,7 @@ export class DiscordChannel {
   #order = new Map<string, Promise<unknown>>();
   // The sessions that have a thread of their own, by thread id.
   #sessionThreads = new Map<string, { sessionId: string; conversation: Conversation }>();
+  #threadStore: ThreadStore | undefined;
   #onStatus: (available: boolean) => void;
   #retry: { initialMs: number; maxMs: number };
   #stopped = new AbortController();
@@ -227,6 +241,7 @@ export class DiscordChannel {
     gateway: DiscordGateway;
     ownerId: string;
     channelIds?: readonly string[];
+    threadStore?: ThreadStore;
     onStatus?: (available: boolean) => void;
     retry?: { initialMs: number; maxMs: number };
   }) {
@@ -234,8 +249,26 @@ export class DiscordChannel {
     this.#gateway = options.gateway;
     this.#ownerId = options.ownerId;
     this.#channelIds = new Set(options.channelIds ?? []);
+    this.#threadStore = options.threadStore;
     this.#onStatus = options.onStatus ?? (() => {});
     this.#retry = options.retry ?? { initialMs: 1000, maxMs: 5 * 60 * 1000 };
+    this.#restoreThreads();
+  }
+
+  // A thread whose session the hub no longer runs (ended, lost, or unknown) is forgotten.
+  #restoreThreads(): void {
+    for (const link of this.#threadStore?.threads() ?? []) {
+      const conversation = this.#threadConversation(
+        link.channelId,
+        link.sessionId,
+        () => link.threadId,
+      );
+      if (this.#hub.resumeSession(link.sessionId, conversation)) {
+        this.#sessionThreads.set(link.threadId, { sessionId: link.sessionId, conversation });
+      } else {
+        this.#threadStore?.removeThread(link.threadId);
+      }
+    }
   }
 
   // Starts the gateway, again with a doubling delay after each failure, until it is up or the
@@ -369,17 +402,26 @@ export class DiscordChannel {
   // the channel instead.
   #openThread(channelId: string, session: StartedSession): Conversation {
     let threadId: string | null = null;
-    const conversation: Conversation = {
-      id: `discord:session:${session.sessionId}`,
-      channel: "discord",
-      capabilities: DISCORD_CAPABILITIES,
-      send: (output) => this.#send(channelId, output, () => threadId ?? channelId),
-    };
+    const conversation = this.#threadConversation(
+      channelId,
+      session.sessionId,
+      () => threadId ?? channelId,
+    );
     void this.#inOrder(channelId, async () => {
       threadId = await this.#gateway.createThread(channelId, threadName(session));
       this.#sessionThreads.set(threadId, { sessionId: session.sessionId, conversation });
+      this.#threadStore?.addThread({ threadId, channelId, sessionId: session.sessionId });
     });
     return conversation;
+  }
+
+  #threadConversation(channelId: string, sessionId: string, to: () => string): Conversation {
+    return {
+      id: `discord:session:${sessionId}`,
+      channel: "discord",
+      capabilities: DISCORD_CAPABILITIES,
+      send: (output) => this.#send(channelId, output, to),
+    };
   }
 
   #send(channelId: string, output: Output, to: () => string = () => channelId): void {
