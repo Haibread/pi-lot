@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Budget, type Limits } from "../src/budget.ts";
 import type { Conversation, Output } from "../src/channel.ts";
@@ -145,10 +145,15 @@ async function setup(limits: Limits = PARIS, start = "12:00", configFile?: strin
   const registry = new Registry({ newId: sequentialIds() });
   const budget = new Budget(undefined, time.now);
   budget.configure(limits);
-  const scripted = await scriptedAgent(registry, new Router(registry, [], budget));
+  const scripted = await scriptedAgent(
+    registry,
+    new Router(registry, [], budget),
+    configFile === undefined ? undefined : dirname(configFile),
+  );
   const hub = new Hub({
     router: scripted.router,
     agent: scripted.agent,
+    memory: scripted.memory,
     ...(configFile === undefined ? {} : { configFile }),
   });
   return { time, registry, budget, hub, ...scripted };
