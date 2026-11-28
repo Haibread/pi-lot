@@ -8,7 +8,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
 import { ApprovalView } from "./approval.tsx";
-import { type AuthState, fetchAuthState, SignIn, signOut } from "./auth.tsx";
+import { type AuthState, fetchAuthState, recovering, SignIn, signOut, useHash } from "./auth.tsx";
 import { chatReducer, hubReplies, initialChat } from "./chat.ts";
 import { LiveView } from "./live.tsx";
 import { followed } from "./model.ts";
@@ -224,16 +224,18 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
 
 function App() {
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [hash, readHash] = useHash();
   const refresh = useCallback(() => {
+    readHash();
     fetchAuthState()
       .then(setAuth)
       .catch(() => setAuth(null));
-  }, []);
+  }, [readHash]);
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  if (auth?.authenticated) {
+  if (auth?.authenticated && !recovering(auth, hash)) {
     return <Console onSignedOut={refresh} />;
   }
   return (

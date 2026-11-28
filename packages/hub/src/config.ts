@@ -39,6 +39,7 @@ export function defaultStateDir(env: Record<string, string | undefined>): string
 
 export const USAGE = `Usage: pi-lot-hub [options]
        pi-lot-hub status [--state-dir <dir>]
+       pi-lot-hub recover [--state-dir <dir>]
 
 Options (each one also reads the environment variable in brackets):
   --host <host>           Address to listen on (default: 127.0.0.1) [PI_LOT_HOST]
@@ -62,7 +63,8 @@ Options (each one also reads the environment variable in brackets):
   -h, --help              Show this help
 
 status prints the workstations, sessions, queue sizes, approvals and grants of the running hub that
-keeps its database in the state directory.
+keeps its database in the state directory. recover asks that hub for a one-time link, valid
+fifteen minutes, that registers a new passkey and signs out every browser.
 
 The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag.`;
 

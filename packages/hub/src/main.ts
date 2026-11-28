@@ -13,6 +13,7 @@ import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
+import { runRecover } from "./recovery.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
@@ -23,6 +24,9 @@ import { Workstations } from "./workstations.ts";
 
 if (Bun.argv[2] === "status") {
   process.exit(await runStatus(Bun.argv.slice(3), process.env));
+}
+if (Bun.argv[2] === "recover") {
+  process.exit(await runRecover(Bun.argv.slice(3), process.env));
 }
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
@@ -111,8 +115,10 @@ const server = startServer({
   link: store.link,
   inboundQueued,
 });
-const statusServer = startStatusServer(statusSocketPath(config.stateDir), () =>
-  buildStatus({ hub, workstations, link: store.link, inboundQueued }),
+const statusServer = startStatusServer(
+  statusSocketPath(config.stateDir),
+  () => buildStatus({ hub, workstations, link: store.link, inboundQueued }),
+  () => `${config.publicUrl}/#setup=${auth.issueRecoveryToken()}`,
 );
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {

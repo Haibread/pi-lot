@@ -1,6 +1,7 @@
 // The hub's view of itself for the owner at a shell: a report served on a Unix socket in the
-// state directory, and the `status` command that reads it. The socket is 0600 in a 0700
-// directory, so only the account running the hub can ask; nothing here listens on the network.
+// state directory, and the `status` command that reads it. The same socket hands out recovery
+// links. It is 0600 in a 0700 directory, so only the account running the hub can ask; nothing
+// here listens on the network.
 import { chmodSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -79,14 +80,25 @@ export function buildStatus({
   };
 }
 
-export function startStatusServer(path: string, report: () => StatusReport) {
+// `recover` gives the link `pi-lot-hub recover` prints (see recovery.ts).
+export function startStatusServer(
+  path: string,
+  report: () => StatusReport,
+  recover?: () => string,
+) {
   rmSync(path, { force: true });
   const server = Bun.serve({
     unix: path,
-    fetch: (request) =>
-      new URL(request.url).pathname === "/status"
-        ? Response.json(report())
-        : new Response("not found", { status: 404 }),
+    fetch: (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/status") {
+        return Response.json(report());
+      }
+      if (pathname === "/recover" && request.method === "POST" && recover) {
+        return Response.json({ url: recover() });
+      }
+      return new Response("not found", { status: 404 });
+    },
   });
   chmodSync(path, 0o600);
   return {

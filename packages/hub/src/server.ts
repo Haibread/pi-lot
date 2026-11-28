@@ -12,7 +12,7 @@ import index from "@pi-lot/web/index.html";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { Server, ServerWebSocket } from "bun";
 import { z } from "zod";
-import type { Auth, AuthResult } from "./auth.ts";
+import type { Auth, AuthResult, ChangeResult, Refusal } from "./auth.ts";
 import type { Conversation } from "./channel.ts";
 import { webConversation } from "./channels/web.ts";
 import { type Hub, queueAlert } from "./hub.ts";
@@ -22,6 +22,7 @@ import type { Workstations } from "./workstations.ts";
 
 export const CLOSE_INVALID = 4400;
 export const CLOSE_REVOKED = 4403;
+export const CLOSE_SIGNED_OUT = 4401;
 
 type Hello = WorkerEvent<"worker.hello">["body"];
 
@@ -34,7 +35,7 @@ type SocketData =
       publicKey: string | null;
       pending: Hello | null;
     }
-  | { kind: "client"; id: string; conversation: Conversation | null };
+  | { kind: "client"; id: string; session: string; conversation: Conversation | null };
 
 export interface ServerOptions {
   hub: Hub;
@@ -52,7 +53,15 @@ export interface ServerOptions {
 const Credential = z.looseObject({ id: z.string().min(1), type: z.literal("public-key") });
 const SetupBody = z.object({ setupToken: z.string().min(1) });
 const RegisterBody = SetupBody.extend({ response: Credential });
-const LoginBody = z.object({ response: Credential });
+const CredentialBody = z.object({ response: Credential });
+
+const REFUSAL_STATUS: Record<Refusal, number> = {
+  "signed-out": 401,
+  unconfirmed: 403,
+  invalid: 400,
+  last: 409,
+  unknown: 404,
+};
 
 // WebSockets are exempt from the same-origin policy, and a cross-site form can still
 // POST: without this check, any page open in the user's browser could drive the hub.
@@ -206,6 +215,24 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     (handler: (request: Request) => Promise<Response>) =>
     (request: Request): Promise<Response> | Response =>
       sameOrigin(request, publicOrigin) ? handler(request) : forbidden();
+  const changed = (request: Request, result: ChangeResult) => {
+    if (!result.ok) {
+      return Response.json({ error: result.error }, { status: REFUSAL_STATUS[result.reason] });
+    }
+    // Removing the passkey that opened this session ends the session too.
+    const signedOut = !auth.authenticated(request.headers.get("cookie"));
+    return new Response(null, {
+      status: 204,
+      headers: signedOut ? { "Set-Cookie": auth.clearedCookie() } : {},
+    });
+  };
+  auth.onSessionsEnded(() => {
+    for (const socket of clientSockets) {
+      if (socket.data.kind === "client" && !auth.sessionValid(socket.data.session)) {
+        socket.close(CLOSE_SIGNED_OUT, "signed out");
+      }
+    }
+  });
 
   workstations.onDecision((workstation, decision) => {
     if (decision === "approve") {
@@ -263,12 +290,73 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       },
       "/auth/login": {
         POST: post(async (request) => {
-          const body = await readJson(request, LoginBody);
+          const body = await readJson(request, CredentialBody);
           if (!body) {
             return badRequest();
           }
           return signedIn(await auth.login(body.response as unknown as AuthenticationResponseJSON));
         }),
+      },
+      "/auth/confirm/options": {
+        POST: post(async (request) => {
+          const options = await auth.confirmationOptions(request.headers.get("cookie"));
+          return options
+            ? Response.json(options)
+            : Response.json({ error: "Sign in first." }, { status: 401 });
+        }),
+      },
+      "/auth/confirm": {
+        POST: post(async (request) => {
+          const body = await readJson(request, CredentialBody);
+          if (!body) {
+            return badRequest();
+          }
+          return changed(
+            request,
+            await auth.confirm(
+              request.headers.get("cookie"),
+              body.response as unknown as AuthenticationResponseJSON,
+            ),
+          );
+        }),
+      },
+      "/auth/passkeys": {
+        GET: (request: Request) => {
+          const passkeys = auth.passkeys(request.headers.get("cookie"));
+          return passkeys
+            ? Response.json(passkeys)
+            : Response.json({ error: "Sign in first." }, { status: 401 });
+        },
+        POST: post(async (request) => {
+          const body = await readJson(request, CredentialBody);
+          if (!body) {
+            return badRequest();
+          }
+          return changed(
+            request,
+            await auth.addPasskey(
+              request.headers.get("cookie"),
+              body.response as unknown as RegistrationResponseJSON,
+            ),
+          );
+        }),
+      },
+      "/auth/passkeys/options": {
+        POST: post(async (request) => {
+          const options = await auth.additionOptions(request.headers.get("cookie"));
+          return "challenge" in options ? Response.json(options) : changed(request, options);
+        }),
+      },
+      "/auth/passkeys/:id": {
+        DELETE: post(async (request) =>
+          changed(
+            request,
+            auth.removePasskey(
+              request.headers.get("cookie"),
+              (request as Request & { params: { id: string } }).params.id,
+            ),
+          ),
+        ),
       },
       "/auth/logout": {
         POST: post(async (request) => {
@@ -303,11 +391,17 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           });
           return forbidden();
         }
-        if (!auth.authenticated(request.headers.get("cookie"))) {
+        const session = auth.sessionId(request.headers.get("cookie"));
+        if (session === null) {
           log.warning("client.rejected", { reason: "not signed in" });
           return new Response("unauthorized", { status: 401 });
         }
-        const data: SocketData = { kind: "client", id: crypto.randomUUID(), conversation: null };
+        const data: SocketData = {
+          kind: "client",
+          id: crypto.randomUUID(),
+          session,
+          conversation: null,
+        };
         return server.upgrade(request, { data })
           ? undefined
           : new Response("upgrade failed", { status: 400 });
