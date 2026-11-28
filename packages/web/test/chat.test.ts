@@ -92,6 +92,8 @@ describe("workstations", () => {
       online: false,
       piVersion: "1.7.0",
       piMismatch: false,
+      outbound: null,
+      inbound: null,
     };
     const first = chatReducer(initialChat, {
       type: "received",

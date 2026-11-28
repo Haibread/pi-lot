@@ -26,6 +26,11 @@ function PiVersion({ workstation }: { workstation: ClientWorkstation }) {
   );
 }
 
+function queueText(workstation: ClientWorkstation): string {
+  const size = (n: number | null) => (n === null ? "—" : String(n));
+  return `${size(workstation.outbound)} out · ${size(workstation.inbound)} in`;
+}
+
 function RevokeConfirm({
   workstation,
   sessions,
@@ -84,6 +89,7 @@ function WorkstationRows({
           <span className="cell c-st amber">{status.word}</span>
           <span className="cell c-ro muted">—</span>
           <PiVersion workstation={workstation} />
+          <span className="cell c-qu muted">—</span>
           <span className="cell c-se r muted">—</span>
           <span className="cell c-sp r muted">—</span>
           <span className="cell c-ac">
@@ -104,6 +110,7 @@ function WorkstationRows({
           <span className="cell c-st">{status.word}</span>
           <span className="cell c-ro">Dev</span>
           <PiVersion workstation={workstation} />
+          <span className="cell c-qu">{queueText(workstation)}</span>
           <span className="cell c-se r">{on.length}</span>
           <span className="cell c-sp r">{spent}</span>
           <span className="cell c-ac">
@@ -120,7 +127,7 @@ function WorkstationRows({
           </span>
           <span className="cell c-mt sub2">
             {status.word} · Dev{workstation.piVersion ? ` · Pi ${workstation.piVersion}` : ""} ·{" "}
-            {count(on.length, "session")}
+            {count(on.length, "session")} · queue {queueText(workstation)}
           </span>
         </div>
         {confirming === workstation.publicKey ? (
@@ -205,6 +212,7 @@ export function MachinesView({
                 <span className="c-st">State</span>
                 <span className="c-ro">Role</span>
                 <span className="c-pi">Pi</span>
+                <span className="c-qu">Queues</span>
                 <span className="c-se r">Sessions</span>
                 <span className="c-sp r">Spend</span>
                 <span className="c-ac" />

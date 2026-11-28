@@ -74,6 +74,14 @@ describe("the web interface in a real browser", () => {
     expect(hub.registry.workers.get("dev-1")?.online).toBe(true);
   });
 
+  test("the workstation list shows each queue's size", async () => {
+    await page
+      .getByRole("navigation", { name: "Sections" })
+      .getByRole("link", { name: "Machines" })
+      .click();
+    await page.getByText("0 out · 0 in").first().waitFor();
+  });
+
   test("an approval request is answered from the page", async () => {
     hub.script([
       fauxAssistantMessage(
