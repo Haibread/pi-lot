@@ -894,17 +894,22 @@ export class Hub implements ChannelHub {
     }
   }
 
-  // The transcript joins what the owner typed beside it, marked, and becomes the turn's text.
+  // The transcript joins what the owner typed beside it, marked, and becomes the turn's text;
+  // a voice message that cannot be heard leaves the typed text alone.
   async #hear(turn: Turn, voice: Attachment): Promise<Turn | null> {
     if (!this.#voice) {
       return null;
     }
     const heard = await this.#voice.hear(voice);
+    const typed = turn.text.trim();
     if (!heard.ok) {
       turn.conversation.send({ type: "error", text: heard.error });
-      return null;
+      if (typed === "") {
+        return null;
+      }
+      this.#record("user", turn.conversation.channel, turn.text);
+      return { conversation: turn.conversation, text: turn.text };
     }
-    const typed = turn.text.trim();
     const text = `${typed === "" ? "" : `${typed}\n\n`}${TRANSCRIBED} ${heard.text}`;
     this.#record("user", turn.conversation.channel, text);
     turn.conversation.send({ type: "notice", text: `Heard: ${heard.text}` });

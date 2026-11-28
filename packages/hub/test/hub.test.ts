@@ -931,6 +931,22 @@ describe("voice messages", () => {
     expect(prompts).toEqual([]);
   });
 
+  test("one that cannot be read leaves the text typed beside it, answered in text", async () => {
+    const fake = fakeVoice();
+    fake.fail.transcribe = true;
+    const { hub, script, prompts } = await setup(undefined, undefined, fake.voice);
+    script([fauxAssistantMessage("Here.")]);
+    const chat = client("chat", notLive);
+    speak(hub, chat, "look at this");
+    await hub.idle();
+    expect(prompts.at(-1)).toEndWith("\n\nlook at this");
+    expect(fake.spoken).toEqual([]);
+    expect(chat.received).toEqual([
+      { type: "error", text: "The voice message could not be transcribed." },
+      { type: "reply", text: "Here." },
+    ]);
+  });
+
   test("a reply that cannot be spoken goes as text, with a notice", async () => {
     const fake = fakeVoice();
     fake.fail.synthesize = true;
