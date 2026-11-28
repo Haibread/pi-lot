@@ -91,6 +91,9 @@ export interface ChannelHub {
   receive: (conversation: Conversation, message: Inbound) => void;
   // The owner's message to one session, passed on by code: no LLM chooses the target.
   sendToSession: (conversation: Conversation, sessionId: string, text: string) => void;
+  // Gives a session that already runs its place back, after a restart. False when the hub
+  // knows no such session, or it has ended: its place is no longer needed.
+  resumeSession: (sessionId: string, place: Conversation) => boolean;
   answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
   // For a live conversation: the session whose activity it shows, or null for none.
   follow: (conversation: Conversation, sessionId: string | null) => void;

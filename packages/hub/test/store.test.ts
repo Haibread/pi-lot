@@ -94,7 +94,7 @@ describe("archive", () => {
             DROP TRIGGER results_fts_insert; DROP TRIGGER results_fts_delete;
             DROP TABLE messages_fts; DROP TABLE results_fts; DROP TABLE results;
             ALTER TABLE passkeys DROP COLUMN last_used_at;
-            ALTER TABLE web_sessions DROP COLUMN passkey_id;
+            ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
             PRAGMA user_version = 6;`);
     db.run(
       "INSERT INTO messages (at, kind, channel, text) VALUES (10, 'user', 'web', 'kept cobalt')",
@@ -114,7 +114,7 @@ describe("passkeys", () => {
     new Store(path).close();
     const db = new Database(path);
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
-            ALTER TABLE web_sessions DROP COLUMN passkey_id;
+            ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
             PRAGMA user_version = 7;`);
     db.query("INSERT INTO web_sessions (token_hash, expires_at) VALUES (?, ?)").run(
       "old",
@@ -145,6 +145,15 @@ describe("passkeys", () => {
     expect(store.webSession("by-a")).toBeUndefined();
     expect(store.webSession("by-b")).toEqual({ passkeyId: "b" });
     expect(store.passkeys().map((p) => p.id)).toEqual(["b"]);
+    store.close();
+  });
+
+  test("keeps a thread link until it is removed", () => {
+    const store = new Store(":memory:");
+    store.addThread({ threadId: "t1", channelId: "c1", sessionId: "s-1" });
+    store.addThread({ threadId: "t2", channelId: "c1", sessionId: "s-2" });
+    store.removeThread("t1");
+    expect(store.threads()).toEqual([{ threadId: "t2", channelId: "c1", sessionId: "s-2" }]);
     store.close();
   });
 });

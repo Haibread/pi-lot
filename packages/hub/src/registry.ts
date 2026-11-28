@@ -43,7 +43,7 @@ export interface SessionPersistence {
 
 export type RegistryResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
-const ENDED: ReadonlySet<HubSessionStatus> = new Set(["exited", "failed", "lost"]);
+export const ENDED: ReadonlySet<HubSessionStatus> = new Set(["exited", "failed", "lost"]);
 
 function within(dir: string, root: string): boolean {
   const rel = relative(normalize(root), normalize(dir));
