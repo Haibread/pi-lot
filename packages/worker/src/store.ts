@@ -1,7 +1,10 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { AppliedPolicy } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
+import { policyHash } from "@pi-lot/protocol/policy-hash";
+import type { PolicyStore } from "./policy-state.ts";
 
 export type StoredStatus = "running" | "idle" | "exited";
 
@@ -10,6 +13,8 @@ export interface StoredSession {
   cwd: string;
   label: string | null;
   readOnly: boolean;
+  // The directory the hub asked for, symbolic links resolved: its policy profile applies.
+  dir: string;
   status: StoredStatus;
   // The commit a writing session's worktree started from, which its changes are counted against.
   baseCommit: string | null;
@@ -28,9 +33,9 @@ export interface GrantStore {
   removeGrant(ruleId: string): boolean;
 }
 
-// The worker's durable state: its sessions, its "always" grants and its link to the hub, in one
-// SQLite file.
-export class WorkerStore implements GrantStore {
+// The worker's durable state: its sessions, its "always" grants, the policy it applies and its
+// link to the hub, in one SQLite file.
+export class WorkerStore implements GrantStore, PolicyStore {
   readonly link: LinkStore;
   readonly #db: Database;
 
@@ -52,10 +57,17 @@ export class WorkerStore implements GrantStore {
     if (!columns.some((column) => column.name === "base_commit")) {
       this.#db.run("ALTER TABLE sessions ADD COLUMN base_commit TEXT");
     }
+    if (!columns.some((column) => column.name === "dir")) {
+      this.#db.run("ALTER TABLE sessions ADD COLUMN dir TEXT");
+    }
     this.#db.run(`CREATE TABLE IF NOT EXISTS grants (
       rule_id TEXT PRIMARY KEY,
       description TEXT NOT NULL,
       granted_at TEXT NOT NULL
+    )`);
+    this.#db.run(`CREATE TABLE IF NOT EXISTS policy (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      applied TEXT NOT NULL
     )`);
     this.link = new LinkStore(this.#db, queueLimit);
   }
@@ -74,10 +86,11 @@ export class WorkerStore implements GrantStore {
           read_only: number;
           status: StoredStatus;
           base_commit: string | null;
+          dir: string | null;
         },
         []
       >(
-        "SELECT session_id, cwd, label, read_only, status, base_commit FROM sessions ORDER BY created_at",
+        "SELECT session_id, cwd, label, read_only, status, base_commit, dir FROM sessions ORDER BY created_at",
       )
       .all()
       .map((row) => ({
@@ -87,13 +100,14 @@ export class WorkerStore implements GrantStore {
         readOnly: row.read_only === 1,
         status: row.status,
         baseCommit: row.base_commit,
+        dir: row.dir ?? row.cwd,
       }));
   }
 
   addSession(session: StoredSession): void {
     this.#db
       .query(
-        "INSERT INTO sessions (session_id, cwd, label, read_only, status, base_commit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (session_id, cwd, label, read_only, status, base_commit, dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         session.sessionId,
@@ -102,6 +116,7 @@ export class WorkerStore implements GrantStore {
         session.readOnly ? 1 : 0,
         session.status,
         session.baseCommit,
+        session.dir,
         Date.now(),
       );
   }
@@ -131,5 +146,32 @@ export class WorkerStore implements GrantStore {
 
   removeGrant(ruleId: string): boolean {
     return this.#db.query("DELETE FROM grants WHERE rule_id = ?").run(ruleId).changes > 0;
+  }
+
+  // A row that no longer parses or whose hash does not match is ignored: the hub pushes its
+  // policy again on the next connection.
+  policy(): AppliedPolicy | null {
+    const row = this.#db
+      .query<{ applied: string }, []>("SELECT applied FROM policy WHERE id = 1")
+      .get();
+    if (!row) {
+      return null;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(row.applied);
+    } catch {
+      return null;
+    }
+    const parsed = AppliedPolicy.safeParse(raw);
+    return parsed.success && policyHash(parsed.data.policy) === parsed.data.hash
+      ? parsed.data
+      : null;
+  }
+
+  setPolicy(policy: AppliedPolicy): void {
+    this.#db
+      .query("INSERT OR REPLACE INTO policy (id, applied) VALUES (1, ?)")
+      .run(JSON.stringify(policy));
   }
 }

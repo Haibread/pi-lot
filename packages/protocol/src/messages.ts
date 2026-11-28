@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
+import { BranchName } from "./names.ts";
+import { AppliedPolicy, PolicyApproval, WorkstationPolicy } from "./policy.ts";
+
+export { BranchName };
 
 export const SessionStatus = z.enum(["running", "idle", "exited"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -16,14 +20,6 @@ export const WorkstationName = z
   .min(1)
   .max(64)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
-
-// A git branch name that can never be read as an option: it is passed to git as an argument.
-export const BranchName = z
-  .string()
-  .regex(/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/)
-  .refine((name) => !name.includes("..") && !name.endsWith("/") && !name.endsWith(".lock"), {
-    message: "not a valid branch name",
-  });
 
 export const Delivery = z.enum(["steer", "followUp"]);
 export type Delivery = z.infer<typeof Delivery>;
@@ -105,6 +101,13 @@ export const HubCommands = {
   }),
   "approval.answer": ApprovalAnswer,
   "approval.revoke": ApprovalRevoke,
+  // A loosening carries the owner's approval of that exact change; without it the workstation
+  // refuses the update.
+  "policy.update": z.object({
+    policy: WorkstationPolicy,
+    version: z.string().min(1).nullable(),
+    approval: PolicyApproval.nullable(),
+  }),
 } as const;
 
 export const WorkerEvents = {
@@ -117,6 +120,7 @@ export const WorkerEvents = {
     sessions: z.array(SessionSummary),
     approvals: z.array(ApprovalRequest),
     grants: z.array(ApprovalGrant),
+    policy: AppliedPolicy,
     lastReceived: z.number().int().nonnegative(),
   }),
   "link.ack": z.object({
@@ -161,6 +165,13 @@ export const WorkerEvents = {
   // Every grant the workstation holds, sent whenever one is added or removed.
   "approval.grants": z.object({
     grants: z.array(ApprovalGrant),
+  }),
+  "policy.applied": AppliedPolicy,
+  // The update was not applied; the workstation keeps `current`.
+  "policy.refused": z.object({
+    version: z.string().min(1).nullable(),
+    reason: z.string().min(1),
+    current: AppliedPolicy,
   }),
 } as const;
 

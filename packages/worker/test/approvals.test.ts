@@ -1,14 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { askGate } from "@pi-lot/extension";
-import type { ApprovalRequest, WorkerEvent } from "@pi-lot/protocol";
-import { Approvals } from "../src/approvals.ts";
-import { DEV_DEFAULT_POLICY, type Policy, PUSH_PROTECTED_RULE } from "../src/policy.ts";
+import {
+  type ApprovalRequest,
+  DEFAULT_PROFILE,
+  PUSH_RULE_DESCRIPTION,
+  PUSH_RULE_ID,
+  type WorkerEvent,
+} from "@pi-lot/protocol";
+import { Approvals, type ApprovalsOptions } from "../src/approvals.ts";
+import { WorkerPolicy } from "../src/policy-state.ts";
 import { type GrantStore, WorkerStore } from "../src/store.ts";
 
-const RELAXED: Policy = {
-  ...DEV_DEFAULT_POLICY,
-  pushRule: { ...PUSH_PROTECTED_RULE, sensitive: false },
-};
+type Policy = ApprovalsOptions["policy"];
+const DEV_DEFAULT_POLICY: Policy = new WorkerPolicy();
+const RELAXED: Policy = new WorkerPolicy({
+  initial: {
+    base: { ...DEFAULT_PROFILE, push: { ...DEFAULT_PROFILE.push, sensitive: false } },
+    directories: [],
+  },
+});
 const PUSH = { toolName: "bash", input: { command: "git push origin main" } };
 
 const stops: Array<() => Promise<void>> = [];
@@ -179,7 +189,7 @@ describe("Approvals", () => {
 
 describe("grants", () => {
   const ALWAYS = {
-    rule: { id: PUSH_PROTECTED_RULE.id, description: PUSH_PROTECTED_RULE.description },
+    rule: { id: PUSH_RULE_ID, description: PUSH_RULE_DESCRIPTION },
     sessionId: null,
     grantedAt: NOW.toISOString(),
   };
@@ -262,5 +272,69 @@ describe("grants", () => {
     const { approvals, lastGrants } = setup(RELAXED);
     approvals.revoke({ ruleId: "nothing", sessionId: null });
     expect(lastGrants()).toEqual({ grants: [] });
+  });
+});
+
+describe("policy changes", () => {
+  const DOCKER = { id: "docker", command: "docker", description: "run docker", sensitive: false };
+  const DOCKER_CALL = { toolName: "bash", input: { command: "docker ps" } };
+
+  test("a grant ends when its rule's definition changes, and holds otherwise", async () => {
+    const store = memoryStore();
+    const policy = new WorkerPolicy({
+      initial: { base: { ...DEFAULT_PROFILE, rules: [DOCKER] }, directories: [] },
+    });
+    const { approvals, ask, nextRequest, lastGrants } = setup(policy, store);
+    const first = ask(DOCKER_CALL);
+    approvals.answer({ ...(await nextRequest()), decision: "approve", scope: "always" });
+    await first;
+
+    const described = policy.update({
+      policy: {
+        base: { ...DEFAULT_PROFILE, rules: [{ ...DOCKER, description: "docker" }] },
+        directories: [],
+      },
+      version: "v2",
+      approval: null,
+    });
+    if (!described.applied) throw new Error("refused");
+    approvals.policyChanged(described.previous, described.current);
+    expect(approvals.grants().map((g) => g.rule.id)).toEqual(["docker"]);
+
+    const widened = policy.update({
+      policy: {
+        base: { ...DEFAULT_PROFILE, rules: [{ ...DOCKER, command: "docker", sensitive: true }] },
+        directories: [],
+      },
+      version: "v3",
+      approval: null,
+    });
+    if (!widened.applied) throw new Error("refused");
+    approvals.policyChanged(widened.previous, widened.current);
+    expect(approvals.grants()).toEqual([]);
+    expect(store.grants()).toEqual([]);
+    expect(lastGrants()).toEqual({ grants: [] });
+  });
+
+  test("a session's calls are judged by the profile of the directory it was asked for", async () => {
+    const policy = new WorkerPolicy({
+      initial: {
+        base: DEFAULT_PROFILE,
+        directories: [{ path: "/repo/infra", profile: { ...DEFAULT_PROFILE, rules: [DOCKER] } }],
+      },
+    });
+    const { approvals } = setup(policy);
+    const infra = approvals.register("s-2", "/worktrees/s-2", "/repo/infra");
+    const web = approvals.register("s-3", "/worktrees/s-3", "/repo/web");
+    expect(await askGate(web, DOCKER_CALL, undefined)).toEqual({ decision: "allow" });
+    const asked = askGate(infra, DOCKER_CALL, undefined);
+    let request = approvals.pending().find((r) => r.sessionId === "s-2");
+    while (request === undefined) {
+      await Bun.sleep(5);
+      request = approvals.pending().find((r) => r.sessionId === "s-2");
+    }
+    expect(request?.rule.id).toBe("docker");
+    approvals.answer({ ...(request as ApprovalRequest), decision: "deny", scope: "once" });
+    expect((await asked).decision).toBe("block");
   });
 });

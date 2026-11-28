@@ -7,7 +7,7 @@ import type { WorkerConfig } from "./config.ts";
 import { HubConnection } from "./connection.ts";
 import type { Identity } from "./identity.ts";
 import { log } from "./log.ts";
-import { DEV_DEFAULT_POLICY } from "./policy.ts";
+import { WorkerPolicy } from "./policy-state.ts";
 import { Sessions } from "./sessions.ts";
 import { WorkerStore } from "./store.ts";
 import { currentBranch } from "./worktrees.ts";
@@ -39,6 +39,7 @@ export const STREAM_QUEUE_MAX = 100;
 
 export class Worker {
   readonly store: WorkerStore;
+  readonly policy: WorkerPolicy;
   readonly approvals: Approvals;
   readonly sessions: Sessions;
   readonly connection: HubConnection;
@@ -49,6 +50,7 @@ export class Worker {
     this.#drainTimeoutMs = config.drainTimeoutSeconds * 1000;
     this.store = new WorkerStore(join(config.stateDir, "worker.db"));
     this.store.link.onQueueChange = logQueueChange;
+    this.policy = new WorkerPolicy({ store: this.store });
     const queue = this.store.link.queue("hub");
     this.connection = new HubConnection({
       url: config.hubUrl,
@@ -65,13 +67,14 @@ export class Worker {
           sessions: this.sessions.list(),
           approvals: this.approvals.pending(),
           grants: this.approvals.grants(),
+          policy: this.policy.current,
           lastReceived,
         },
       }),
       onCommand: (command) => this.#handle(command),
     });
     this.approvals = new Approvals({
-      policy: DEV_DEFAULT_POLICY,
+      policy: this.policy,
       currentBranch,
       grants: this.store,
       emit: (event) => this.connection.send(event),
@@ -130,6 +133,23 @@ export class Worker {
       case "approval.revoke":
         this.approvals.revoke(command.body);
         break;
+      case "policy.update": {
+        const outcome = this.policy.update(command.body);
+        if (outcome.applied) {
+          this.approvals.policyChanged(outcome.previous, outcome.current);
+          this.connection.send({ type: "policy.applied", body: outcome.current });
+        } else {
+          this.connection.send({
+            type: "policy.refused",
+            body: {
+              version: command.body.version,
+              reason: outcome.reason,
+              current: outcome.current,
+            },
+          });
+        }
+        break;
+      }
       default:
         log.debug("command.ignored", { type: command.type });
     }

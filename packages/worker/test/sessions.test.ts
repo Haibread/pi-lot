@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkerEvent } from "@pi-lot/protocol";
 import { Approvals } from "../src/approvals.ts";
-import { DEV_DEFAULT_POLICY } from "../src/policy.ts";
+import { WorkerPolicy } from "../src/policy-state.ts";
 import { isWithin, READ_ONLY_TOOLS, Sessions } from "../src/sessions.ts";
 import { WorkerStore } from "../src/store.ts";
 import { EXTENSION_PATH } from "../src/worker.ts";
@@ -53,7 +53,7 @@ function harness(store = new WorkerStore(":memory:")) {
     events.push(event);
     notify();
   };
-  const approvals = new Approvals({ policy: DEV_DEFAULT_POLICY, currentBranch, emit });
+  const approvals = new Approvals({ policy: new WorkerPolicy(), currentBranch, emit });
   approvals.start();
   const sessions = new Sessions({
     piBin: FAKE_PI,
@@ -292,6 +292,7 @@ describe("Sessions across a worker restart", () => {
       readOnly: true,
       status: "running",
       baseCommit: null,
+      dir: repo,
     });
     const { events, sessions } = harness(store);
     expect(events).toEqual([

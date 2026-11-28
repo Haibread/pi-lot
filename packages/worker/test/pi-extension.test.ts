@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkerEvent } from "@pi-lot/protocol";
 import { Approvals } from "../src/approvals.ts";
-import { DEV_DEFAULT_POLICY } from "../src/policy.ts";
+import { WorkerPolicy } from "../src/policy-state.ts";
 import { PiRpc } from "../src/rpc.ts";
 import { Sessions } from "../src/sessions.ts";
 import { WorkerStore } from "../src/store.ts";
@@ -117,7 +117,7 @@ describe.skipIf(pi === null)("the interception extension inside the pinned pi", 
 
     const events: WorkerEvent[] = [];
     const approvals = new Approvals({
-      policy: DEV_DEFAULT_POLICY,
+      policy: new WorkerPolicy(),
       currentBranch: async () => "pi-lot/s-1",
       emit: (event) => events.push(event),
     });
@@ -177,7 +177,7 @@ describe.skipIf(pi === null)("the interception extension inside the pinned pi", 
 
     const events: WorkerEvent[] = [];
     const approvals = new Approvals({
-      policy: DEV_DEFAULT_POLICY,
+      policy: new WorkerPolicy(),
       currentBranch: async () => "pi-lot/parent",
       emit: (event) => events.push(event),
     });

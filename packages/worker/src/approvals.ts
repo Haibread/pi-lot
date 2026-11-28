@@ -8,16 +8,17 @@ import type {
   ApprovalScope,
   WorkerEvent,
 } from "@pi-lot/protocol";
+import { type AppliedPolicy, type PolicyProfile, ruleDefinitions } from "@pi-lot/protocol";
 import type { Server } from "bun";
 import { z } from "zod";
 import { log } from "./log.ts";
-import { evaluate, type Policy, type PolicyRule } from "./policy.ts";
+import { evaluate, type PolicyRule } from "./policy.ts";
 import type { GrantStore } from "./store.ts";
 
 export type GateDecision = { decision: "allow" } | { decision: "block"; reason: string };
 
 export interface ApprovalsOptions {
-  policy: Policy;
+  policy: { profileFor(dir: string): PolicyProfile };
   emit: (event: WorkerEvent) => void;
   currentBranch: (cwd: string) => Promise<string | null>;
   // Where "always" grants persist; without one they last as long as the process.
@@ -29,6 +30,7 @@ export interface ApprovalsOptions {
 interface Gate {
   sessionId: string;
   cwd: string;
+  dir: string;
 }
 
 interface Pending {
@@ -103,9 +105,11 @@ export class Approvals {
     await this.#server?.stop(true);
   }
 
-  register(sessionId: string, cwd: string): { url: string; token: string } {
+  // `dir` is the directory the hub asked for, whose policy profile applies; `cwd` is where the
+  // session runs, its worktree for a writing session.
+  register(sessionId: string, cwd: string, dir: string = cwd): { url: string; token: string } {
     const token = randomBytes(32).toString("hex");
-    this.#gates.set(token, { sessionId, cwd });
+    this.#gates.set(token, { sessionId, cwd, dir });
     return { url: this.url, token };
   }
 
@@ -151,6 +155,34 @@ export class Approvals {
       log.warning("approval.grant.unknown", { rule: ruleId, sessionId });
     }
     this.#emitGrants();
+  }
+
+  // A grant covers a rule as it was defined when the owner gave it: once a new policy changes
+  // the rule's definition, or drops the rule, its grants end, and its next match asks again.
+  policyChanged(previous: AppliedPolicy, next: AppliedPolicy): void {
+    const before = ruleDefinitions(previous.policy);
+    const after = ruleDefinitions(next.policy);
+    const changed = (ruleId: string) => before.get(ruleId) !== after.get(ruleId);
+    let removed = 0;
+    for (const ruleId of [...this.#alwaysGrants.keys()]) {
+      if (changed(ruleId)) {
+        this.#alwaysGrants.delete(ruleId);
+        this.#options.grants?.removeGrant(ruleId);
+        removed++;
+      }
+    }
+    for (const grants of this.#sessionGrants.values()) {
+      for (const ruleId of [...grants.keys()]) {
+        if (changed(ruleId)) {
+          grants.delete(ruleId);
+          removed++;
+        }
+      }
+    }
+    if (removed > 0) {
+      log.info("approval.grants.ended_by_policy", { removed });
+      this.#emitGrants();
+    }
   }
 
   answer(answer: ApprovalAnswer): void {
@@ -207,18 +239,22 @@ export class Approvals {
     call: { toolName: string; input: unknown },
     signal: AbortSignal,
   ): Promise<GateDecision> {
-    const verdict = await evaluate(this.#options.policy, call, {
+    const verdict = await evaluate(this.#options.policy.profileFor(gate.dir), call, {
       currentBranch: () => this.#options.currentBranch(gate.cwd),
     });
     if (verdict.action === "allow") {
       return { decision: "allow" };
     }
-    const { rule } = verdict;
-    if (
-      (!rule.sensitive && this.#alwaysGrants.has(rule.id)) ||
-      this.#sessionGrants.get(gate.sessionId)?.has(rule.id)
-    ) {
-      log.info("approval.granted_by_rule", { sessionId: gate.sessionId, rule: rule.id });
+    // A sensitive rule ignores every grant, so a rule made sensitive stops honouring them at once.
+    const granted = (r: PolicyRule) =>
+      !r.sensitive &&
+      (this.#alwaysGrants.has(r.id) || this.#sessionGrants.get(gate.sessionId)?.has(r.id) === true);
+    const rule = verdict.rules.find((r) => !granted(r));
+    if (rule === undefined) {
+      log.info("approval.granted_by_rule", {
+        sessionId: gate.sessionId,
+        rules: verdict.rules.map((r) => r.id),
+      });
       return { decision: "allow" };
     }
     const scopes: ApprovalScope[] = rule.sensitive ? ["once"] : ["once", "session", "always"];
