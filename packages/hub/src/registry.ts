@@ -48,6 +48,7 @@ export class Registry {
   #newId: () => string;
   #persistence: SessionPersistence | undefined;
   #listeners: Array<() => void> = [];
+  #spendListeners: Array<(delta: number) => void> = [];
 
   constructor(options: { newId?: () => string; persistence?: SessionPersistence } = {}) {
     this.#newId = options.newId ?? (() => `s-${crypto.randomUUID().slice(0, 8)}`);
@@ -59,6 +60,11 @@ export class Registry {
 
   onChange(listener: () => void): void {
     this.#listeners.push(listener);
+  }
+
+  // Called with the cost a session added, from the cumulative figure its workstation reports.
+  onSpend(listener: (delta: number) => void): void {
+    this.#spendListeners.push(listener);
   }
 
   // The workstation is the source of truth for its sessions: it reports them on every
@@ -131,7 +137,13 @@ export class Registry {
         session.status = "idle";
         session.result = event.body.excerpt;
         if (event.body.cost !== undefined) {
+          const delta = event.body.cost - session.cost;
           session.cost = event.body.cost;
+          if (delta > 0) {
+            for (const listener of this.#spendListeners) {
+              listener(delta);
+            }
+          }
         }
         break;
       case "session.interrupted":

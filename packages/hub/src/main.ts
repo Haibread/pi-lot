@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
 import { Auth } from "./auth.ts";
+import { Budget } from "./budget.ts";
 import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
@@ -53,9 +54,14 @@ if (!model) {
 const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
 const store = new Store(join(config.stateDir, "hub.db"));
 const registry = new Registry({ persistence: store });
-const router = new Router(registry, settings.projects);
+const budget = new Budget(store);
+budget.configure(settings.limits);
+const router = new Router(registry, settings.projects, budget);
 const agent = await createHubAgent({ router, rules: settings.rules, cwd, modelRuntime, model });
 const hub = new Hub({ router, agent, configFile: config.configFile });
+// Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
+const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
+quietTimer.unref();
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const server = startServer({
@@ -95,6 +101,7 @@ async function shutdown(signal: string): Promise<void> {
   }
   stopping = true;
   log.info("hub.stopping", { signal });
+  clearInterval(quietTimer);
   await server.stop();
   await hub.idle();
   await discord?.stop();

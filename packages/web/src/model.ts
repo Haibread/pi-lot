@@ -1,4 +1,9 @@
-import type { ClientApproval, ClientSession, ClientWorkstation } from "@pi-lot/protocol";
+import type {
+  ClientApproval,
+  ClientBudget,
+  ClientSession,
+  ClientWorkstation,
+} from "@pi-lot/protocol";
 
 // Each status has a shape of its own; colour only reinforces it.
 export type Glyph = "run" | "approval" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
@@ -68,6 +73,28 @@ export function spend(sessions: ClientSession[]): number {
 
 export function money(amount: number): string {
   return `$${amount.toFixed(2)}`;
+}
+
+// What the header and Overview show as the spend: today's, when the hub reports it.
+export function spentToday(budget: ClientBudget | null, sessions: ClientSession[]): number {
+  return budget?.spent ?? spend(sessions);
+}
+
+export function overBudget(budget: ClientBudget | null): boolean {
+  return budget?.daily != null && budget.spent >= budget.daily;
+}
+
+export function spendAgainstBudget(budget: ClientBudget | null, sessions: ClientSession[]): string {
+  const spent = money(spentToday(budget, sessions));
+  return budget?.daily == null ? spent : `${spent} / ${money(budget.daily)}`;
+}
+
+export function quietHoursWords(budget: ClientBudget | null): string {
+  const hours = budget?.quietHours;
+  if (!hours) {
+    return "None";
+  }
+  return hours.on ? `On until ${hours.to}` : `Off, ${hours.from} to ${hours.to}`;
 }
 
 export function count(n: number, one: string, many = `${one}s`): string {

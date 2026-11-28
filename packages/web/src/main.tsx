@@ -126,6 +126,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           approvals={state.approvals}
           workstations={state.workstations}
           sessions={state.sessions}
+          budget={state.budget}
           replies={replies}
         />
       );

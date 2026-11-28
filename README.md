@@ -86,9 +86,9 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
 | `PI_LOT_LOG_FORMAT`       | `--log-format`    | no       | `text`                             | Same as the hub                                                         |
 
-**Projects and rules** (`hub.yaml`, `RULES.md`)
+**Projects, limits and rules** (`hub.yaml`, `RULES.md`)
 
-`hub.yaml` declares the projects the hub routes to. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget and quiet hours. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -112,6 +112,25 @@ projects:
 | `repository`   | no       | The project's repository URL                                                                        |
 | `baseBranch`   | no       | Branch a session's worktree is cut from (default: the remote's default branch)                      |
 | `offline`      | no       | `fallback` (default) takes the next online workstation of the list; `refuse` only runs on the first |
+
+**Daily budget and quiet hours**
+
+```yaml
+timezone: Europe/Paris
+budget:
+  daily: 20
+quietHours:
+  from: "22:00"
+  to: "07:00"
+```
+
+| Key            | Description                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------------- |
+| `timezone`     | IANA zone the day and the quiet hours are read in; required with `budget` or `quietHours`               |
+| `budget.daily` | Dollars a day: once the day's spend reaches it, the hub refuses to start a session until local midnight |
+| `quietHours`   | `from` and `to`, `HH:MM`, 24-hour; the window may cross midnight                                        |
+
+The hub adds up what sessions cost per local day. Past the budget, `create_session` is refused by the hub's code with the reason, which the hub relays; messages to running sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
 
 `RULES.md`, beside `hub.yaml`, replaces the hub's built-in system prompt. Send `/reload` in the chat to read both files again: an invalid file is reported and the previous configuration stays.
 
