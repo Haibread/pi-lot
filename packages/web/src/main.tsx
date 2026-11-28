@@ -11,6 +11,7 @@ import { ApprovalView } from "./approval.tsx";
 import { type AuthState, fetchAuthState, SignIn, signOut } from "./auth.tsx";
 import { chatReducer, hubReplies, initialChat } from "./chat.ts";
 import { LiveView } from "./live.tsx";
+import { followed } from "./model.ts";
 import { OverviewView, ReplyView } from "./overview.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
@@ -89,6 +90,16 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
     };
   }, [onSignedOut]);
 
+  // The hub relays a session's activity to the page only while Live shows it.
+  const following =
+    route.view === "live" ? (followed(state.sessions, route.id)?.sessionId ?? null) : null;
+  useEffect(() => {
+    if (state.connected && socket.current?.readyState === WebSocket.OPEN) {
+      const input: ClientInput = { type: "session.follow", sessionId: following };
+      socket.current.send(JSON.stringify(input));
+    }
+  }, [following, state.connected]);
+
   const send = (input: ClientInput): boolean => {
     if (socket.current?.readyState !== WebSocket.OPEN) {
       return false;
@@ -140,6 +151,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
           id={route.id}
           sessions={state.sessions}
           approvals={state.approvals}
+          activity={state.activity}
           connected={state.connected}
           send={sendToSession}
           abort={abort}

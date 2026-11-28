@@ -56,7 +56,7 @@ task test -- -t "malformed JSON"
 Tests live in each package's `test/` directory and use `bun:test`. None needs a network or an LLM key:
 
 - the hub's tests sign in with a software passkey ([`authenticator.ts`](packages/hub/test/authenticator.ts)) that builds real WebAuthn attestations and assertions, so the hub's verification runs unchanged;
-- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension;
+- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension and reports tool calls, assistant text, a written file and context use as Pi does;
 - the Discord adapter's tests drive it through a fake gateway in place of discord.js ([`discord.test.ts`](packages/hub/test/discord.test.ts)), so no test reaches Discord or needs a bot token;
 - the worker tests that start the `pi` mise installs are skipped when no `pi` is on the `PATH`: one talks RPC to it, the others give it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer, and that a `pi -p` the session runs from `bash` loads it through the wrapper and asks as that session ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts));
 - the worker's session tests create throwaway git repositories, so `git` must be installed.
@@ -67,7 +67,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, and a message steering a session from **Live**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, and a session's tool calls, text and changed files shown in **Live**, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 The reverse proxy configuration in [`deploy/Caddyfile`](deploy/Caddyfile) is tested separately, against the Caddy that `mise.toml` pins:
 

@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import type { ClientApproval, ClientSession } from "@pi-lot/protocol";
 import {
+  duration,
   firstLine,
   followed,
+  lineTotals,
   money,
   overBudget,
   quietHoursWords,
   sessionStatus,
   spendAgainstBudget,
+  splitPath,
+  tokenCount,
   workstationStatus,
 } from "../src/model.ts";
 import { href, parseRoute } from "../src/route.ts";
@@ -116,5 +120,34 @@ describe("budget words", () => {
       quietHoursWords({ ...budget, quietHours: { on: false, from: "22:00", to: "07:00" } }),
     ).toBe("Off, 22:00 to 07:00");
     expect(quietHoursWords({ ...budget, quietHours: null })).toBe("None");
+  });
+});
+
+describe("activity words", () => {
+  test("durations in seconds, minutes, then hours", () => {
+    expect(duration(42_400)).toBe("42 s");
+    expect(duration(11 * 60_000 + 5_000)).toBe("11 min");
+    expect(duration(65 * 60_000)).toBe("1 h 5 min");
+    expect(duration(-5)).toBe("0 s");
+  });
+
+  test("a context window in tokens", () => {
+    expect(tokenCount(1_000_000)).toBe("1M");
+    expect(tokenCount(200_000)).toBe("200k");
+    expect(tokenCount(950)).toBe("950");
+  });
+
+  test("a changed file's name apart from its directory, and the line totals", () => {
+    expect(splitPath("packages/hub/src/registry.ts")).toEqual(["registry.ts", "packages/hub/src/"]);
+    expect(splitPath("README.md")).toEqual(["README.md", ""]);
+    expect(
+      lineTotals({
+        files: [
+          { path: "a", added: 3, removed: 1 },
+          { path: "b.bin", added: null, removed: null },
+        ],
+        total: 2,
+      }),
+    ).toEqual({ added: 3, removed: 1 });
   });
 });

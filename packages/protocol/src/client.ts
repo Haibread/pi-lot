@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ClientActivity } from "./activity.ts";
 import { ApprovalAnswer, ApprovalOutcome, ApprovalRequest, Delivery } from "./messages.ts";
 
 export const ClientInput = z.discriminatedUnion("type", [
@@ -16,6 +17,8 @@ export const ClientInput = z.discriminatedUnion("type", [
     delivery: Delivery,
   }),
   z.object({ type: z.literal("session.abort"), sessionId: z.string().min(1) }),
+  // The session the page shows, whose activity the hub then relays to it; null for none.
+  z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
 ]);
 export type ClientInput = z.infer<typeof ClientInput>;
 
@@ -85,6 +88,8 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("budget"), budget: ClientBudget }),
   z.object({ type: z.literal("history"), entries: z.array(HistoryEntry) }),
+  // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
+  z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
   z.object({
     type: z.literal("approval.resolved"),
     requestId: z.string().min(1),

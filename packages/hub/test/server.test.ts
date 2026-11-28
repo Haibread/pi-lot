@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ClientOutput, WorkerEvent } from "@pi-lot/protocol";
+import {
+  applyActivity,
+  type ClientActivity,
+  type ClientOutput,
+  type WorkerEvent,
+} from "@pi-lot/protocol";
 import { loadIdentity, Worker } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
@@ -403,6 +408,62 @@ describe("hub server", () => {
     expect(registry.sessions.get("s-1")?.status).toBe("idle");
   });
 
+  test("a browser following a session gets its tool calls, text and changed files", async () => {
+    const { script, signIn, connect, startWorker, registry } = await startHub();
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+    };
+    Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: repo, env });
+    Bun.spawnSync(["git", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
+    await startWorker(repo);
+
+    const received: ClientOutput[] = [];
+    const client = connect(await signIn());
+    cleanups.push(() => client.close());
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: repo,
+          prompt: "write: notes.txt",
+        }),
+      ),
+      fauxAssistantMessage("Started s-1."),
+    ]);
+    client.send(JSON.stringify({ type: "message", text: "take notes" }));
+    await until(() => registry.sessions.has("s-1"));
+    client.send(JSON.stringify({ type: "session.follow", sessionId: "s-1" }));
+
+    let held: ClientActivity | null = null;
+    await until(() => {
+      held = received.reduce<ClientActivity | null>(
+        (activity, output) =>
+          output.type === "activity" ? applyActivity(activity, output) : activity,
+        null,
+      );
+      return (held?.changes?.total ?? 0) > 0 && held?.turn?.endedAt != null;
+    }, 10_000);
+    expect(held).toMatchObject({
+      sessionId: "s-1",
+      events: [
+        { kind: "tool", tool: "write", input: "notes.txt", status: "ok" },
+        { kind: "text", text: "wrote notes.txt" },
+      ],
+      changes: { files: [{ path: "notes.txt", added: 3, removed: 0 }], total: 1 },
+      context: { window: 200_000, percent: 20.5 },
+    });
+  });
+
   test("an approval travels from the session to the browser and its answer back, past the LLM", async () => {
     const { registry, script, prompts, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -583,6 +644,7 @@ describe("hub server", () => {
     ).toBe(true);
     relaunch();
     await until(() => seen.some((e) => e.type === "session.finished"), 15_000);
-    expect(seen.map((e) => e.type)).toEqual(["session.started", "session.finished"]);
+    const lifecycle = seen.map((e) => e.type).filter((type) => type !== "session.activity");
+    expect(lifecycle).toEqual(["session.started", "session.finished"]);
   }, 20_000);
 });

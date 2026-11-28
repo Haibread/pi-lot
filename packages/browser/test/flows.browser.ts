@@ -1,7 +1,7 @@
 // Drives Chromium, with its virtual WebAuthn authenticator, through the web interface of a
 // real hub. Not named *.test.ts: `bun test` skips it, `task test:browser` runs it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -151,5 +151,54 @@ describe("the web interface in a real browser", () => {
     await page.getByLabel(/Message to/).fill("rerun the tests");
     await page.getByRole("button", { name: "Steer" }).click();
     await page.getByText(/echo: rerun the tests/).waitFor();
+  });
+
+  test("Live shows a session's tool calls, its text and the files it changed", async () => {
+    const project = join(repo, "project");
+    mkdirSync(project);
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+    };
+    Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: project, env });
+    Bun.spawnSync(["git", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: project, env });
+    const known = new Set(hub.registry.sessions.keys());
+    hub.script([
+      fauxAssistantMessage(
+        fauxToolCall("create_session", {
+          workstation: "dev-1",
+          cwd: project,
+          prompt: "write: notes.txt",
+          label: "notes",
+        }),
+      ),
+      fauxAssistantMessage("Started the notes."),
+    ]);
+    await page.getByRole("button", { name: /Hub chat/ }).click();
+    await page.getByPlaceholder("Message", { exact: true }).fill("take notes");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("Started the notes.").waitFor();
+    await page.keyboard.press("Escape");
+    let sessionId = "";
+    await until(() => {
+      sessionId = [...hub.registry.sessions.keys()].find((id) => !known.has(id)) ?? "";
+      return sessionId !== "";
+    });
+    await page.evaluate(`location.hash = "live/${sessionId}"`);
+    await page.getByRole("heading", { name: "notes", level: 1 }).waitFor();
+
+    const stream = page.getByRole("tabpanel", { name: "Stream" });
+    await stream.locator(".ev", { hasText: "notes.txt" }).getByText("write").waitFor();
+    await stream.getByText("Wrote 3 lines to notes.txt").first().waitFor();
+    await stream.getByText("wrote notes.txt", { exact: true }).waitFor();
+    const changes = page.getByRole("tabpanel", { name: "Changes" });
+    await changes.getByText("notes.txt", { exact: true }).waitFor();
+    await changes.getByText("1 file", { exact: true }).waitFor();
+    await changes.getByText("+3").first().waitFor();
+    await page.getByText("Context of 200k").waitFor();
+    await page.getByText("21%").waitFor();
   });
 });

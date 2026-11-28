@@ -354,6 +354,7 @@ export class DiscordChannel {
       case "sessions":
       case "budget":
       case "history":
+      case "activity":
         break;
     }
   }
