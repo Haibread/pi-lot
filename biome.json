@@ -18,5 +18,8 @@
         "noConsole": "error"
       }
     }
+  },
+  "files": {
+    "includes": ["**", "!.mise/locks"]
   }
 }
