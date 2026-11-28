@@ -29,6 +29,7 @@ The code is TypeScript, run by Bun directly: there is no build step. Each packag
 | [`worker`](packages/worker)       | the workstation service                                                |
 | [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
 | [`web`](packages/web)             | the chat page the hub serves                                           |
+| [`browser`](packages/browser)     | the Chromium tests of the chat page                                    |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together.
 
@@ -59,6 +60,14 @@ Tests live in each package's `test/` directory and use `bun:test`. None needs a 
 - two worker tests start the `pi` that mise installs: one talks RPC to it, the other gives it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts)); both are skipped when no `pi` is on the `PATH`;
 - the worker's session tests create throwaway git repositories, so `git` must be installed.
 
+The pages are also driven in a real browser, which `task test` does not run:
+
+```sh
+task test:browser
+```
+
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval and an approval answer through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
 ## Pre-commit hooks
@@ -84,11 +93,11 @@ pre-commit run <hook-id> --all-files
 
 ## Continuous integration
 
-| Workflow                                             | Purpose                                                   | Reproduce locally                   |
-| ---------------------------------------------------- | --------------------------------------------------------- | ----------------------------------- |
-| [`quality.yaml`](.github/workflows/quality.yaml)     | quality gate: every hook, then the tests                  | `task lint`, `task test`            |
-| [`security.yaml`](.github/workflows/security.yaml)   | vulnerability and secret scan of the checkout, also daily | `trivy fs --scanners vuln,secret .` |
-| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grading of the repository               | —                                   |
+| Workflow                                             | Purpose                                                   | Reproduce locally                             |
+| ---------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------- |
+| [`quality.yaml`](.github/workflows/quality.yaml)     | quality gate: every hook, the tests, the browser tests    | `task lint`, `task test`, `task test:browser` |
+| [`security.yaml`](.github/workflows/security.yaml)   | vulnerability and secret scan of the checkout, also daily | `trivy fs --scanners vuln,secret .`           |
+| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard grading of the repository               | —                                             |
 
 The `lint` and `test` jobs of `quality` and the `trivy fs` job of `security` are the checks a pull request needs. The daily `security` run can go red with no change of yours: a new CVE was published against a dependency.
 

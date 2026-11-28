@@ -27,3 +27,9 @@ tasks:
     desc: Run the test suite
     cmds:
       - bun test {{.CLI_ARGS}}
+
+  test:browser:
+    desc: Drive the web interface in Chromium against a test hub
+    cmds:
+      - bun x playwright-core install {{if eq .CI "true"}}--with-deps {{end}}chromium
+      - bun test ./packages/browser/test/flows.browser.ts
