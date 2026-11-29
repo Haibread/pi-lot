@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { MISTRAL_DEFAULTS } from "./speech.ts";
@@ -17,8 +17,6 @@ export const HubConfig = z.object({
       message: "passkeys need a host name, not an IP address: use localhost or a domain",
     }),
   stateDir: z.string().min(1),
-  configFile: z.string().min(1),
-  memoryDir: z.string().min(1),
   logLevel: LogLevel,
   logFormat: LogFormat,
   discordOwnerId: z
@@ -65,10 +63,6 @@ Options (each one also reads the environment variable in brackets):
                           (default: http://localhost:<port>) [PI_LOT_PUBLIC_URL]
   --state-dir <dir>       Where the hub keeps its database
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
-  --config-file <file>    The hub's projects, daily budget, quiet hours and waiting requests
-                          (default: $XDG_CONFIG_HOME/pi-lot/hub.yaml) [PI_LOT_CONFIG_FILE]
-  --memory-dir <dir>      Git repository of the hub's RULES.md and notes, created if missing
-                          (default: the directory of the config file) [PI_LOT_MEMORY_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   --discord-owner-id <id> The only Discord user the hub answers; needs
@@ -107,8 +101,6 @@ export function loadHubConfig(
         model: { type: "string" },
         "public-url": { type: "string" },
         "state-dir": { type: "string" },
-        "config-file": { type: "string" },
-        "memory-dir": { type: "string" },
         "log-level": { type: "string" },
         "log-format": { type: "string" },
         "discord-owner-id": { type: "string" },
@@ -131,11 +123,6 @@ export function loadHubConfig(
     return typeof value === "string" ? value : undefined;
   };
   const port = flag("port") ?? env.PI_LOT_PORT ?? "8484";
-  const configFile = resolve(
-    flag("config-file") ??
-      env.PI_LOT_CONFIG_FILE ??
-      join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pi-lot", "hub.yaml"),
-  );
   const parsed = HubConfig.safeParse({
     host: flag("host") ?? env.PI_LOT_HOST ?? "127.0.0.1",
     port,
@@ -145,8 +132,6 @@ export function loadHubConfig(
       "",
     ),
     stateDir: resolve(flag("state-dir") ?? env.PI_LOT_STATE_DIR ?? defaultStateDir(env)),
-    configFile,
-    memoryDir: resolve(flag("memory-dir") ?? env.PI_LOT_MEMORY_DIR ?? dirname(configFile)),
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
     discordOwnerId: flag("discord-owner-id") ?? env.PI_LOT_DISCORD_OWNER_ID,

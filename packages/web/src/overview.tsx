@@ -1,27 +1,15 @@
-import type {
-  ClientBudget,
-  ClientSession,
-  ClientWaiting,
-  ClientWorkstation,
-} from "@pi-lot/protocol";
+import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import { ArrowLeft, ChevronRight, FileText } from "lucide-react";
-import { useState } from "react";
 import {
   count,
   enrolled,
   firstLine,
   isActive,
   money,
-  overBudget,
   pendingEnrolments,
-  quietHoursWords,
   sessionStatus,
   sessionTitle,
-  shortDate,
   spend,
-  spentToday,
-  waitingStatus,
-  waitingTitle,
   workstationStatus,
 } from "./model.ts";
 import { href } from "./route.ts";
@@ -125,75 +113,14 @@ function ActiveSessions({ sessions }: { sessions: ClientSession[] }) {
   );
 }
 
-// Shown only while a request waits: the hub starts each one by itself when its workstation is back.
-function WaitingSection({
-  waiting,
-  cancel,
-}: {
-  waiting: ClientWaiting[];
-  cancel: (id: string) => void;
-}) {
-  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
-  if (waiting.length === 0) {
-    return null;
-  }
-  return (
-    <section className="sec" aria-labelledby="h-wait">
-      <SectionHead id="h-wait" title="Waiting for a workstation" count={waiting.length} />
-      <div className="rows wts">
-        {waiting.map((request) => {
-          const title = waitingTitle(request);
-          const sent = cancelling.has(request.id);
-          const where = request.project === null ? request.cwd : `project ${request.project}`;
-          const until = shortDate(new Date(request.expiresAt).toISOString());
-          return (
-            <div className="row" key={request.id}>
-              <StatusGlyph status={waitingStatus(request)} className="c-g" />
-              <span className="cell c-t name">
-                <span>{title}</span>
-                <span className="id">{request.id}</span>
-              </span>
-              <span className="cell c-s" title={request.held ?? undefined}>
-                {request.held === null
-                  ? `${request.workstations.join(" or ")} · ${where} · until ${until}`
-                  : `Held: ${request.held}`}
-              </span>
-              <span className="cell c-ac">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={sent}
-                  aria-label={`Cancel ${title}, waiting for ${request.workstations.join(" or ")}`}
-                  onClick={() => {
-                    setCancelling(new Set(cancelling).add(request.id));
-                    cancel(request.id);
-                  }}
-                >
-                  {sent ? "Cancelling…" : "Cancel"}
-                </button>
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 export function OverviewView({
   workstations,
   sessions,
-  budget,
   replies,
-  waiting,
-  cancelWaiting,
 }: {
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
-  budget: ClientBudget | null;
   replies: string[];
-  waiting: ClientWaiting[];
-  cancelWaiting: (id: string) => void;
 }) {
   const machines = enrolled(workstations);
   const online = machines.filter((w) => w.online).length;
@@ -206,7 +133,6 @@ export function OverviewView({
         </div>
         <NeedsYou workstations={workstations} />
         <ActiveSessions sessions={sessions} />
-        <WaitingSection waiting={waiting} cancel={cancelWaiting} />
         <div className="summary">
           <section aria-labelledby="h-mach">
             <SectionHead
@@ -244,22 +170,10 @@ export function OverviewView({
           <section aria-labelledby="h-spend">
             <SectionHead id="h-spend" title="Spend" />
             <div className="spend-big">
-              <span className={overBudget(budget) ? "v red" : "v"}>
-                {money(spentToday(budget, sessions))}
-              </span>
-              <span className="sub2 num">
-                {budget ? "today" : `across ${count(sessions.length, "session")}`}
-              </span>
+              <span className="v">{money(spend(sessions))}</span>
+              <span className="sub2 num">across {count(sessions.length, "session")}</span>
             </div>
             <div className="rows kv">
-              <div className="row">
-                <span className="muted">Daily budget</span>
-                <span className="num">{budget?.daily == null ? "None" : money(budget.daily)}</span>
-              </div>
-              <div className="row">
-                <span className="muted">Quiet hours</span>
-                <span className="num">{quietHoursWords(budget)}</span>
-              </div>
               <div className="row">
                 <span className="muted">Largest session</span>
                 <span>

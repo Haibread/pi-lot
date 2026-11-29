@@ -2,10 +2,8 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { LinkStore } from "@pi-lot/protocol/link";
-import type { SpendLedger } from "./budget.ts";
 import type { ThreadLink, ThreadStore } from "./channels/discord.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
-import type { WaitingPersistence, WaitingRequest } from "./waiting.ts";
 
 export type WorkstationStatus = "pending" | "approved" | "revoked";
 
@@ -143,10 +141,12 @@ const MIGRATIONS = [
    DROP TABLE results_fts;
    DROP TABLE messages;
    DROP TABLE results;`,
+  `DROP TABLE spend;
+   DROP TABLE waiting;`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store implements SessionPersistence, SpendLedger, ThreadStore, WaitingPersistence {
+export class Store implements SessionPersistence, ThreadStore {
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -208,73 +208,6 @@ export class Store implements SessionPersistence, SpendLedger, ThreadStore, Wait
         session.result ?? null,
         Date.now(),
       );
-  }
-
-  waiting(): WaitingRequest[] {
-    return this.#db
-      .query<
-        {
-          id: string;
-          created_at: number;
-          workstations: string;
-          project: string | null;
-          cwd: string | null;
-          prompt: string;
-          label: string | null;
-          read_only: number;
-          conversation: string | null;
-        },
-        []
-      >(
-        "SELECT id, created_at, workstations, project, cwd, prompt, label, read_only, conversation FROM waiting ORDER BY created_at",
-      )
-      .all()
-      .map((row) => ({
-        id: row.id,
-        createdAt: row.created_at,
-        workstations: JSON.parse(row.workstations) as string[],
-        project: row.project,
-        cwd: row.cwd,
-        prompt: row.prompt,
-        label: row.label,
-        readOnly: row.read_only === 1,
-        conversation: row.conversation,
-      }));
-  }
-
-  addWaiting(request: WaitingRequest): void {
-    this.#db
-      .query(
-        `INSERT INTO waiting (id, created_at, workstations, project, cwd, prompt, label, read_only, conversation)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        request.id,
-        request.createdAt,
-        JSON.stringify(request.workstations),
-        request.project,
-        request.cwd,
-        request.prompt,
-        request.label,
-        request.readOnly ? 1 : 0,
-        request.conversation,
-      );
-  }
-
-  removeWaiting(id: string): void {
-    this.#db.query("DELETE FROM waiting WHERE id = ?").run(id);
-  }
-
-  addSpend(at: number, amount: number): void {
-    this.#db.query("INSERT INTO spend (at, amount) VALUES (?, ?)").run(at, amount);
-  }
-
-  spendSince(at: number): Array<{ at: number; amount: number }> {
-    return this.#db
-      .query<{ at: number; amount: number }, [number]>(
-        "SELECT at, amount FROM spend WHERE at >= ? ORDER BY at",
-      )
-      .all(at);
   }
 
   threads(): ThreadLink[] {

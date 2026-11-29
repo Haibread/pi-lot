@@ -5,22 +5,17 @@ import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
 import { Auth } from "./auth.ts";
-import { Budget } from "./budget.ts";
 import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
-import { Memory } from "./memory.ts";
 import { Registry } from "./registry.ts";
-import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
-import { loadSettings } from "./settings.ts";
 import { MistralSpeech } from "./speech.ts";
 import { Store } from "./store.ts";
 import { Terminals } from "./terminals.ts";
 import { Voice } from "./voice.ts";
-import { WaitingRequests } from "./waiting.ts";
 import { Workstations } from "./workstations.ts";
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
@@ -35,26 +30,6 @@ if (result.kind === "error") {
 const { config } = result;
 await configureLogging(config.logLevel, config.logFormat);
 
-let memory: Memory;
-try {
-  memory = await Memory.open(config.memoryDir, { configFile: config.configFile });
-} catch (error) {
-  log.fatal("memory.unavailable", { dir: config.memoryDir, error });
-  process.exit(2);
-}
-const loaded = loadSettings(config.configFile, memory.dir);
-if (!loaded.ok) {
-  log.fatal("config.invalid", { error: loaded.error });
-  process.exit(2);
-}
-const { settings } = loaded;
-log.info("config.loaded", {
-  configFile: config.configFile,
-  memoryDir: memory.dir,
-  projects: settings.projects.length,
-  rulesFile: settings.rulesFile,
-});
-
 const modelRuntime = await ModelRuntime.create();
 const [provider = "", ...rest] = config.model.split("/");
 const model = modelRuntime.getModel(provider, rest.join("/"));
@@ -67,18 +42,7 @@ if (!model) {
 const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
 const store = new Store(join(config.stateDir, "hub.db"));
 const registry = new Registry({ persistence: store });
-const budget = new Budget(store);
-budget.configure(settings.limits);
-const waiting = new WaitingRequests({ persistence: store, hours: settings.waitHours });
-const router = new Router(registry, settings.projects, budget, waiting);
-const agent = await createHubAgent({
-  router,
-  memory,
-  rules: settings.rules,
-  cwd,
-  modelRuntime,
-  model,
-});
+const agent = await createHubAgent({ registry, cwd, modelRuntime, model });
 const voice = config.voice
   ? new Voice({ speech: new MistralSpeech({ ...config.voice }) })
   : undefined;
@@ -87,20 +51,7 @@ log.info(voice ? "voice.on" : "voice.off", {
     ? { transcriptionModel: config.voice.transcriptionModel, speechModel: config.voice.speechModel }
     : { reason: "PI_LOT_MISTRAL_API_KEY is not set" }),
 });
-const hub = new Hub({
-  router,
-  agent,
-  memory,
-  configFile: config.configFile,
-  ...(voice ? { voice } : {}),
-  settings,
-});
-// Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
-const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
-quietTimer.unref();
-// A request expires, and the budget resets at midnight, with no event to say so.
-const waitingTimer = setInterval(() => hub.checkWaiting(), 60_000);
-waitingTimer.unref();
+const hub = new Hub({ registry, agent, ...(voice ? { voice } : {}) });
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
 const inboundQueued = new Map<string, number>();
@@ -145,8 +96,6 @@ async function shutdown(signal: string): Promise<void> {
   }
   stopping = true;
   log.info("hub.stopping", { signal });
-  clearInterval(quietTimer);
-  clearInterval(waitingTimer);
   await server.stop();
   await hub.idle();
   await discord?.stop();

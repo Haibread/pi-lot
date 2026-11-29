@@ -1,11 +1,4 @@
-import type {
-  Changes,
-  ClientBudget,
-  ClientSession,
-  ClientWaiting,
-  ClientWorkstation,
-  SessionTurn,
-} from "@pi-lot/protocol";
+import type { Changes, ClientSession, ClientWorkstation, SessionTurn } from "@pi-lot/protocol";
 
 // Each status has a shape of its own; colour only reinforces it.
 export type Glyph = "run" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
@@ -32,16 +25,6 @@ const ENDED: ReadonlySet<ClientSession["status"]> = new Set(["exited", "failed",
 
 export function isActive(session: ClientSession): boolean {
   return !ENDED.has(session.status);
-}
-
-export function waitingStatus(request: ClientWaiting): StatusView {
-  return request.held === null
-    ? { glyph: "idle", word: "Waiting", tone: null, pulse: false }
-    : { glyph: "idle", word: "Held", tone: "amber", pulse: false };
-}
-
-export function waitingTitle(request: ClientWaiting): string {
-  return request.label ?? firstLine(request.prompt);
 }
 
 export function sessionStatus(session: ClientSession): StatusView {
@@ -75,28 +58,6 @@ export function spend(sessions: ClientSession[]): number {
 
 export function money(amount: number): string {
   return `$${amount.toFixed(2)}`;
-}
-
-// What the header and Overview show as the spend: today's, when the hub reports it.
-export function spentToday(budget: ClientBudget | null, sessions: ClientSession[]): number {
-  return budget?.spent ?? spend(sessions);
-}
-
-export function overBudget(budget: ClientBudget | null): boolean {
-  return budget?.daily != null && budget.spent >= budget.daily;
-}
-
-export function spendAgainstBudget(budget: ClientBudget | null, sessions: ClientSession[]): string {
-  const spent = money(spentToday(budget, sessions));
-  return budget?.daily == null ? spent : `${spent} / ${money(budget.daily)}`;
-}
-
-export function quietHoursWords(budget: ClientBudget | null): string {
-  const hours = budget?.quietHours;
-  if (!hours) {
-    return "None";
-  }
-  return hours.on ? `On until ${hours.to}` : `Off, ${hours.from} to ${hours.to}`;
 }
 
 export function count(n: number, one: string, many = `${one}s`): string {

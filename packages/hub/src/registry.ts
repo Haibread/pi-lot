@@ -48,7 +48,7 @@ export class Registry {
   #newId: () => string;
   #persistence: SessionPersistence | undefined;
   #listeners: Array<() => void> = [];
-  #spendListeners: Array<(delta: number) => void> = [];
+  #createdListeners: Array<(session: SessionRecord) => void> = [];
   // The names of the workstations the owner enrolled, connected since the hub started or not.
   enrolled: () => string[] = () => [];
 
@@ -64,9 +64,9 @@ export class Registry {
     this.#listeners.push(listener);
   }
 
-  // Called with the cost a session added, from the cumulative figure its workstation reports.
-  onSpend(listener: (delta: number) => void): void {
-    this.#spendListeners.push(listener);
+  // Called with each session this hub asks a workstation to start.
+  onCreated(listener: (session: SessionRecord) => void): void {
+    this.#createdListeners.push(listener);
   }
 
   // The workstation is the source of truth for its sessions: it reports them on every
@@ -151,13 +151,7 @@ export class Registry {
         session.status = "idle";
         session.result = event.body.excerpt;
         if (event.body.cost !== undefined) {
-          const delta = event.body.cost - session.cost;
           session.cost = event.body.cost;
-          if (delta > 0) {
-            for (const listener of this.#spendListeners) {
-              listener(delta);
-            }
-          }
         }
         break;
       case "session.interrupted":
@@ -181,7 +175,6 @@ export class Registry {
     prompt: string;
     label?: string | undefined;
     readOnly?: boolean;
-    baseBranch?: string | undefined;
   }): RegistryResult<SessionRecord> {
     const worker = this.workers.get(request.worker);
     if (!worker) {
@@ -212,13 +205,15 @@ export class Registry {
         prompt: request.prompt,
         ...(request.label === undefined ? {} : { label: request.label }),
         ...(request.readOnly ? { readOnly: true } : {}),
-        ...(request.baseBranch === undefined ? {} : { baseBranch: request.baseBranch }),
       },
     });
     if (!accepted) {
       return { ok: false, error: `the queue to ${worker.name} is full` };
     }
     this.#save(session);
+    for (const listener of this.#createdListeners) {
+      listener(session);
+    }
     return { ok: true, value: session };
   }
 
