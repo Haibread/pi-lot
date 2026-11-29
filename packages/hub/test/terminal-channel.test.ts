@@ -29,7 +29,6 @@ describe("terminal channel", () => {
   test("the conversation, the budget and approval outcomes stay in the web interface", () => {
     const sent: unknown[] = [];
     const conversation = terminalConversation("t", (output) => sent.push(output));
-    conversation.send({ type: "history", entries: [] });
     conversation.send({ type: "reply", text: "hello" });
     conversation.send({ type: "approval.resolved", requestId: "r-1", outcome: "approved" });
     conversation.send({ type: "notice", text: "dev-1 went offline." });

@@ -3,21 +3,12 @@ import {
   type ClientInput,
   ClientOutput,
   type Delivery,
-  type Feedback,
 } from "@pi-lot/protocol";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
 import { ApprovalView } from "./approval.tsx";
-import {
-  type AuthState,
-  confirmThenSend,
-  fetchAuthState,
-  recovering,
-  SignIn,
-  signOut,
-  useHash,
-} from "./auth.tsx";
+import { type AuthState, confirmThenSend, fetchAuthState, SignIn, signOut } from "./auth.tsx";
 import { chatReducer, hubReplies, initialChat } from "./chat.ts";
 import { LiveView } from "./live.tsx";
 import { followed } from "./model.ts";
@@ -134,15 +125,6 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const abort = (sessionId: string) => {
     send({ type: "session.abort", sessionId });
   };
-  const rate = (id: number, feedback: Feedback | null): void => {
-    const input: ClientInput =
-      feedback === null
-        ? { type: "feedback", id, rating: null }
-        : { type: "feedback", id, rating: feedback.rating, comment: feedback.comment ?? undefined };
-    if (send(input)) {
-      dispatch({ type: "rated", id, feedback });
-    }
-  };
   const message = (text: string): boolean => {
     if (!send({ type: "message", text })) {
       return false;
@@ -245,27 +227,23 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <main className="main">{view}</main>
         <TabLinks route={route} approvals={state.approvals.length} className="tabbar" />
       </div>
-      {state.chatOpen ? (
-        <ChatDrawer state={state} onClose={closeChat} onSend={message} onRate={rate} />
-      ) : null}
+      {state.chatOpen ? <ChatDrawer state={state} onClose={closeChat} onSend={message} /> : null}
     </>
   );
 }
 
 function App() {
   const [auth, setAuth] = useState<AuthState | null>(null);
-  const [hash, readHash] = useHash();
   const refresh = useCallback(() => {
-    readHash();
     fetchAuthState()
       .then(setAuth)
       .catch(() => setAuth(null));
-  }, [readHash]);
+  }, []);
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  if (auth?.authenticated && !recovering(auth, hash)) {
+  if (auth?.authenticated) {
     return <Console onSignedOut={refresh} />;
   }
   return (

@@ -34,7 +34,6 @@ export async function startTestHub() {
     router: scripted.router,
     agent: scripted.agent,
     memory: scripted.memory,
-    history: store,
   });
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);

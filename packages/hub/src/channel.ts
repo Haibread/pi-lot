@@ -11,7 +11,6 @@ import type {
   ClientSession,
   ClientWaiting,
   Delivery,
-  HistoryEntry,
   TurnFrom,
 } from "@pi-lot/protocol";
 
@@ -56,8 +55,6 @@ export interface OutboundFile {
 export interface Reply {
   type: "reply";
   text: string;
-  // The stored reply, for a verdict on it.
-  id?: number;
   choices?: Choice[];
   files?: OutboundFile[];
 }
@@ -71,7 +68,6 @@ export type Output =
   | { type: "approval.resolved"; requestId: string; outcome: ApprovalOutcome }
   | { type: "sessions"; sessions: ClientSession[] }
   | { type: "budget"; budget: ClientBudget }
-  | { type: "history"; entries: HistoryEntry[] }
   | { type: "waiting"; requests: ClientWaiting[] }
   | { type: "policies"; changes: ClientPolicyChange[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
@@ -151,7 +147,6 @@ export function fitReply(reply: Reply, capabilities: Capabilities): Reply {
   return {
     type: "reply",
     text,
-    ...(reply.id === undefined ? {} : { id: reply.id }),
     ...(choices.length > 0 ? { choices } : {}),
     ...(files.length > 0 ? { files } : {}),
   };

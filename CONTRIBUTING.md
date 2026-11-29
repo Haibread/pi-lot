@@ -71,15 +71,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a grant revoked from **Machines**, a second passkey added then removed, a terminal token created with a passkey then revoked, which disconnects its terminal, and a recovery link opened in another browser, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
-
-The routing cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) are replayed against a real model by hand, never by `task test` or CI:
-
-```sh
-PI_LOT_MODEL=<provider/id> task eval
-```
-
-It needs the model's credentials in the environment and spends tokens; see the [README](README.md) for its options. `task test` only checks that the case file loads and that the comparison and the replay work against a scripted model ([`evals.test.ts`](packages/hub/test/evals.test.ts)). A change to the hub's built-in rules or to how its prompt is built comes with a case when it changes which tool the hub picks.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a grant revoked from **Machines**, a second passkey added then removed, and a terminal token created with a passkey then revoked, which disconnects its terminal, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
