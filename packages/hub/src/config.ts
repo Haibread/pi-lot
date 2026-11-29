@@ -56,8 +56,6 @@ export function defaultStateDir(env: Record<string, string | undefined>): string
 }
 
 export const USAGE = `Usage: pi-lot-hub [options]
-       pi-lot-hub status [--state-dir <dir>]
-       pi-lot-hub recover [--state-dir <dir>]
 
 Options (each one also reads the environment variable in brackets):
   --host <host>           Address to listen on (default: 127.0.0.1) [PI_LOT_HOST]
@@ -67,8 +65,7 @@ Options (each one also reads the environment variable in brackets):
                           (default: http://localhost:<port>) [PI_LOT_PUBLIC_URL]
   --state-dir <dir>       Where the hub keeps its database
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
-  --config-file <file>    The hub's projects, daily budget, quiet hours, archive retention,
-                          session rotation, waiting requests and encrypted backup
+  --config-file <file>    The hub's projects, daily budget, quiet hours and waiting requests
                           (default: $XDG_CONFIG_HOME/pi-lot/hub.yaml) [PI_LOT_CONFIG_FILE]
   --memory-dir <dir>      Git repository of the hub's RULES.md and notes, created if missing
                           (default: the directory of the config file) [PI_LOT_MEMORY_DIR]
@@ -87,10 +84,6 @@ Options (each one also reads the environment variable in brackets):
   --speech-voice <id>     Mistral voice of those replies
                           (default: ${MISTRAL_DEFAULTS.voice}) [PI_LOT_SPEECH_VOICE]
   -h, --help              Show this help
-
-status prints the workstations, sessions, queue sizes, approvals and grants of the running hub that
-keeps its database in the state directory. recover asks that hub for a one-time link, valid
-fifteen minutes, that registers a new passkey and signs out every browser.
 
 The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag, and the Mistral
 API key that turns voice messages on from PI_LOT_MISTRAL_API_KEY only.`;

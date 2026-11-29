@@ -19,7 +19,6 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const FRESH_CONFIRMATION_MS = 60 * 1000;
-export const RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 export interface AuthOptions {
   store: Store;
@@ -122,15 +121,14 @@ function sameSecret(a: string, b: string): boolean {
 }
 
 // One owner, one or more passkeys. The first passkey is registered with a one-time setup
-// token the hub prints at start, and a lost one is replaced with a recovery token asked for on
-// the hub's own machine; every other change to the passkeys needs a session that has just
-// confirmed with a passkey.
+// token the hub prints at start; every other change to the passkeys needs a session that has
+// just confirmed with a passkey.
 export class Auth {
   readonly #store: Store;
   readonly #origin: string;
   readonly #rpID: string;
   readonly #now: () => number;
-  #setup: { value: string; expiresAt: number | null } | null;
+  #setup: string | null;
   // One challenge for the setup link and one per session to confirm or to add a passkey; sign-in
   // prompts, keyed by their challenge, apart. Asking for a challenge never voids someone else's.
   readonly #challenges: Pending;
@@ -146,16 +144,11 @@ export class Auth {
     this.#now = options.now ?? Date.now;
     this.#challenges = new Pending(this.#now);
     this.#signIns = new Pending(this.#now, MAX_SIGN_IN_PROMPTS);
-    this.#setup = this.registered()
-      ? null
-      : { value: randomBytes(24).toString("base64url"), expiresAt: null };
+    this.#setup = this.registered() ? null : randomBytes(24).toString("base64url");
   }
 
   get setupToken(): string | null {
-    const setup = this.#setup;
-    return setup && (setup.expiresAt === null || setup.expiresAt > this.#now())
-      ? setup.value
-      : null;
+    return this.#setup;
   }
 
   get secureCookie(): boolean {
@@ -171,15 +164,6 @@ export class Auth {
     this.#sessionsEnded.add(listener);
   }
 
-  // A setup token that registers one more passkey within fifteen minutes and signs out every
-  // browser; it replaces any earlier one. Only the hub's local socket asks for it.
-  issueRecoveryToken(): string {
-    const value = randomBytes(24).toString("base64url");
-    this.#setup = { value, expiresAt: this.#now() + RECOVERY_TTL_MS };
-    log.warning("auth.recovery.issued", { minutes: RECOVERY_TTL_MS / 60_000 });
-    return value;
-  }
-
   async registrationOptions(
     setupToken: string,
   ): Promise<PublicKeyCredentialCreationOptionsJSON | null> {
@@ -191,7 +175,6 @@ export class Auth {
     if (!this.#setupValid(setupToken)) {
       return { ok: false, error: "The setup link is no longer valid." };
     }
-    const setup = this.#setup;
     if (!challenge) {
       return { ok: false, error: "The registration expired; start again." };
     }
@@ -202,22 +185,9 @@ export class Auth {
     if (this.#known(verified.id)) {
       return { ok: false, error: "This passkey is already registered." };
     }
-    const recovering = this.registered();
     this.#store.addPasskey(verified, this.#now());
-    // A recovery token issued while this one was being verified stays valid.
-    if (this.#setup === setup) {
-      this.#setup = null;
-    }
-    if (recovering) {
-      this.#store.removeWebSessions();
-      // A recovery assumes a lost device: the terminal tokens go with the browser sessions.
-      this.#store.removeTerminals();
-      this.#confirmed.clear();
-      log.warning("auth.recovered", { credential: verified.id.slice(0, 8) });
-      this.#ended();
-    } else {
-      log.info("auth.passkey.registered", { credential: verified.id.slice(0, 8) });
-    }
+    this.#setup = null;
+    log.info("auth.passkey.registered", { credential: verified.id.slice(0, 8) });
     return { ok: true, token: this.#openSession(verified.id) };
   }
 

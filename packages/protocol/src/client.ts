@@ -10,8 +10,6 @@ import {
 } from "./messages.ts";
 import { PolicyApproval, PolicyChange } from "./policy.ts";
 
-export const FEEDBACK_COMMENT_MAX = 1000;
-
 export const ClientInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message"), text: z.string().min(1) }),
   ApprovalAnswer.extend({ type: z.literal("approval.answer") }),
@@ -28,13 +26,6 @@ export const ClientInput = z.discriminatedUnion("type", [
     delivery: Delivery,
   }),
   z.object({ type: z.literal("session.abort"), sessionId: z.string().min(1) }),
-  // A verdict on the hub reply `id`; a null rating withdraws it.
-  z.object({
-    type: z.literal("feedback"),
-    id: z.number().int().positive(),
-    rating: z.enum(["up", "down"]).nullable(),
-    comment: z.string().max(FEEDBACK_COMMENT_MAX).optional(),
-  }),
   // The owner's click on the loosening they saw, by the hashes of the policies it goes from
   // and to; the browser confirms with a passkey first.
   PolicyApproval.extend({ type: z.literal("policy.approve") }),
@@ -124,30 +115,8 @@ export const ClientWaiting = z.object({
 });
 export type ClientWaiting = z.infer<typeof ClientWaiting>;
 
-// The owner's verdict on one of the hub's replies.
-export const Feedback = z.object({
-  rating: z.enum(["up", "down"]),
-  comment: z.string().nullable(),
-});
-export type Feedback = z.infer<typeof Feedback>;
-
-export const HistoryEntry = z.object({
-  // Set on what the hub stored, which is what a reply's feedback refers to.
-  id: z.number().int().positive().optional(),
-  feedback: Feedback.nullable().optional(),
-  at: z.number().int().nonnegative(),
-  kind: z.enum(["user", "reply", "notice"]),
-  channel: z.string().min(1).nullable(),
-  text: z.string(),
-});
-export type HistoryEntry = z.infer<typeof HistoryEntry>;
-
 export const ClientOutput = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("reply"),
-    text: z.string(),
-    id: z.number().int().positive().optional(),
-  }),
+  z.object({ type: z.literal("reply"), text: z.string() }),
   z.object({ type: z.literal("notice"), text: z.string() }),
   z.object({ type: z.literal("queued"), position: z.number().int().positive() }),
   z.object({ type: z.literal("error"), text: z.string() }),
@@ -155,7 +124,6 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("workstations"), workstations: z.array(ClientWorkstation) }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("budget"), budget: ClientBudget }),
-  z.object({ type: z.literal("history"), entries: z.array(HistoryEntry) }),
   z.object({ type: z.literal("policies"), changes: z.array(ClientPolicyChange) }),
   z.object({ type: z.literal("waiting"), requests: z.array(ClientWaiting) }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.

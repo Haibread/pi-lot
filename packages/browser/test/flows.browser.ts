@@ -145,26 +145,6 @@ describe("the web interface in a real browser", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
   });
 
-  test("a reloaded page shows the earlier chat", async () => {
-    await page.reload();
-    await page.getByRole("button", { name: /Hub chat/ }).click();
-    await page.getByText("Started s-1.").waitFor();
-    await page.getByText("push the fix to main").waitFor();
-    await page.keyboard.press("Escape");
-  });
-
-  test("a rating on a hub reply is kept across a reload", async () => {
-    await page.getByRole("button", { name: /Hub chat/ }).click();
-    await page.getByRole("button", { name: "Bad reply" }).first().click();
-    await page.getByPlaceholder("Comment (optional)").fill("not what I meant");
-    await page.getByRole("button", { name: "Save" }).click();
-    await page.reload();
-    await page.getByRole("button", { name: /Hub chat/ }).click();
-    await page.getByRole("button", { name: "Bad reply", pressed: true }).first().waitFor();
-    await page.getByPlaceholder("Comment (optional)").first().waitFor();
-    await page.keyboard.press("Escape");
-  });
-
   test("a message steers the followed session from Live", async () => {
     await page.getByLabel(/Message to/).fill("rerun the tests");
     await page.getByRole("button", { name: "Steer" }).click();
@@ -360,30 +340,5 @@ describe("the web interface in a real browser", () => {
     expect(await closed).toBe(4403);
     await until(() => hub.terminals.list().length === 0);
     await rows.first().waitFor({ state: "detached" });
-  });
-
-  test("a recovery link opened elsewhere registers a new passkey and signs this browser out", async () => {
-    const link = `${hub.origin}/#setup=${hub.auth.issueRecoveryToken()}`;
-    await page.evaluate(`location.hash = "${new URL(link).hash}"`);
-    await page.getByRole("heading", { name: "Recover access" }).waitFor();
-    await page.getByRole("link", { name: "Back to pi-lot" }).click();
-    await page.getByRole("button", { name: "Sign out" }).waitFor();
-
-    const other = await (await browser.newContext()).newPage();
-    await addAuthenticator(other, "internal");
-    await other.goto(link);
-    await other.getByRole("heading", { name: "Recover access" }).waitFor();
-    await other.getByRole("button", { name: "Register a new passkey" }).click();
-    await other.getByRole("button", { name: "Sign out" }).waitFor();
-    await page.getByRole("heading", { name: "Sign in" }).waitFor();
-
-    await other.evaluate(`location.hash = "workstations"`);
-    const lost = other.locator('[aria-labelledby="h-pk"] .row:not(.row-head)', {
-      hasNotText: "signed in here",
-    });
-    await lost.getByRole("button", { name: /Remove passkey/ }).click();
-    await other.getByRole("button", { name: "Remove passkey", exact: true }).click();
-    await until(() => hub.store.passkeys().length === 1);
-    await other.close();
   });
 });

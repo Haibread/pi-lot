@@ -7,5 +7,4 @@ export * from "./registry.ts";
 export * from "./routing.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
-export * from "./status.ts";
 export * from "./terminals.ts";

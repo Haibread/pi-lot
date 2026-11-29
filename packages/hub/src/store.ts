@@ -1,12 +1,9 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Feedback, HistoryEntry } from "@pi-lot/protocol";
 import { LinkStore } from "@pi-lot/protocol/link";
-import type { ArchivedResult, ArchiveHit, ArchiveStore } from "./archive.ts";
 import type { SpendLedger } from "./budget.ts";
 import type { ThreadLink, ThreadStore } from "./channels/discord.ts";
-import type { ConversationHistory } from "./hub.ts";
 import type { SessionPersistence, SessionRecord } from "./registry.ts";
 import type { WaitingPersistence, WaitingRequest } from "./waiting.ts";
 
@@ -53,9 +50,6 @@ function ftsIndex(table: string): string {
      INSERT INTO ${table}_fts (${table}_fts, rowid, text) VALUES ('delete', old.id, old.text);
    END;`;
 }
-
-// Snippets of at most this many tokens around the words that matched.
-const SNIPPET_TOKENS = 48;
 
 const MIGRATIONS = [
   `CREATE TABLE passkeys (
@@ -145,18 +139,14 @@ const MIGRATIONS = [
      last_used_at INTEGER,
      passkey_id TEXT NOT NULL
    );`,
+  `DROP TABLE messages_fts;
+   DROP TABLE results_fts;
+   DROP TABLE messages;
+   DROP TABLE results;`,
 ];
 
 // The hub's durable state, one SQLite file in its state directory.
-export class Store
-  implements
-    SessionPersistence,
-    SpendLedger,
-    ConversationHistory,
-    ArchiveStore,
-    ThreadStore,
-    WaitingPersistence
-{
+export class Store implements SessionPersistence, SpendLedger, ThreadStore, WaitingPersistence {
   readonly #db: Database;
   readonly link: LinkStore;
 
@@ -287,108 +277,6 @@ export class Store
       .all(at);
   }
 
-  append(entry: HistoryEntry): number {
-    const { lastInsertRowid } = this.#db
-      .query("INSERT INTO messages (at, kind, channel, text) VALUES (?, ?, ?, ?)")
-      .run(entry.at, entry.kind, entry.channel, entry.text);
-    return Number(lastInsertRowid);
-  }
-
-  // The owner's verdict on a reply, or none to withdraw it; false when `id` is not a reply.
-  rate(id: number, feedback: Feedback | null, at: number): boolean {
-    const rating = feedback === null ? null : feedback.rating === "up" ? 1 : -1;
-    const { changes } = this.#db
-      .query(
-        "UPDATE messages SET rating = ?, rating_comment = ?, rated_at = ? WHERE id = ? AND kind = 'reply'",
-      )
-      .run(rating, feedback?.comment ?? null, feedback === null ? null : at, id);
-    return changes > 0;
-  }
-
-  // The verdicts given from `since` (milliseconds since the epoch) on.
-  feedbackSince(since: number): { up: number; down: number } {
-    const row = this.#db
-      .query<{ up: number | null; down: number | null }, [number]>(
-        `SELECT SUM(rating = 1) AS up, SUM(rating = -1) AS down FROM messages
-         WHERE rated_at >= ?`,
-      )
-      .get(since);
-    return { up: row?.up ?? 0, down: row?.down ?? 0 };
-  }
-
-  // The last `limit` entries, oldest first.
-  recent(limit: number): HistoryEntry[] {
-    return this.#entries(
-      `SELECT id, at, kind, channel, text, rating, rating_comment FROM messages
-       ORDER BY id DESC LIMIT ?`,
-      [limit],
-    ).reverse();
-  }
-
-  // Entries from `from` (inclusive) to `to` (exclusive), in milliseconds since the epoch, oldest first.
-  between(from: number, to: number): HistoryEntry[] {
-    return this.#entries(
-      `SELECT id, at, kind, channel, text, rating, rating_comment FROM messages
-       WHERE at >= ? AND at < ? ORDER BY id`,
-      [from, to],
-    );
-  }
-
-  appendResult(result: ArchivedResult): void {
-    this.#db
-      .query("INSERT INTO results (at, session_id, worker, kind, text) VALUES (?, ?, ?, ?, ?)")
-      .run(result.at, result.sessionId, result.worker, result.kind, result.text);
-  }
-
-  // The best matches of the conversation and the results together, by BM25, newest first on a tie.
-  search(match: string, limit: number): ArchiveHit[] {
-    const snippet = (table: string) => `snippet(${table}_fts, 0, '', '', '…', ${SNIPPET_TOKENS})`;
-    const rows = this.#db
-      .query<
-        {
-          source: "message" | "result";
-          at: number;
-          kind: string;
-          channel: string | null;
-          session_id: string | null;
-          worker: string | null;
-          text: string;
-        },
-        [string, string, number]
-      >(
-        `SELECT 'message' AS source, m.at, m.kind, m.channel, NULL AS session_id, NULL AS worker,
-           ${snippet("messages")} AS text, bm25(messages_fts) AS rank
-         FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
-         WHERE messages_fts MATCH ?
-         UNION ALL
-         SELECT 'result', r.at, r.kind, NULL, r.session_id, r.worker,
-           ${snippet("results")}, bm25(results_fts)
-         FROM results_fts JOIN results r ON r.id = results_fts.rowid
-         WHERE results_fts MATCH ?
-         ORDER BY rank, at DESC
-         LIMIT ?`,
-      )
-      .all(match, match, limit);
-    return rows.map((row) =>
-      row.source === "message"
-        ? {
-            source: "message",
-            at: row.at,
-            kind: row.kind as HistoryEntry["kind"],
-            channel: row.channel,
-            text: row.text,
-          }
-        : {
-            source: "result",
-            at: row.at,
-            kind: row.kind as ArchivedResult["kind"],
-            sessionId: row.session_id ?? "",
-            worker: row.worker ?? "",
-            text: row.text,
-          },
-    );
-  }
-
   threads(): ThreadLink[] {
     return this.#db
       .query<{ threadId: string; channelId: string; sessionId: string }, []>(
@@ -407,35 +295,6 @@ export class Store
 
   removeThread(threadId: string): void {
     this.#db.query("DELETE FROM discord_threads WHERE thread_id = ?").run(threadId);
-  }
-
-  purgeBefore(at: number): { messages: number; results: number } {
-    return this.#db.transaction(() => ({
-      messages: this.#db.query("DELETE FROM messages WHERE at < ?").run(at).changes,
-      results: this.#db.query("DELETE FROM results WHERE at < ?").run(at).changes,
-    }))();
-  }
-
-  #entries(sql: string, params: number[]): HistoryEntry[] {
-    return this.#db
-      .query<
-        Omit<HistoryEntry, "feedback"> & { rating: 1 | -1 | null; rating_comment: string | null },
-        number[]
-      >(sql)
-      .all(...params)
-      .map(({ rating, rating_comment, ...entry }) =>
-        rating === null
-          ? entry
-          : {
-              ...entry,
-              feedback: { rating: rating === 1 ? "up" : "down", comment: rating_comment },
-            },
-      );
-  }
-
-  // A consistent copy of the whole database, in memory: nothing of it touches the disk.
-  snapshot(): Uint8Array {
-    return this.#db.serialize();
   }
 
   close(): void {
@@ -531,10 +390,6 @@ export class Store
     this.#db.query("DELETE FROM web_sessions WHERE token_hash = ?").run(tokenHash);
   }
 
-  removeWebSessions(): void {
-    this.#db.run("DELETE FROM web_sessions");
-  }
-
   terminals(): TerminalRecord[] {
     return this.#db
       .query<{ id: string; name: string; created_at: number; last_used_at: number | null }, []>(
@@ -561,10 +416,6 @@ export class Store
         "INSERT INTO terminal_tokens (id, name, token_hash, created_at, passkey_id) VALUES (?, ?, ?, ?, ?)",
       )
       .run(terminal.id, terminal.name, terminal.tokenHash, terminal.createdAt, terminal.passkeyId);
-  }
-
-  removeTerminals(): void {
-    this.#db.run("DELETE FROM terminal_tokens");
   }
 
   // The terminal a token hash belongs to, marked used at `at`.

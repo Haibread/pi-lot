@@ -4,37 +4,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
-import { Archive } from "./archive.ts";
 import { Auth } from "./auth.ts";
-import { Backup } from "./backup.ts";
 import { Budget } from "./budget.ts";
 import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
-import { hubFacts } from "./inspect.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
 import { POLICY_FILE } from "./policy.ts";
-import { runRecover } from "./recovery.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
 import { loadSettings } from "./settings.ts";
 import { MistralSpeech } from "./speech.ts";
-import { buildStatus, runStatus, startStatusServer, statusSocketPath } from "./status.ts";
 import { Store } from "./store.ts";
 import { Terminals } from "./terminals.ts";
 import { Voice } from "./voice.ts";
 import { WaitingRequests } from "./waiting.ts";
 import { Workstations } from "./workstations.ts";
-
-if (Bun.argv[2] === "status") {
-  process.exit(await runStatus(Bun.argv.slice(3), process.env));
-}
-if (Bun.argv[2] === "recover") {
-  process.exit(await runRecover(Bun.argv.slice(3), process.env));
-}
 
 const result = loadHubConfig(Bun.argv.slice(2), process.env);
 if (result.kind === "help") {
@@ -84,22 +72,9 @@ const budget = new Budget(store);
 budget.configure(settings.limits);
 const waiting = new WaitingRequests({ persistence: store, hours: settings.waitHours });
 const router = new Router(registry, settings.projects, budget, waiting);
-const archive = new Archive(store, { retentionDays: settings.retentionDays });
-archive.purge();
-// Nothing else ages the archive between reloads.
-const purgeTimer = setInterval(() => archive.purge(), 3_600_000);
-purgeTimer.unref();
-const backup = new Backup({ source: store, onFailure: (text) => hub.alert(text) });
-backup.configure(settings.backup);
-// A day is long: the hour only bounds how late a missed backup is retried.
-const backupTimer = setInterval(() => void backup.runIfDue(), 3_600_000);
-backupTimer.unref();
-void backup.runIfDue();
 const agent = await createHubAgent({
   router,
   memory,
-  archive,
-  facts: () => hubFacts({ hub, workstations, link: store.link, inboundQueued }),
   rules: settings.rules,
   cwd,
   modelRuntime,
@@ -118,10 +93,6 @@ const hub = new Hub({
   agent,
   memory,
   configFile: config.configFile,
-  history: store,
-  archive,
-  rotation: settings.rotation,
-  backup,
   ...(voice ? { voice } : {}),
   policy: {
     file: settings.policy,
@@ -133,9 +104,6 @@ const hub = new Hub({
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.
 const quietTimer = setInterval(() => hub.releaseNotices(), 30_000);
 quietTimer.unref();
-// Idleness is the absence of a message, so nothing but the clock can notice it.
-const rotationTimer = setInterval(() => hub.rotateIfIdle(), 60_000);
-rotationTimer.unref();
 // A request expires, and the budget resets at midnight, with no event to say so.
 const waitingTimer = setInterval(() => hub.checkWaiting(), 60_000);
 waitingTimer.unref();
@@ -154,11 +122,6 @@ const server = startServer({
   link: store.link,
   inboundQueued,
 });
-const statusServer = startStatusServer(
-  statusSocketPath(config.stateDir),
-  () => buildStatus({ hub, workstations, link: store.link, inboundQueued }),
-  () => `${config.publicUrl}/#setup=${auth.issueRecoveryToken()}`,
-);
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {
   // The fragment never reaches a server log or a Referer header.
@@ -189,12 +152,8 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   log.info("hub.stopping", { signal });
   clearInterval(quietTimer);
-  clearInterval(purgeTimer);
-  clearInterval(rotationTimer);
   clearInterval(waitingTimer);
-  clearInterval(backupTimer);
   await server.stop();
-  await statusServer.stop();
   await hub.idle();
   await discord?.stop();
   agent.dispose();

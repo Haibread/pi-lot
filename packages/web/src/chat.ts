@@ -9,19 +9,11 @@ import {
   type ClientSession,
   type ClientWaiting,
   type ClientWorkstation,
-  type Feedback,
-  type HistoryEntry,
 } from "@pi-lot/protocol";
 
 export type Entry =
-  | { kind: "user"; text: string; channel?: string | null }
-  | {
-      kind: "hub";
-      text: string;
-      channel?: string | null;
-      id?: number | undefined;
-      feedback?: Feedback | null | undefined;
-    }
+  | { kind: "user"; text: string }
+  | { kind: "hub"; text: string }
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string };
 
@@ -52,7 +44,6 @@ export interface ChatState {
 export type ChatAction =
   | { type: "sent"; text: string }
   | { type: "received"; output: ClientOutput }
-  | { type: "rated"; id: number; feedback: Feedback | null }
   | { type: "connection"; connected: boolean }
   | { type: "chat"; open: boolean };
 
@@ -80,23 +71,6 @@ export const OUTCOME_WORDS: Record<ApprovalOutcome, string> = {
   superseded: "asked again after a policy change",
 };
 
-function historyEntry(entry: HistoryEntry): Entry {
-  switch (entry.kind) {
-    case "user":
-      return { kind: "user", text: entry.text, channel: entry.channel };
-    case "reply":
-      return {
-        kind: "hub",
-        text: entry.text,
-        channel: entry.channel,
-        id: entry.id,
-        feedback: entry.feedback,
-      };
-    case "notice":
-      return { kind: "notice", text: entry.text };
-  }
-}
-
 function withEntry(state: ChatState, entry: Entry): ChatState {
   return {
     ...state,
@@ -116,15 +90,6 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...withEntry(state, { kind: "user", text: action.text }),
         waiting: state.waiting + 1,
       };
-    case "rated":
-      return {
-        ...state,
-        entries: state.entries.map((entry) =>
-          entry.kind === "hub" && entry.id === action.id
-            ? { ...entry, feedback: action.feedback }
-            : entry,
-        ),
-      };
     case "chat":
       return { ...state, chatOpen: action.open, unread: action.open ? 0 : state.unread };
     case "connection":
@@ -137,7 +102,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       switch (output.type) {
         case "reply":
           return {
-            ...withEntry(state, { kind: "hub", text: output.text, id: output.id }),
+            ...withEntry(state, { kind: "hub", text: output.text }),
             waiting: Math.max(0, state.waiting - 1),
           };
         case "error":
@@ -149,8 +114,6 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           return withEntry(state, { kind: "notice", text: output.text });
         case "queued":
           return state;
-        case "history":
-          return { ...state, entries: output.entries.map(historyEntry) };
         case "workstations":
           return { ...state, workstations: output.workstations };
         case "sessions":

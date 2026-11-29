@@ -5,20 +5,15 @@ import { type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
-import { Archive } from "../src/archive.ts";
 import type { Attachment } from "../src/channel.ts";
-import type { HubFacts } from "../src/inspect.ts";
 import { Memory } from "../src/memory.ts";
 import { Registry } from "../src/registry.ts";
 import { Router } from "../src/routing.ts";
 import type { AudioClip, Speech } from "../src/speech.ts";
-import { Store } from "../src/store.ts";
 import { Voice } from "../src/voice.ts";
 
 export interface ScriptedAgent {
   agent: Agent;
-  archive: Archive;
-  store: Store;
   memory: Memory;
   prompts: string[];
   router: Router;
@@ -29,11 +24,7 @@ export async function scriptedAgent(
   registry: Registry,
   router = new Router(registry),
   memoryDir?: string,
-  store = new Store(":memory:"),
-  onToolCall?: (name: string, args: unknown) => void,
-  facts?: () => HubFacts,
 ): Promise<ScriptedAgent> {
-  const archive = new Archive(store);
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
   const memory = await Memory.open(memoryDir ?? join(dir, "memory"));
   const faux = fauxProvider();
@@ -45,17 +36,12 @@ export async function scriptedAgent(
   const agent = await createHubAgent({
     router,
     memory,
-    archive,
     cwd: dir,
     modelRuntime,
     model: faux.getModel(),
-    ...(onToolCall ? { onToolCall } : {}),
-    ...(facts ? { facts } : {}),
   });
   const prompts: string[] = [];
   return {
-    archive,
-    store,
     memory,
     prompts,
     router,
