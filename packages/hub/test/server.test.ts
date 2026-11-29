@@ -850,6 +850,30 @@ describe("without authentication, for development", () => {
     ).toBe(403);
   });
 
+  test("serves only the public URL's exact host, port included", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const state = (host: string) =>
+      fetch(new URL("/auth/state", hub.server.url), { headers: { Host: host } });
+    expect((await state(`127.0.0.1:${hub.port}`)).status).toBe(200);
+    for (const host of ["127.0.0.1", `localhost:${hub.port}`, `127.0.0.1:${hub.port + 1}`]) {
+      expect((await state(host)).status).toBe(403);
+      expect((await upgrade(hub, "/client", { Origin: hub.origin, Host: host })).status).toBe(403);
+      expect((await upgrade(hub, "/terminal", { Host: host })).status).toBe(403);
+    }
+  });
+
+  test("revoking a terminal token checks the origin and the host too", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const revoke = (headers: Record<string, string>) =>
+      fetch(new URL("/auth/terminals/unknown", hub.server.url), { method: "DELETE", headers });
+    expect((await revoke({})).status).toBe(403);
+    expect((await revoke({ Origin: "https://evil.example" })).status).toBe(403);
+    expect((await revoke({ Origin: hub.origin, Host: `evil.example:${hub.port}` })).status).toBe(
+      403,
+    );
+    expect((await revoke({ Origin: hub.origin })).status).toBe(404);
+  });
+
   test("a terminal chats with no token, and a request with an Origin is still refused", async () => {
     const hub = await startHub({ devNoAuth: true });
     expect((await upgrade(hub, "/terminal", { Origin: hub.origin })).status).toBe(403);

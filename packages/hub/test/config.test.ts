@@ -41,25 +41,48 @@ describe("loadHubConfig", () => {
     });
   });
 
+  const devEnv = { ...env, PI_LOT_STATE_DIR: "/srv/pi-lot-dev" };
+
   test("authenticates unless --dev-no-auth or PI_LOT_DEV_NO_AUTH says otherwise", () => {
-    expect(loadHubConfig([], env)).toMatchObject({ kind: "config", config: { devNoAuth: false } });
-    expect(loadHubConfig(["--dev-no-auth"], env)).toMatchObject({
+    expect(loadHubConfig([], devEnv)).toMatchObject({
+      kind: "config",
+      config: { devNoAuth: false },
+    });
+    expect(loadHubConfig(["--dev-no-auth"], devEnv)).toMatchObject({
       kind: "config",
       config: { devNoAuth: true },
     });
-    expect(loadHubConfig([], { ...env, PI_LOT_DEV_NO_AUTH: "true" })).toMatchObject({
+    expect(loadHubConfig([], { ...devEnv, PI_LOT_DEV_NO_AUTH: "true" })).toMatchObject({
       kind: "config",
       config: { devNoAuth: true },
     });
-    expect(loadHubConfig([], { ...env, PI_LOT_DEV_NO_AUTH: "maybe" }).kind).toBe("error");
+    expect(loadHubConfig([], { ...devEnv, PI_LOT_DEV_NO_AUTH: "maybe" }).kind).toBe("error");
+  });
+
+  test("--dev-no-auth refuses the default state directory, where the real hub keeps its passkeys", () => {
+    expect(loadHubConfig([], { ...env, PI_LOT_DEV_NO_AUTH: "true" }).kind).toBe("error");
+    const xdg = { ...env, XDG_STATE_HOME: "/home/me/.local/state" };
+    expect(
+      loadHubConfig(["--dev-no-auth", "--state-dir", "/home/me/.local/state/pi-lot/"], xdg).kind,
+    ).toBe("error");
+    expect(loadHubConfig(["--dev-no-auth", "--state-dir", "/home/me/dev-hub"], xdg)).toMatchObject({
+      kind: "config",
+      config: { devNoAuth: true, stateDir: "/home/me/dev-hub" },
+    });
   });
 
   test("--dev-no-auth refuses to listen anywhere but on a loopback address", () => {
-    for (const host of ["0.0.0.0", "::", "192.168.1.10", "hub.example.org"]) {
-      expect(loadHubConfig(["--dev-no-auth", "--host", host], env).kind).toBe("error");
+    for (const host of ["0.0.0.0", "::", "192.168.1.10", "hub.example.org", "localhost"]) {
+      expect(loadHubConfig(["--dev-no-auth", "--host", host], devEnv).kind).toBe("error");
     }
+    expect(loadHubConfig(["--dev-no-auth"], { ...devEnv, PI_LOT_HOST: "0.0.0.0" }).kind).toBe(
+      "error",
+    );
+    expect(
+      loadHubConfig([], { ...devEnv, PI_LOT_DEV_NO_AUTH: "true", PI_LOT_HOST: "0.0.0.0" }).kind,
+    ).toBe("error");
     for (const host of ["127.0.0.1", "::1"]) {
-      expect(loadHubConfig(["--dev-no-auth", "--host", host], env)).toMatchObject({
+      expect(loadHubConfig(["--dev-no-auth", "--host", host], devEnv)).toMatchObject({
         kind: "config",
         config: { host, devNoAuth: true },
       });
@@ -72,11 +95,14 @@ describe("loadHubConfig", () => {
       "http://hub.example.org",
       "http://[::1]:8485",
       "http://192.168.1.10:8485",
+      "http://localhost.attacker.com:8485",
+      "http://127.0.0.1.nip.io:8485",
+      "http://localhost@attacker.com:8485",
     ]) {
-      expect(loadHubConfig(["--dev-no-auth", "--public-url", url], env).kind).toBe("error");
+      expect(loadHubConfig(["--dev-no-auth", "--public-url", url], devEnv).kind).toBe("error");
     }
     for (const url of ["http://localhost:8485", "http://127.0.0.1:8485"]) {
-      expect(loadHubConfig(["--dev-no-auth", "--public-url", url], env)).toMatchObject({
+      expect(loadHubConfig(["--dev-no-auth", "--public-url", url], devEnv)).toMatchObject({
         kind: "config",
         config: { publicUrl: url },
       });

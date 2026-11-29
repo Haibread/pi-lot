@@ -242,4 +242,22 @@ describe("a hub without authentication, for development", () => {
       await devHub.stop();
     }
   });
+
+  test("framed by another page, it shows nothing to click and opens no connection", async () => {
+    const devHub = await startTestHub({ devNoAuth: true });
+    const attacker = await (await browser.newContext()).newPage();
+    const sockets: string[] = [];
+    attacker.on("websocket", (socket) => sockets.push(socket.url()));
+    try {
+      await attacker.setContent(`<iframe src="${devHub.origin}/#workstations"></iframe>`);
+      const frame = attacker.frameLocator("iframe");
+      await frame.getByText("pi-lot opens in a tab of its own").waitFor();
+      await Bun.sleep(500);
+      expect(await frame.getByRole("button").count()).toBe(0);
+      expect(sockets).toEqual([]);
+    } finally {
+      await attacker.context().close();
+      await devHub.stop();
+    }
+  });
 });

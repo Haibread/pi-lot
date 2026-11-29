@@ -105,10 +105,10 @@ The web interface asks for a passkey. A browser only offers passkeys on `localho
 
 #### Without authentication
 
-`--dev-no-auth` (`PI_LOT_DEV_NO_AUTH=true`) is for development on one machine. The web interface opens with no passkey and a terminal connects with no token (`pi-lot-terminal --no-token`), so **any program running on this machine can drive the hub, and through it run commands on every approved workstation**. The hub logs a warning at start and the web interface shows **Dev · no sign-in** in its header.
+`--dev-no-auth` (`PI_LOT_DEV_NO_AUTH=true`) is for development on a single-user machine, never behind a reverse proxy nor a tunnel: a proxy that sets `Host` to the public URL's, as `proxy_pass http://127.0.0.1:8485` does with a public URL of `http://127.0.0.1:8485`, opens `/terminal` with no token to whoever reaches the proxy. The web interface opens with no passkey and a terminal connects with no token (`pi-lot-terminal --no-token`), so **any program running on this machine can drive the hub, and through it run commands on every approved workstation**. The hub logs a warning at start and the web interface shows **Dev · no sign-in** in its header.
 
-- The hub refuses to start unless it listens on `127.0.0.1` or `::1` and its public URL is `http://localhost:<port>` or `http://127.0.0.1:<port>`.
-- The web interface accepts a `/client` upgrade or an `/auth` request only with the public URL's origin, so a page open in the browser cannot drive the hub; every request but `/worker` must also name the public URL's host in its `Host` header, against DNS rebinding.
+- The hub refuses to start unless it listens on `127.0.0.1` or `::1`, its public URL is `http://localhost:<port>` or `http://127.0.0.1:<port>`, and its state directory is not the default one, so a variable left exported never opens the hub kept there.
+- The web interface accepts a `/client` upgrade or an `/auth` request only with the public URL's origin, so a page open in the browser cannot drive the hub; every `/client` and `/terminal` upgrade and every `/auth` request must also name the public URL's host and port in its `Host` header, against DNS rebinding. The page itself, its assets and `/health` are served to any `Host`; the page renders nothing and opens no connection inside a frame, so another page cannot lure clicks onto it.
 - `/terminal` still refuses a request that carries an `Origin`, as a browser's does.
 - Nothing uses a passkey: registering, signing in, signing out and creating a terminal token are refused or absent.
 - Workstations pair as usual: each waits until it is approved in the web interface.

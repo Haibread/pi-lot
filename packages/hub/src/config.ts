@@ -100,7 +100,8 @@ Options (each one also reads the environment variable in brackets):
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
   --dev-no-auth           For development: no passkey in the web interface, no token in the
                           terminal, so any program on this machine drives the hub; needs a
-                          loopback --host and a localhost --public-url [PI_LOT_DEV_NO_AUTH]
+                          loopback --host, a localhost --public-url and a --state-dir
+                          other than the default [PI_LOT_DEV_NO_AUTH]
   --discord-owner-id <id> The only Discord user the hub answers; needs
                           PI_LOT_DISCORD_TOKEN [PI_LOT_DISCORD_OWNER_ID]
   --discord-channel-ids <ids>
@@ -186,6 +187,14 @@ export function loadHubConfig(
   });
   if (!parsed.success) {
     return { kind: "error", message: z.prettifyError(parsed.error) };
+  }
+  // A PI_LOT_DEV_NO_AUTH left exported must not turn off the passkeys of the hub kept in the
+  // default state directory.
+  if (parsed.data.devNoAuth && parsed.data.stateDir === resolve(defaultStateDir(env))) {
+    return {
+      kind: "error",
+      message: "--dev-no-auth takes a --state-dir of its own, never the default one",
+    };
   }
   // The token stays out of the schema, so no validation message can ever print it.
   const token = env.PI_LOT_DISCORD_TOKEN ?? "";

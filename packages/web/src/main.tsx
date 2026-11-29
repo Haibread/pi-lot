@@ -218,8 +218,23 @@ function App() {
   );
 }
 
+// Bun serves the page with no header that forbids framing, so the page refuses it itself: a
+// page that framed the hub could lure clicks onto Approve or Abort.
+function Framed() {
+  return (
+    <div className="signed-out">
+      <p className="empty">
+        pi-lot opens in a tab of its own, never inside another page.{" "}
+        <a href={location.href} target="_top">
+          Open it
+        </a>
+      </p>
+    </div>
+  );
+}
+
 applyTheme(localStorage.getItem(THEME_KEY));
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(<App />);
+  createRoot(root).render(window.top === window.self ? <App /> : <Framed />);
 }
