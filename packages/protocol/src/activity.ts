@@ -8,7 +8,6 @@ export const EVENT_OUTPUT_MAX_LINES = 12;
 export const EVENT_TEXT_MAX_CHARS = 2000;
 export const ACTIVITY_MAX_EVENTS = 100;
 export const ACTIVITY_KEPT_EVENTS = 200;
-export const CHANGES_MAX_FILES = 200;
 
 export const ToolStatus = z.enum(["running", "ok", "error"]);
 export type ToolStatus = z.infer<typeof ToolStatus>;
@@ -30,21 +29,6 @@ export const StreamEvent = z.discriminatedUnion("kind", [
   }),
 ]);
 export type StreamEvent = z.infer<typeof StreamEvent>;
-
-// Null line counts mark a binary file.
-export const FileChange = z.object({
-  path: z.string().min(1).max(1024),
-  added: z.number().int().nonnegative().nullable(),
-  removed: z.number().int().nonnegative().nullable(),
-});
-export type FileChange = z.infer<typeof FileChange>;
-
-// `total` counts every changed file, `files` the first CHANGES_MAX_FILES of them.
-export const Changes = z.object({
-  files: z.array(FileChange).max(CHANGES_MAX_FILES),
-  total: z.number().int().nonnegative(),
-});
-export type Changes = z.infer<typeof Changes>;
 
 export const ContextUse = z.object({
   tokens: z.number().int().nonnegative().nullable(),
@@ -71,14 +55,13 @@ export const ClientActivity = z.object({
   events: z.array(StreamEvent).max(ACTIVITY_KEPT_EVENTS),
   // Events no longer kept, or never received: dropped by the worker or pushed out since.
   earlier: z.number().int().nonnegative(),
-  changes: Changes.nullable(),
   context: ContextUse.nullable(),
   turn: ClientTurn.nullable(),
 });
 export type ClientActivity = z.infer<typeof ClientActivity>;
 
 export function emptyActivity(sessionId: string): ClientActivity {
-  return { sessionId, events: [], earlier: 0, changes: null, context: null, turn: null };
+  return { sessionId, events: [], earlier: 0, context: null, turn: null };
 }
 
 // A tool call arrives when it starts and again when it ends, under the same id: the end
@@ -105,7 +88,7 @@ export function mergeEvents(
 }
 
 // What a page holds after an `activity` output: the hub's snapshot on `reset`, or the batch
-// merged the way the hub merged it, with the hub's latest changes, context and turn.
+// merged the way the hub merged it, with the hub's latest context and turn.
 export function applyActivity(
   held: ClientActivity | null,
   update: { reset: boolean; activity: ClientActivity },

@@ -1,5 +1,4 @@
 import type { ClientActivity, ClientSession, Delivery, WorkerEvent } from "@pi-lot/protocol";
-import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
 import type {
@@ -26,7 +25,7 @@ export const VOICE_OFF = "Voice messages are off: the hub has no speech API key.
 
 interface Notice {
   text: string;
-  to: "last" | "live" | "all";
+  to: "last" | "live";
   // A session's notice goes to its own conversation when it has one.
   sessionId?: string;
   // The session's result, shown after the notice in that conversation.
@@ -45,16 +44,6 @@ function unavailableText(channel: string): string {
 
 function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
-}
-
-export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
-  if (level === "full") {
-    return `The queue to ${name} is full (${limit} messages): it refuses new sessions and messages until the workstation catches up.`;
-  }
-  if (level === "high") {
-    return `The queue to ${name} holds ${size} of ${limit} messages: the workstation is offline or not keeping up.`;
-  }
-  return `The queue to ${name} is back to normal (${size} of ${limit} messages).`;
 }
 
 export class Hub implements ChannelHub {
@@ -341,11 +330,6 @@ export class Hub implements ChannelHub {
     this.#notify(text);
   }
 
-  // A notice to every conversation, for what the owner must see wherever they are looking.
-  alert(text: string): void {
-    this.#send({ text, to: "all" });
-  }
-
   #notify(text: string, session?: { sessionId: string; result?: string }): void {
     this.#send({ text, to: "last", ...session });
   }
@@ -368,11 +352,7 @@ export class Hub implements ChannelHub {
     for (const conversation of targets) {
       conversation.send({ type: "notice", text });
     }
-    if (to === "all") {
-      log.warning("alert", { text, conversations: targets.length });
-    } else {
-      log.info("notice", { text, conversations: targets.length });
-    }
+    log.info("notice", { text, conversations: targets.length });
   }
 
   #compose(text: string): string {

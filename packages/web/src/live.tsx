@@ -1,5 +1,4 @@
 import type {
-  Changes,
   ClientActivity,
   ClientSession,
   ClientTurn,
@@ -10,7 +9,6 @@ import type {
 import {
   ChevronRight,
   CircleStop,
-  FileDiff,
   FileText,
   Folder,
   FolderOpen,
@@ -30,11 +28,9 @@ import {
   firstLine,
   followed,
   isActive,
-  lineTotals,
   money,
   sessionStatus,
   sessionTitle,
-  splitPath,
   tokenCount,
 } from "./model.ts";
 import {
@@ -127,55 +123,6 @@ function Stream({
     return <p className="frame-text">{session.result}</p>;
   }
   return <p className="frame-empty">The session's tool calls and messages show here as it runs.</p>;
-}
-
-function Diff({ added, removed }: { added: number | null; removed: number | null }) {
-  if (added === null || removed === null) {
-    return <span className="diffn muted">binary</span>;
-  }
-  return (
-    <span className="diffn">
-      <span className="add">+{added}</span> <span className="del">−{removed}</span>
-    </span>
-  );
-}
-
-function ChangesList({ changes }: { changes: Changes | null }) {
-  const totals = changes ? lineTotals(changes) : null;
-  return (
-    <>
-      <SectionHead
-        id="h-chg"
-        title="Changes"
-        {...(changes ? { count: count(changes.total, "file") } : {})}
-        {...(totals && changes?.total ? { end: <Diff {...totals} /> } : {})}
-      />
-      {changes === null ? (
-        <Empty>No changes reported for this session.</Empty>
-      ) : changes.total === 0 ? (
-        <Empty>No file changed.</Empty>
-      ) : (
-        <div className="rows chg">
-          {changes.files.map((file) => {
-            const [name, dir] = splitPath(file.path);
-            return (
-              <div className={dir ? "row two" : "row"} key={file.path} title={file.path}>
-                <FileDiff className="icon ic" aria-hidden="true" />
-                <span className="cell">
-                  <span className="mono name">{name}</span>
-                  {dir ? <span className="mono muted dir">{dir}</span> : null}
-                </span>
-                <Diff added={file.added} removed={file.removed} />
-              </div>
-            );
-          })}
-          {changes.total > changes.files.length ? (
-            <p className="more">{count(changes.total - changes.files.length, "more file")}</p>
-          ) : null}
-        </div>
-      )}
-    </>
-  );
 }
 
 function TurnKpi({ turn, running }: { turn: ClientTurn; running: boolean }) {
@@ -290,7 +237,7 @@ export function LiveView({
   send: SendToSession;
   abort: (sessionId: string) => void;
 }) {
-  const [tab, setTab] = useState<"stream" | "changes">("stream");
+  const [tab, setTab] = useState<"stream" | "where">("stream");
   const session = followed(sessions, id);
   if (!session) {
     return (
@@ -310,7 +257,6 @@ export function LiveView({
   }
   const status = sessionStatus(session);
   const activity = relayed?.sessionId === session.sessionId ? relayed : null;
-  const changes = activity?.changes ?? null;
   return (
     <section className="view" aria-labelledby="h-live">
       <div className="live" data-tab={tab}>
@@ -355,7 +301,7 @@ export function LiveView({
           </div>
         </div>
         <div className="seg-tabs" role="tablist" aria-label="Session view">
-          {(["stream", "changes"] as const).map((option) => (
+          {(["stream", "where"] as const).map((option) => (
             <button
               key={option}
               type="button"
@@ -363,13 +309,7 @@ export function LiveView({
               aria-selected={tab === option}
               onClick={() => setTab(option)}
             >
-              {option === "stream" ? (
-                "Stream"
-              ) : (
-                <>
-                  Changes <Badge n={changes?.total ?? 0} />
-                </>
-              )}
+              {option === "stream" ? "Stream" : "Where"}
             </button>
           ))}
         </div>
@@ -378,8 +318,7 @@ export function LiveView({
             <Stream session={session} activity={activity} />
           </Untrusted>
         </div>
-        <aside className="live-changes" role="tabpanel" aria-label="Changes">
-          <ChangesList changes={changes} />
+        <aside className="live-side" role="tabpanel" aria-label="Where">
           <section className="sec" aria-labelledby="h-where">
             <SectionHead id="h-where" title="Where" />
             <dl className="facts stack">

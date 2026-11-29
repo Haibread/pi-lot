@@ -34,30 +34,15 @@ interface Challenge {
 
 export type AuthResult = { ok: true; token: string } | { ok: false; error: string };
 
-export type Refusal = "signed-out" | "unconfirmed" | "invalid" | "last" | "unknown";
+export type Refusal = "signed-out" | "invalid";
 export type ChangeResult = { ok: true } | { ok: false; reason: Refusal; error: string };
 
-export interface PasskeyView {
-  id: string;
-  createdAt: number;
-  lastUsedAt: number | null;
-  // Whether it opened the session asking.
-  current: boolean;
-}
-
 const SIGNED_OUT: ChangeResult = { ok: false, reason: "signed-out", error: "Sign in first." };
-const UNCONFIRMED: ChangeResult = {
-  ok: false,
-  reason: "unconfirmed",
-  error: "Confirm with a passkey first.",
-};
-
 // Anyone who reaches the hub can ask for a sign-in challenge: past this many, the oldest goes.
 const MAX_SIGN_IN_PROMPTS = 32;
 
 const SETUP_SLOT = "setup";
 const confirmSlot = (session: string) => `confirm:${session}`;
-const addSlot = (session: string) => `add:${session}`;
 
 // The challenge an assertion answers, read from its client data before verifying it, to find
 // which sign-in prompt it belongs to.
@@ -120,9 +105,7 @@ function sameSecret(a: string, b: string): boolean {
   return timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
 }
 
-// One owner, one or more passkeys. The first passkey is registered with a one-time setup
-// token the hub prints at start; every other change to the passkeys needs a session that has
-// just confirmed with a passkey.
+// One owner, one passkey, registered with a one-time setup token the hub prints at start.
 export class Auth {
   readonly #store: Store;
   readonly #origin: string;
@@ -235,19 +218,6 @@ export class Auth {
     }
   }
 
-  passkeys(cookieHeader: string | null): PasskeyView[] | null {
-    const session = this.#session(cookieHeader);
-    if (!session) {
-      return null;
-    }
-    return this.#store.passkeys().map((passkey) => ({
-      id: passkey.id,
-      createdAt: passkey.createdAt,
-      lastUsedAt: passkey.lastUsedAt,
-      current: passkey.id === session.passkeyId,
-    }));
-  }
-
   async confirmationOptions(
     cookieHeader: string | null,
   ): Promise<PublicKeyCredentialRequestOptionsJSON | null> {
@@ -280,60 +250,6 @@ export class Auth {
     return { ok: true };
   }
 
-  async additionOptions(
-    cookieHeader: string | null,
-  ): Promise<PublicKeyCredentialCreationOptionsJSON | ChangeResult> {
-    const refused = this.#unconfirmed(cookieHeader);
-    const session = this.#session(cookieHeader);
-    return refused ?? (session ? this.#creationOptions(addSlot(session.hash)) : SIGNED_OUT);
-  }
-
-  async addPasskey(
-    cookieHeader: string | null,
-    response: RegistrationResponseJSON,
-  ): Promise<ChangeResult> {
-    const refused = this.#unconfirmed(cookieHeader);
-    const session = this.#session(cookieHeader);
-    if (refused || !session) {
-      return refused ?? SIGNED_OUT;
-    }
-    const challenge = this.#challenges.take(addSlot(session.hash));
-    if (!challenge) {
-      return { ok: false, reason: "invalid", error: "The registration expired; start again." };
-    }
-    const verified = await this.#verifyCreation(challenge, response);
-    if (typeof verified === "string") {
-      return { ok: false, reason: "invalid", error: verified };
-    }
-    if (this.#known(verified.id)) {
-      return { ok: false, reason: "invalid", error: "This passkey is already registered." };
-    }
-    this.#store.addPasskey(verified, this.#now());
-    log.info("auth.passkey.added", { credential: verified.id.slice(0, 8) });
-    return { ok: true };
-  }
-
-  removePasskey(cookieHeader: string | null, id: string): ChangeResult {
-    const refused = this.#unconfirmed(cookieHeader);
-    if (refused) {
-      return refused;
-    }
-    const outcome = this.#store.removePasskey(id);
-    if (outcome === "last") {
-      return { ok: false, reason: "last", error: "The last passkey cannot be removed." };
-    }
-    if (outcome === "unknown") {
-      return {
-        ok: false,
-        reason: "unknown",
-        error: "This passkey is not registered with this hub.",
-      };
-    }
-    log.info("auth.passkey.removed", { credential: id.slice(0, 8) });
-    this.#ended();
-    return { ok: true };
-  }
-
   // The passkey that opened a valid session, which a terminal token it creates is bound to.
   sessionPasskey(cookieHeader: string | null): string | null {
     return this.#session(cookieHeader)?.passkeyId ?? null;
@@ -357,15 +273,6 @@ export class Auth {
     }
     const session = this.#store.webSession(hash(token));
     return session ? { hash: hash(token), passkeyId: session.passkeyId } : null;
-  }
-
-  #unconfirmed(cookieHeader: string | null): ChangeResult | null {
-    const session = this.#session(cookieHeader);
-    if (!session) {
-      return SIGNED_OUT;
-    }
-    const until = this.#confirmed.get(session.hash);
-    return until !== undefined && until > this.#now() ? null : UNCONFIRMED;
   }
 
   #setupValid(token: string): boolean {

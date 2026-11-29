@@ -1,7 +1,6 @@
 import { type FormEvent, Fragment, useCallback, useEffect, useState } from "react";
 import { createTerminal, fetchTerminals, revokeTerminal, type TerminalView } from "./auth.tsx";
-import type { StatusView } from "./model.ts";
-import { passkeyTime } from "./passkeys.tsx";
+import { dayTime, type StatusView } from "./model.ts";
 import { SectionHead, StatusGlyph } from "./ui.tsx";
 
 const CONNECTED: StatusView = { glyph: "on", word: "Connected", tone: null, pulse: false };
@@ -190,8 +189,8 @@ export function TerminalsSection() {
                 {terminal.name}
                 {terminal.connected ? <span className="here"> · connected</span> : null}
               </span>
-              <span className="cell c-ad">{passkeyTime(terminal.createdAt)}</span>
-              <span className="cell c-us">{passkeyTime(terminal.lastUsedAt)}</span>
+              <span className="cell c-ad">{dayTime(terminal.createdAt)}</span>
+              <span className="cell c-us">{dayTime(terminal.lastUsedAt)}</span>
               <span className="cell c-ac">
                 <button
                   type="button"
@@ -205,8 +204,7 @@ export function TerminalsSection() {
                 </button>
               </span>
               <span className="cell c-mt sub2">
-                Created {passkeyTime(terminal.createdAt)} · last used{" "}
-                {passkeyTime(terminal.lastUsedAt)}
+                Created {dayTime(terminal.createdAt)} · last used {dayTime(terminal.lastUsedAt)}
               </span>
             </div>
             {confirming === terminal.id ? (
