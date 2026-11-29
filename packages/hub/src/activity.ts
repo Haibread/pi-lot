@@ -29,7 +29,6 @@ export class ActivityLog {
       sessionId: body.sessionId,
       events,
       earlier: held.earlier + overflow + body.dropped,
-      changes: body.changes ?? held.changes,
       context: body.context ?? held.context,
       turn: body.turn ? this.#turn(body.sessionId, held.turn, body.turn) : held.turn,
     };

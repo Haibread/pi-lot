@@ -7,7 +7,7 @@ import type { ClientSession } from "@pi-lot/protocol";
 import { type Agent, HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, queueAlert, VOICE_OFF } from "../src/hub.ts";
+import { Hub, VOICE_OFF } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
 import { Store } from "../src/store.ts";
 import { untrusted } from "../src/untrusted.ts";
@@ -225,7 +225,6 @@ describe("session activity", () => {
         sessionId: "s-1",
         events: [event("second")],
         dropped: 2,
-        changes: { files: [{ path: "a.ts", added: 1, removed: 0 }], total: 1 },
       },
     });
     expect(follower.received.at(-1)).toEqual({
@@ -235,7 +234,6 @@ describe("session activity", () => {
         sessionId: "s-1",
         events: [event("second")],
         earlier: 2,
-        changes: { files: [{ path: "a.ts", added: 1, removed: 0 }], total: 1 },
         context: null,
         turn: null,
       },
@@ -608,26 +606,5 @@ describe("Registry", () => {
       error: "the queue to dev-1 is full",
     });
     expect(registry.sessions.size).toBe(0);
-  });
-});
-
-describe("queue alerts", () => {
-  test("alert reaches every conversation, not only the last one written from", async () => {
-    const { hub } = await setup();
-    const first = client("c1");
-    const second = client("c2");
-    hub.connect(first);
-    hub.connect(second);
-    hub.alert(queueAlert("dev-laptop", "full", 1000, 1000));
-    for (const conversation of [first, second]) {
-      expect(conversation.received).toEqual([
-        { type: "notice", text: expect.stringContaining("queue to dev-laptop is full") },
-      ]);
-    }
-  });
-
-  test("the texts name the workstation and the sizes", () => {
-    expect(queueAlert("dev-laptop", "high", 800, 1000)).toContain("800 of 1000");
-    expect(queueAlert("dev-laptop", "ok", 500, 1000)).toContain("back to normal");
   });
 });

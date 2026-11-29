@@ -54,7 +54,6 @@ log.info(voice ? "voice.on" : "voice.off", {
 const hub = new Hub({ registry, agent, ...(voice ? { voice } : {}) });
 const publicOrigin = new URL(config.publicUrl).origin;
 const auth = new Auth({ store, origin: publicOrigin, rpID: new URL(config.publicUrl).hostname });
-const inboundQueued = new Map<string, number>();
 const workstations = new Workstations(store);
 const server = startServer({
   hub,
@@ -65,7 +64,6 @@ const server = startServer({
   workstations,
   terminals: new Terminals({ store }),
   link: store.link,
-  inboundQueued,
 });
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
 if (auth.setupToken !== null) {

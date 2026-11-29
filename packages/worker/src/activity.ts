@@ -1,7 +1,6 @@
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
   ACTIVITY_MAX_EVENTS,
-  type Changes,
   type ContextUse,
   EVENT_LINE_MAX_CHARS,
   EVENT_OUTPUT_MAX_CHARS,
@@ -21,11 +20,9 @@ export const HELD_RETRY_MS = 5000;
 
 export interface ActivityOptions {
   sessionId: string;
-  readOnlyTools: readonly string[];
   emit: (event: WorkerEvent<"session.activity">) => void;
   canSend: () => boolean;
-  // Null when Pi does not report them, or the session tracks no changes.
-  changes: () => Promise<Changes | null>;
+  // Null when Pi does not report it.
   context: () => Promise<ContextUse | null>;
   flushMs?: number;
 }
@@ -84,7 +81,6 @@ export class SessionActivity {
   #dropped = 0;
   #turn: SessionTurn | null = null;
   #turnDirty = false;
-  #changesDirty = false;
   #contextDirty = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #flushing: Promise<void> = Promise.resolve();
@@ -106,7 +102,6 @@ export class SessionActivity {
           this.#turnDirty = true;
         }
         this.#contextDirty = true;
-        this.#changesDirty = true;
         break;
       case "tool_execution_start": {
         const input = describeInput(event.args);
@@ -134,9 +129,6 @@ export class SessionActivity {
           status: event.isError ? "error" : "ok",
           output: outputPreview(event.result),
         });
-        if (!this.#options.readOnlyTools.includes(event.toolName)) {
-          this.#changesDirty = true;
-        }
         break;
       }
       case "message_end": {
@@ -174,13 +166,7 @@ export class SessionActivity {
   }
 
   #dirty(): boolean {
-    return (
-      this.#pending.length > 0 ||
-      this.#dropped > 0 ||
-      this.#turnDirty ||
-      this.#changesDirty ||
-      this.#contextDirty
-    );
+    return this.#pending.length > 0 || this.#dropped > 0 || this.#turnDirty || this.#contextDirty;
   }
 
   #push(event: StreamEvent): void {
@@ -211,22 +197,16 @@ export class SessionActivity {
     this.#dropped = 0;
     const turn = this.#turnDirty ? this.#turn : null;
     this.#turnDirty = false;
-    const changesDirty = this.#changesDirty;
     const contextDirty = this.#contextDirty;
-    this.#changesDirty = false;
     this.#contextDirty = false;
-    const [changes, context] = await Promise.all([
-      changesDirty ? this.#options.changes().catch(() => null) : null,
-      contextDirty ? this.#options.context().catch(() => null) : null,
-    ]);
-    if (events.length === 0 && dropped === 0 && !turn && !changes && !context) {
+    const context = contextDirty ? await this.#options.context().catch(() => null) : null;
+    if (events.length === 0 && dropped === 0 && !turn && !context) {
       return;
     }
     log.debug("session.activity", {
       sessionId: this.#options.sessionId,
       events: events.length,
       dropped,
-      files: changes?.total,
     });
     this.#options.emit({
       type: "session.activity",
@@ -234,7 +214,6 @@ export class SessionActivity {
         sessionId: this.#options.sessionId,
         events,
         dropped,
-        ...(changes ? { changes } : {}),
         ...(context ? { context } : {}),
         ...(turn ? { turn } : {}),
       },

@@ -122,7 +122,7 @@ Start a worker on a workstation:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in and revokes the terminal tokens created with it, and the last one cannot be removed. When none is left, stop the hub, delete `hub.db` (with `hub.db-wal` and `hub.db-shm`) from its state directory and start it again: it logs a new setup link, and every workstation waits for your approval again.
+On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. It is the only one: when it is lost, stop the hub, delete `hub.db` (with `hub.db-wal` and `hub.db-shm`) from its state directory and start it again: it logs a new setup link, and every workstation waits for your approval again.
 
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
@@ -130,7 +130,7 @@ Open <http://localhost:8484>, sign in, open **Chat** and ask something about a r
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`. Nothing asks for your approval before a session runs a command: it can push to any branch, delete files and read whatever the worker's user can, inside and outside its worktree. `--allowed-dirs` only bounds the directories a session starts in. Point it at repositories you can afford a session to damage, and protect the branches that matter on the forge (a GitHub ruleset, for instance).
 
-**Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the three sections are tabs at the bottom.
+**Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, where it runs, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the three sections are tabs at the bottom.
 
 ### Discord
 
@@ -171,7 +171,7 @@ Mistral receives the audio of your voice messages and the text of the replies it
 
 At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot enrol workstations, or change passkeys or terminal tokens.
 
-1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once, and is bound to that passkey: removing the passkey revokes it.
+1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once.
 2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
 
 ```sh

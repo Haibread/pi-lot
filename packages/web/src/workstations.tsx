@@ -11,7 +11,6 @@ import {
   spend,
   workstationStatus,
 } from "./model.ts";
-import { PasskeysSection } from "./passkeys.tsx";
 import { href } from "./route.ts";
 import { TerminalsSection } from "./terminals.tsx";
 import { Empty, ignoreEnter, SectionHead, StatusGlyph, Word } from "./ui.tsx";
@@ -25,11 +24,6 @@ function PiVersion({ workstation }: { workstation: ClientWorkstation }) {
       {workstation.piMismatch ? " ≠ hub" : ""}
     </span>
   );
-}
-
-function queueText(workstation: ClientWorkstation): string {
-  const size = (n: number | null) => (n === null ? "—" : String(n));
-  return `${size(workstation.outbound)} out · ${size(workstation.inbound)} in`;
 }
 
 function RevokeConfirm({
@@ -90,7 +84,6 @@ function WorkstationRows({
           <span className="cell c-st amber">{status.word}</span>
           <span className="cell c-ro muted">—</span>
           <PiVersion workstation={workstation} />
-          <span className="cell c-qu muted">—</span>
           <span className="cell c-se r muted">—</span>
           <span className="cell c-sp r muted">—</span>
           <span className="cell c-ac">
@@ -111,7 +104,6 @@ function WorkstationRows({
           <span className="cell c-st">{status.word}</span>
           <span className="cell c-ro">Dev</span>
           <PiVersion workstation={workstation} />
-          <span className="cell c-qu">{queueText(workstation)}</span>
           <span className="cell c-se r">{on.length}</span>
           <span className="cell c-sp r">{spent}</span>
           <span className="cell c-ac">
@@ -128,7 +120,7 @@ function WorkstationRows({
           </span>
           <span className="cell c-mt sub2">
             {status.word} · Dev{workstation.piVersion ? ` · Pi ${workstation.piVersion}` : ""} ·{" "}
-            {count(on.length, "session")} · queue {queueText(workstation)}
+            {count(on.length, "session")}
           </span>
         </div>
         {confirming === workstation.publicKey ? (
@@ -205,7 +197,6 @@ export function MachinesView({
                 <span className="c-st">State</span>
                 <span className="c-ro">Role</span>
                 <span className="c-pi">Pi</span>
-                <span className="c-qu">Queues</span>
                 <span className="c-se r">Sessions</span>
                 <span className="c-sp r">Spend</span>
                 <span className="c-ac" />
@@ -214,7 +205,6 @@ export function MachinesView({
             </div>
           )}
         </section>
-        <PasskeysSection />
         <TerminalsSection />
         <section className="sec" aria-labelledby="h-wss">
           <SectionHead id="h-wss" title="Sessions" count={sessions.length} />

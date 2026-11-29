@@ -27,7 +27,6 @@ describe("WorkerStore", () => {
         label: null,
         readOnly: true,
         status: "idle",
-        baseCommit: null,
       },
     ]);
     store.close();

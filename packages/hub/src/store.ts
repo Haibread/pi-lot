@@ -285,23 +285,6 @@ export class Store implements SessionPersistence, ThreadStore {
       .run(counter, at, id);
   }
 
-  // Removes the passkey and the web sessions it opened, unless it is the last one left.
-  removePasskey(id: string): "removed" | "last" | "unknown" {
-    return this.#db.transaction(() => {
-      const ids = this.#db.query<{ id: string }, []>("SELECT id FROM passkeys").all();
-      if (!ids.some((row) => row.id === id)) {
-        return "unknown" as const;
-      }
-      if (ids.length === 1) {
-        return "last" as const;
-      }
-      this.#db.query("DELETE FROM web_sessions WHERE passkey_id = ?").run(id);
-      this.#db.query("DELETE FROM terminal_tokens WHERE passkey_id = ?").run(id);
-      this.#db.query("DELETE FROM passkeys WHERE id = ?").run(id);
-      return "removed" as const;
-    })();
-  }
-
   addWebSession(tokenHash: string, expiresAt: number, passkeyId: string): void {
     this.#db.query("DELETE FROM web_sessions WHERE expires_at <= ?").run(Date.now());
     this.#db

@@ -928,7 +928,6 @@ a.row:focus-visible {
 .tws .c-st,
 .tws .c-ro,
 .tws .c-pi,
-.tws .c-qu,
 .tws .c-se,
 .tws .c-sp,
 .tse .c-st,
@@ -943,40 +942,11 @@ a.row:focus-visible {
   font-weight: 400;
 }
 
-.tws .c-ac .btn,
-.wts .c-ac .btn {
+.tws .c-ac .btn {
   height: 36px;
   padding: 0 var(--s3);
   font-size: 13px;
   line-height: 18px;
-}
-
-.wts .row {
-  grid-template-columns: 12px minmax(0, 1fr) auto;
-  grid-template-areas: "g t ac" "g s ac";
-  min-height: var(--row2);
-  padding-block: var(--s2);
-  row-gap: var(--s1);
-}
-
-.wts .c-g {
-  grid-area: g;
-}
-
-.wts .c-t {
-  grid-area: t;
-  font-weight: 600;
-}
-
-.wts .c-s {
-  grid-area: s;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--fg-muted);
-}
-
-.wts .c-ac {
-  grid-area: ac;
 }
 
 .others {
@@ -1103,33 +1073,6 @@ a.row:focus-visible {
   font-size: 13px;
   line-height: 18px;
   color: var(--red-text);
-}
-
-.record .row {
-  grid-template-columns: 16px minmax(0, 1fr);
-  grid-template-areas: "ic c" "ic m";
-  padding-block: var(--s2);
-}
-
-.record .c-ic {
-  grid-area: ic;
-  align-self: start;
-  margin-top: 2px;
-}
-
-.record .c-c {
-  grid-area: c;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 18px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.record .c-m {
-  grid-area: m;
-  font-size: 12px;
-  line-height: 16px;
 }
 
 /* The trusted sheet: pi-lot speaking, framed apart from anything a session wrote. */
@@ -1465,19 +1408,19 @@ legend,
 }
 
 .live-stream,
-.live-changes {
+.live-side {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
   padding: var(--s4) var(--pad);
 }
 
-.live[data-tab="stream"] .live-changes,
-.live[data-tab="changes"] .live-stream {
+.live[data-tab="stream"] .live-side,
+.live[data-tab="where"] .live-stream {
   display: none;
 }
 
-.live-changes .sec {
+.live-side .sec {
   margin-top: var(--s5);
 }
 
@@ -1584,58 +1527,6 @@ legend,
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   padding: var(--s2) 0;
-}
-
-.add {
-  color: var(--green-text);
-}
-
-.del {
-  color: var(--red-text);
-}
-
-.diffn {
-  font: 12px / 16px var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.chg .row {
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  min-height: var(--row);
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.chg .row.two {
-  min-height: var(--row2);
-  align-items: start;
-  padding-top: var(--s2);
-  padding-bottom: var(--s2);
-}
-
-.chg .ic {
-  margin-top: 1px;
-  color: var(--fg-muted);
-}
-
-.chg .name,
-.chg .dir {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chg .dir {
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.chg .more {
-  padding: var(--s2);
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--fg-muted);
 }
 
 .kpi .ctx {
@@ -2229,25 +2120,6 @@ legend,
     font: 12px / 16px var(--font-mono);
   }
 
-  .wts .row {
-    grid-template-columns: 12px minmax(0, 1fr) minmax(0, 360px) 112px;
-    grid-template-areas: "g t s ac";
-    min-height: 44px;
-    padding-block: 0;
-  }
-
-  .wts .c-s {
-    font: 12px / 16px var(--font-mono);
-  }
-
-  .wts .c-ac .btn {
-    width: 112px;
-    height: 28px;
-    padding: 0;
-    font-size: 12px;
-    line-height: 16px;
-  }
-
   .needs .act {
     grid-area: act;
     width: 112px;
@@ -2312,7 +2184,7 @@ legend,
   }
 
   .tws .row {
-    grid-template-columns: 12px minmax(0, 1fr) 128px 64px 64px 128px 72px 80px 96px;
+    grid-template-columns: 12px minmax(0, 1fr) 128px 64px 64px 72px 80px 96px;
     grid-template-areas: none;
     min-height: 36px;
     padding-block: 0;
@@ -2360,7 +2232,6 @@ legend,
   .tws .c-st,
   .tws .c-ro,
   .tws .c-pi,
-  .tws .c-qu,
   .tws .c-se,
   .tws .c-sp,
   .tse .c-st,
@@ -2375,7 +2246,6 @@ legend,
   }
 
   .tws .c-pi,
-  .tws .c-qu,
   .tws .c-sp,
   .tse .c-ws,
   .tse .c-br {
@@ -2502,11 +2372,7 @@ legend,
     padding-left: 72px;
   }
 
-  .chg .row {
-    min-height: 36px;
-  }
-
-  .live[data-tab] .live-changes {
+  .live[data-tab] .live-side {
     grid-area: c;
     display: block;
     padding: var(--s4);

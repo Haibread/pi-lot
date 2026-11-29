@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import {
+  dayTime,
   duration,
   elapsedMs,
   firstLine,
   followed,
-  lineTotals,
   money,
   sessionStatus,
-  splitPath,
   tokenCount,
   workstationStatus,
 } from "../src/model.ts";
@@ -109,18 +108,17 @@ describe("activity words", () => {
     expect(tokenCount(200_000)).toBe("200k");
     expect(tokenCount(950)).toBe("950");
   });
+});
 
-  test("a changed file's name apart from its directory, and the line totals", () => {
-    expect(splitPath("packages/hub/src/registry.ts")).toEqual(["registry.ts", "packages/hub/src/"]);
-    expect(splitPath("README.md")).toEqual(["README.md", ""]);
-    expect(
-      lineTotals({
-        files: [
-          { path: "a", added: 3, removed: 1 },
-          { path: "b.bin", added: null, removed: null },
-        ],
-        total: 2,
-      }),
-    ).toEqual({ added: 3, removed: 1 });
+describe("dayTime", () => {
+  const now = new Date(2026, 10, 28, 18, 0);
+
+  test("shows the time for today and the date before", () => {
+    expect(dayTime(new Date(2026, 10, 28, 9, 4).getTime(), now)).toBe("today 09:04");
+    expect(dayTime(new Date(2026, 9, 2, 23, 59).getTime(), now)).toBe("2026-10-02");
+  });
+
+  test("says never for a token not used since it was created", () => {
+    expect(dayTime(null, now)).toBe("never");
   });
 });

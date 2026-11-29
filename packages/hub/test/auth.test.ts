@@ -119,7 +119,6 @@ describe("Auth", () => {
 });
 
 const assertion = (value: unknown) => value as unknown as AuthenticationResponseJSON;
-const attestation = (value: unknown) => value as unknown as RegistrationResponseJSON;
 
 // Registers the first passkey and returns it with the cookie of its session.
 async function owner(auth: Auth) {
@@ -138,103 +137,21 @@ async function confirmWith(auth: Auth, session: string, passkey: SoftPasskey) {
   return auth.confirm(session, assertion(passkey.authenticate(options)));
 }
 
-async function addSecond(auth: Auth, session: string) {
-  const options = await auth.additionOptions(session);
-  if (!("challenge" in options)) {
-    throw new Error(options.ok ? "no options" : options.error);
-  }
-  const second = new SoftPasskey(ORIGIN);
-  return { second, result: await auth.addPasskey(session, attestation(second.register(options))) };
-}
-
-describe("managing passkeys", () => {
-  test("a confirmed session adds a second passkey, which then signs in", async () => {
-    const { auth } = setup();
-    const { passkey, session } = await owner(auth);
-    expect(await confirmWith(auth, session, passkey)).toEqual({ ok: true });
-    const options = await auth.additionOptions(session);
-    expect("challenge" in options && options.excludeCredentials?.map((c) => c.id)).toEqual([
-      passkey.id,
-    ]);
-    const { second, result } = await addSecond(auth, session);
-    expect(result).toEqual({ ok: true });
-    const login = await auth.login(assertion(second.authenticate(await auth.loginOptions())));
-    expect(login.ok).toBe(true);
-    if (login.ok) {
-      expect(auth.passkeys(cookie(login.token))?.map((p) => [p.id, p.current])).toEqual([
-        [passkey.id, false],
-        [second.id, true],
-      ]);
-    }
-  });
-
-  test("lists the passkeys with when they were added and last used", async () => {
-    const added = Date.now();
-    let now = added;
-    const { auth } = setup(() => now);
-    const { passkey, session } = await owner(auth);
-    expect(auth.passkeys(session)).toEqual([
-      { id: passkey.id, createdAt: added, lastUsedAt: null, current: true },
-    ]);
-    now += 60_000;
-    await confirmWith(auth, session, passkey);
-    expect(auth.passkeys(session)?.[0]?.lastUsedAt).toBe(added + 60_000);
-    expect(auth.passkeys(null)).toBeNull();
-  });
-
-  test("adding or removing needs a passkey confirmation of the last five minutes", async () => {
-    let now = Date.now();
-    const { auth } = setup(() => now);
-    const { passkey, session } = await owner(auth);
-    expect(await auth.additionOptions(session)).toMatchObject({ ok: false, reason: "unconfirmed" });
-    expect(auth.removePasskey(session, passkey.id)).toMatchObject({ reason: "unconfirmed" });
-    expect(await auth.additionOptions(null)).toMatchObject({ reason: "signed-out" });
-    expect(await auth.confirmationOptions(null)).toBeNull();
-
-    await confirmWith(auth, session, passkey);
-    const options = await auth.additionOptions(session);
-    now += 5 * 60 * 1000 + 1;
-    const late = await auth.addPasskey(
-      session,
-      attestation(new SoftPasskey(ORIGIN).register(options as { challenge: string })),
-    );
-    expect(late).toMatchObject({ ok: false, reason: "unconfirmed" });
-    expect(auth.passkeys(session)).toHaveLength(1);
-  });
-
-  test("a confirmation needs a registered passkey and holds for its own session only", async () => {
+describe("confirming with the passkey", () => {
+  test("needs the registered passkey, and is spent by its own session only", async () => {
     const { auth } = setup();
     const { passkey, session } = await owner(auth);
     const stranger = await confirmWith(auth, session, new SoftPasskey(ORIGIN));
     expect(stranger).toMatchObject({ ok: false, reason: "invalid" });
     const other = await auth.login(assertion(passkey.authenticate(await auth.loginOptions())));
-    await confirmWith(auth, session, passkey);
+    expect(other.ok).toBe(true);
+    expect(await confirmWith(auth, session, passkey)).toEqual({ ok: true });
     if (other.ok) {
-      expect(await auth.additionOptions(cookie(other.token))).toMatchObject({
-        reason: "unconfirmed",
-      });
+      expect(auth.takeConfirmation(auth.sessionId(cookie(other.token)) ?? "")).toBe(false);
     }
-  });
-
-  test("removing a passkey signs out the browsers it signed in, and never the last one", async () => {
-    const { auth } = setup();
-    const ended: number[] = [];
-    auth.onSessionsEnded(() => ended.push(1));
-    const { passkey, session } = await owner(auth);
-    await confirmWith(auth, session, passkey);
-    expect(auth.removePasskey(session, passkey.id)).toMatchObject({ ok: false, reason: "last" });
-    expect(auth.removePasskey(session, "nope")).toMatchObject({ ok: false, reason: "unknown" });
-    const { second } = await addSecond(auth, session);
-    const login = await auth.login(assertion(second.authenticate(await auth.loginOptions())));
-    if (!login.ok) {
-      throw new Error("login failed");
-    }
-    expect(auth.removePasskey(session, second.id)).toEqual({ ok: true });
-    expect(auth.authenticated(cookie(login.token))).toBe(false);
-    expect(auth.authenticated(session)).toBe(true);
-    expect(ended).toHaveLength(1);
-    const refused = await auth.login(assertion(second.authenticate(await auth.loginOptions())));
-    expect(refused.ok).toBe(false);
+    const own = auth.sessionId(session) ?? "";
+    expect(auth.takeConfirmation(own)).toBe(true);
+    expect(auth.takeConfirmation(own)).toBe(false);
   });
 });
 
