@@ -32,6 +32,9 @@ export const HubConfig = z
     speechModel: z.string().min(1),
     speechVoice: z.string().min(1),
     devNoAuth: z.stringbool(),
+    providerExtensions: z.array(z.string().min(1)),
+    // Null when no extension is loaded.
+    claudeConfigDir: z.string().min(1).nullable(),
   })
   .superRefine((config, context) => {
     if (!URL.canParse(config.publicUrl)) {
@@ -114,6 +117,10 @@ Options (each one also reads the environment variable in brackets):
                           (default: ${MISTRAL_DEFAULTS.speechModel}) [PI_LOT_SPEECH_MODEL]
   --speech-voice <id>     Mistral voice of those replies
                           (default: ${MISTRAL_DEFAULTS.voice}) [PI_LOT_SPEECH_VOICE]
+  --provider-extension <path>
+                          Pi extension the hub takes model providers from, and nothing
+                          else; repeatable, comma-separated in the variable (default: none)
+                          [PI_LOT_PROVIDER_EXTENSIONS]
   -h, --help              Show this help
 
 The Discord bot token is read from PI_LOT_DISCORD_TOKEN only, never from a flag, and the Mistral
@@ -128,7 +135,7 @@ export function loadHubConfig(
   argv: string[],
   env: Record<string, string | undefined>,
 ): ConfigResult {
-  let values: Record<string, string | boolean | undefined>;
+  let values: Record<string, string | boolean | string[] | undefined>;
   try {
     ({ values } = parseArgs({
       args: argv,
@@ -146,6 +153,7 @@ export function loadHubConfig(
         "speech-model": { type: "string" },
         "speech-voice": { type: "string" },
         "dev-no-auth": { type: "boolean" },
+        "provider-extension": { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -160,6 +168,15 @@ export function loadHubConfig(
     const value = values[key];
     return typeof value === "string" ? value : undefined;
   };
+  const extensionFlags = values["provider-extension"];
+  const providerExtensions = (
+    (Array.isArray(extensionFlags) ? extensionFlags : undefined) ??
+    env.PI_LOT_PROVIDER_EXTENSIONS?.split(",")
+      .map((path) => path.trim())
+      .filter((path) => path !== "") ??
+    []
+  ).map((path) => resolve(path));
+  const stateDir = resolve(flag("state-dir") ?? env.PI_LOT_STATE_DIR ?? defaultStateDir(env));
   const port = flag("port") ?? env.PI_LOT_PORT ?? "8484";
   const parsed = HubConfig.safeParse({
     host: flag("host") ?? env.PI_LOT_HOST ?? "127.0.0.1",
@@ -169,7 +186,7 @@ export function loadHubConfig(
       /\/$/,
       "",
     ),
-    stateDir: resolve(flag("state-dir") ?? env.PI_LOT_STATE_DIR ?? defaultStateDir(env)),
+    stateDir,
     logLevel: flag("log-level") ?? env.PI_LOT_LOG_LEVEL ?? "info",
     logFormat: flag("log-format") ?? env.PI_LOT_LOG_FORMAT ?? "text",
     discordOwnerId: flag("discord-owner-id") ?? env.PI_LOT_DISCORD_OWNER_ID,
@@ -184,6 +201,8 @@ export function loadHubConfig(
     speechModel: flag("speech-model") ?? env.PI_LOT_SPEECH_MODEL ?? MISTRAL_DEFAULTS.speechModel,
     speechVoice: flag("speech-voice") ?? env.PI_LOT_SPEECH_VOICE ?? MISTRAL_DEFAULTS.voice,
     devNoAuth: values["dev-no-auth"] === true ? "true" : (env.PI_LOT_DEV_NO_AUTH ?? "false"),
+    providerExtensions,
+    claudeConfigDir: providerExtensions.length === 0 ? null : join(stateDir, "claude-code"),
   });
   if (!parsed.success) {
     return { kind: "error", message: z.prettifyError(parsed.error) };
