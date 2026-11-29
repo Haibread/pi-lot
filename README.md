@@ -300,7 +300,7 @@ PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts fo
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). The direction of the project is in [ROADMAP.md](ROADMAP.md).
 
 ## License
 
