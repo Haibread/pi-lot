@@ -74,6 +74,30 @@ It downloads the Chromium that the pinned `playwright-core` expects, then plays 
 
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 
+## Dev instance
+
+A dev instance runs next to a normal one: its own port, state and token file, so the two never share data.
+
+```sh
+task dev
+```
+
+It starts the hub on port 8485 with debug logs and a worker named `dev-<hostname>`, in the foreground; Ctrl-C stops both. The hub's state lives in `~/.local/state/pi-lot-dev`, the worker's in `~/.local/state/pi-lot-worker-dev` and its worktrees in `~/.cache/pi-lot-dev/worktrees`. The hub logs its setup link, `http://localhost:8485/#setup=…`, on its first start; the worker logs the code to check when you approve it under **Needs you**. The worker retries until the hub listens, and the hub ignores `PI_LOT_DISCORD_TOKEN` and `PI_LOT_DISCORD_OWNER_ID`, so a dev hub never runs a second bot on the token of the normal one.
+
+The hub's model is `$PI_LOT_MODEL`, or `anthropic/claude-sonnet-5-5` when it is unset; the directory sessions may run in is `~/pilot-demo`, created as a git repository when missing. Both are variables:
+
+```sh
+task dev MODEL=openai/gpt-5 DIRS="$HOME/src/scratch"
+```
+
+Talk to the dev hub from the terminal with a token created in its web interface, saved in `~/.config/pi-lot/terminal-token-dev`:
+
+```sh
+task dev:chat
+```
+
+`task dev:reset` deletes the dev state, worktrees and token file, and nothing else.
+
 ## Pre-commit hooks
 
 The hooks in [`.pre-commit-config.yaml`](.pre-commit-config.yaml) must pass before a commit is pushed. `task setup` installs them.
