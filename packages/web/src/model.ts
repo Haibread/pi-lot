@@ -1,4 +1,4 @@
-import type { Changes, ClientSession, ClientWorkstation, SessionTurn } from "@pi-lot/protocol";
+import type { ClientSession, ClientWorkstation, SessionTurn } from "@pi-lot/protocol";
 
 // Each status has a shape of its own; colour only reinforces it.
 export type Glyph = "run" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
@@ -115,22 +115,6 @@ export function tokenCount(n: number): string {
   return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 }
 
-export function lineTotals(changes: Changes): { added: number; removed: number } {
-  return changes.files.reduce(
-    (total, file) => ({
-      added: total.added + (file.added ?? 0),
-      removed: total.removed + (file.removed ?? 0),
-    }),
-    { added: 0, removed: 0 },
-  );
-}
-
-// "packages/hub/src/registry.ts" → ["registry.ts", "packages/hub/src/"].
-export function splitPath(path: string): [string, string] {
-  const slash = path.lastIndexOf("/");
-  return slash === -1 ? [path, ""] : [path.slice(slash + 1), path.slice(0, slash + 1)];
-}
-
 // Fits the stream's time column whatever the locale's clock.
 export function clockTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], {
@@ -151,4 +135,18 @@ export function shortDate(iso: string): string {
 
 export function shortTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+// "today 09:14" on the day itself, else the local date, so a glance tells recent from stale.
+export function dayTime(ms: number | null, now: Date = new Date()): string {
+  if (ms === null) {
+    return "never";
+  }
+  const at = new Date(ms);
+  const date = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return at.toDateString() === now.toDateString()
+    ? `today ${pad(at.getHours())}:${pad(at.getMinutes())}`
+    : date;
 }

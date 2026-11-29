@@ -59,23 +59,6 @@ describe("terminal tokens", () => {
     expect(store.useTerminal("h-1", 30)).toBeNull();
     store.close();
   });
-
-  test("go with the passkey that created them", () => {
-    const store = new Store(":memory:");
-    const passkey = (id: string) => ({
-      id,
-      publicKey: new Uint8Array(1),
-      counter: 0,
-      transports: [],
-    });
-    store.addPasskey(passkey("a"));
-    store.addPasskey(passkey("b"));
-    store.addTerminal({ id: "t-a", name: "a", tokenHash: "h-a", createdAt: 1, passkeyId: "a" });
-    store.addTerminal({ id: "t-b", name: "b", tokenHash: "h-b", createdAt: 2, passkeyId: "b" });
-    expect(store.removePasskey("a")).toBe("removed");
-    expect(store.terminals().map((t) => t.id)).toEqual(["t-b"]);
-    store.close();
-  });
 });
 
 describe("passkeys", () => {
@@ -102,27 +85,6 @@ describe("passkeys", () => {
     expect(store.webSession("old")).toBeUndefined();
     store.close();
     rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("removing a passkey removes the sessions it opened, and keeps the last one", () => {
-    const store = new Store(":memory:");
-    const passkey = (id: string) => ({
-      id,
-      publicKey: new Uint8Array(1),
-      counter: 0,
-      transports: [],
-    });
-    store.addPasskey(passkey("a"));
-    expect(store.removePasskey("a")).toBe("last");
-    store.addPasskey(passkey("b"));
-    store.addWebSession("by-a", Date.now() + 60_000, "a");
-    store.addWebSession("by-b", Date.now() + 60_000, "b");
-    expect(store.removePasskey("c")).toBe("unknown");
-    expect(store.removePasskey("a")).toBe("removed");
-    expect(store.webSession("by-a")).toBeUndefined();
-    expect(store.webSession("by-b")).toEqual({ passkeyId: "b" });
-    expect(store.passkeys().map((p) => p.id)).toEqual(["b"]);
-    store.close();
   });
 
   test("keeps a thread link until it is removed", () => {

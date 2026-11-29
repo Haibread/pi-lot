@@ -1,8 +1,5 @@
 import { z } from "zod";
-import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
-import { BranchName } from "./names.ts";
-
-export { BranchName };
+import { ACTIVITY_MAX_EVENTS, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
 
 export const SessionStatus = z.enum(["running", "idle", "exited"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -43,7 +40,6 @@ export const HubCommands = {
     prompt: z.string().min(1),
     label: z.string().min(1).optional(),
     readOnly: z.boolean().optional(),
-    baseBranch: BranchName.optional(),
   }),
   "session.send": z.object({
     sessionId: z.string().min(1),
@@ -68,9 +64,6 @@ export const WorkerEvents = {
   "link.ack": z.object({
     seq: z.number().int().positive(),
   }),
-  "link.status": z.object({
-    queued: z.number().int().nonnegative(),
-  }),
   "session.started": z.object({
     sessionId: z.string().min(1),
     cwd: z.string().min(1),
@@ -94,7 +87,6 @@ export const WorkerEvents = {
     sessionId: z.string().min(1),
     events: z.array(StreamEvent).max(ACTIVITY_MAX_EVENTS),
     dropped: z.number().int().nonnegative(),
-    changes: Changes.optional(),
     context: ContextUse.optional(),
     turn: SessionTurn.optional(),
   }),

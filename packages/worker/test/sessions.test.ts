@@ -112,7 +112,7 @@ describe("Sessions", () => {
     expect(excerpt).not.toContain("--tools");
   });
 
-  test("streams a writing session's tool calls, text, changed files and context", async () => {
+  test("streams a writing session's tool calls, text and context", async () => {
     const store = new WorkerStore(":memory:");
     const { sessions, events, waitFor } = harness(store);
     await sessions.create({ sessionId: "s2w", cwd: repo, prompt: "write: notes.txt" });
@@ -124,7 +124,7 @@ describe("Sessions", () => {
     };
     const batches = () =>
       events.flatMap((event) => (event.type === "session.activity" ? [event.body] : []));
-    await until(() => batches().some((body) => body.changes !== undefined));
+    await until(() => batches().some((body) => body.turn?.endedAt));
     const all = batches();
     expect(all.flatMap((body) => body.events)).toEqual([
       expect.objectContaining({
@@ -136,40 +136,12 @@ describe("Sessions", () => {
       }),
       expect.objectContaining({ kind: "text", text: "wrote notes.txt" }),
     ]);
-    expect(all.find((body) => body.changes)?.changes).toEqual({
-      files: [{ path: "notes.txt", added: 3, removed: 0 }],
-      total: 1,
-    });
     expect(all.find((body) => body.context)?.context).toEqual({
       tokens: 41_000,
       window: 200_000,
       percent: 20.5,
     });
     expect(all.find((body) => body.turn?.endedAt)?.turn?.startedAt).toBeString();
-    expect(store.sessions()[0]?.baseCommit).toMatch(/^[0-9a-f]{40}$/);
-  });
-
-  test("cuts the worktree from the base branch it is asked for", async () => {
-    const git = (...args: string[]) =>
-      Bun.spawnSync(["git", ...args], { cwd: repo, env: { ...process.env, ...GIT_ENV } });
-    git("checkout", "-q", "-b", "release");
-    git("commit", "-q", "--allow-empty", "-m", "release");
-    git("checkout", "-q", "main");
-    const { sessions, waitFor } = harness();
-    await sessions.create({ sessionId: "s2b", cwd: repo, prompt: "hello", baseBranch: "release" });
-    const started = await waitFor("session.started");
-    const head = Bun.spawnSync(["git", "log", "-1", "--format=%s"], { cwd: started.body.cwd });
-    expect(head.stdout.toString().trim()).toBe("release");
-    await waitFor("session.finished");
-  });
-
-  test("reports a base branch the repository does not have", async () => {
-    const { sessions, waitFor } = harness();
-    await sessions.create({ sessionId: "s2c", cwd: repo, prompt: "hello", baseBranch: "nope" });
-    const error = await waitFor("session.error");
-    expect(error.body.message).toBe(
-      `could not create a worktree for ${repo}: base branch nope not found`,
-    );
   });
 
   test("refuses a directory outside the allowed ones", async () => {
@@ -238,7 +210,6 @@ describe("Sessions across a worker restart", () => {
       label: null,
       readOnly: true,
       status: "running",
-      baseCommit: null,
     });
     const { events, sessions } = harness(store);
     expect(events).toEqual([

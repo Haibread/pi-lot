@@ -7,14 +7,6 @@ export type AuthState = z.infer<typeof AuthState>;
 
 const ErrorBody = z.object({ error: z.string() });
 
-export const PasskeyView = z.object({
-  id: z.string().min(1),
-  createdAt: z.number(),
-  lastUsedAt: z.number().nullable(),
-  current: z.boolean(),
-});
-export type PasskeyView = z.infer<typeof PasskeyView>;
-
 export const TerminalView = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -63,15 +55,7 @@ export async function signOut(): Promise<void> {
   await post("/auth/logout");
 }
 
-export async function fetchPasskeys(): Promise<PasskeyView[]> {
-  const response = await fetch("/auth/passkeys");
-  if (!response.ok) {
-    throw new Error(await failure(response));
-  }
-  return z.array(PasskeyView).parse(await response.json());
-}
-
-// Runs the steps of a passkey change: null when it went through, else the error to show.
+// Runs the steps of a change: null when it went through, else the error to show.
 async function attempt(steps: () => Promise<Response>): Promise<string | null> {
   try {
     const response = await steps();
@@ -81,7 +65,7 @@ async function attempt(steps: () => Promise<Response>): Promise<string | null> {
   }
 }
 
-// The hub accepts a change to its passkeys only from a session that has just used one.
+// The hub creates a terminal token only for a session that has just used its passkey.
 async function confirmWithPasskey(): Promise<Response> {
   const options = await post("/auth/confirm/options");
   if (!options.ok) {
@@ -89,21 +73,6 @@ async function confirmWithPasskey(): Promise<Response> {
   }
   const response = await startAuthentication({ optionsJSON: await options.json() });
   return post("/auth/confirm", { response });
-}
-
-export function addPasskey(): Promise<string | null> {
-  return attempt(async () => {
-    const confirmed = await confirmWithPasskey();
-    if (!confirmed.ok) {
-      return confirmed;
-    }
-    const options = await post("/auth/passkeys/options");
-    if (!options.ok) {
-      return options;
-    }
-    const response = await startRegistration({ optionsJSON: await options.json() });
-    return post("/auth/passkeys", { response });
-  });
 }
 
 export async function fetchTerminals(): Promise<TerminalView[]> {
@@ -135,16 +104,6 @@ export async function createTerminal(
 
 export function revokeTerminal(id: string): Promise<string | null> {
   return attempt(() => fetch(`/auth/terminals/${encodeURIComponent(id)}`, { method: "DELETE" }));
-}
-
-export function removePasskey(id: string): Promise<string | null> {
-  return attempt(async () => {
-    const confirmed = await confirmWithPasskey();
-    if (!confirmed.ok) {
-      return confirmed;
-    }
-    return fetch(`/auth/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
-  });
 }
 
 export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: () => void }) {

@@ -79,14 +79,6 @@ describe("the web interface in a real browser", () => {
     expect(hub.registry.workers.get("dev-1")?.online).toBe(true);
   });
 
-  test("the workstation list shows each queue's size", async () => {
-    await page
-      .getByRole("navigation", { name: "Sections" })
-      .getByRole("link", { name: "Machines" })
-      .click();
-    await page.getByText("0 out · 0 in").first().waitFor();
-  });
-
   test("a chat message starts a session on the workstation, and its end is announced", async () => {
     hub.script([
       fauxAssistantMessage(
@@ -141,7 +133,7 @@ describe("the web interface in a real browser", () => {
     await page.getByText(/echo: rerun the tests/).waitFor();
   });
 
-  test("Live shows a session's tool calls, its text and the files it changed", async () => {
+  test("Live shows a session's tool calls, its text, where it runs and its context use", async () => {
     const project = join(repo, "project");
     mkdirSync(project);
     const env = {
@@ -182,10 +174,8 @@ describe("the web interface in a real browser", () => {
     await stream.locator(".ev", { hasText: "notes.txt" }).getByText("write").waitFor();
     await stream.getByText("Wrote 3 lines to notes.txt").first().waitFor();
     await stream.getByText("wrote notes.txt", { exact: true }).waitFor();
-    const changes = page.getByRole("tabpanel", { name: "Changes" });
-    await changes.getByText("notes.txt", { exact: true }).waitFor();
-    await changes.getByText("1 file", { exact: true }).waitFor();
-    await changes.getByText("+3").first().waitFor();
+    const where = page.getByRole("tabpanel", { name: "Where" });
+    await where.getByText("dev-1", { exact: true }).waitFor();
     await page.getByText("Context of 200k").waitFor();
     await page.getByText("21%").waitFor();
   });
@@ -200,30 +190,8 @@ describe("the web interface in a real browser", () => {
     await row.locator(".c-cx").getByText("21%").waitFor();
   });
 
-  test("a second passkey is added from Machines, then removed, and never the last one", async () => {
-    await page.evaluate(`location.hash = "workstations"`);
-    const passkeys = page.locator('[aria-labelledby="h-pk"] .row:not(.row-head)');
-    await passkeys.first().getByText("signed in here").waitFor();
-    expect(await passkeys.count()).toBe(1);
-    expect(
-      await passkeys
-        .first()
-        .getByRole("button", { name: /Remove passkey/ })
-        .isDisabled(),
-    ).toBe(true);
-    // The first device holds the excluded passkey already: the new one goes on a key.
-    await addAuthenticator(page, "usb");
-    await page.getByRole("button", { name: "Add a passkey" }).click();
-    await until(() => hub.store.passkeys().length === 2);
-    await passkeys.nth(1).waitFor();
-    const added = passkeys.nth(1);
-    await added.getByRole("button", { name: /Remove passkey/ }).click();
-    await page.getByRole("button", { name: "Remove passkey", exact: true }).click();
-    await until(() => hub.store.passkeys().length === 1);
-    await page.getByText("The last passkey cannot be removed: add another one first.").waitFor();
-  });
-
   test("a terminal token is created with a passkey, shown once, and revoking it disconnects the terminal", async () => {
+    await page.evaluate(`location.hash = "workstations"`);
     await page.getByRole("button", { name: "Create a token" }).click();
     await page.getByLabel("Terminal name").fill("laptop");
     await page.getByRole("button", { name: "Create with a passkey" }).click();

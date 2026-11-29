@@ -14,7 +14,7 @@ import { SessionActivity } from "./activity.ts";
 import { log } from "./log.ts";
 import { PiRpc, type PiRpcOptions } from "./rpc.ts";
 import type { WorkerStore } from "./store.ts";
-import { changedFiles, createWorktree } from "./worktrees.ts";
+import { createWorktree } from "./worktrees.ts";
 
 export const READ_ONLY_TOOLS = ["read", "grep", "find", "ls"];
 
@@ -37,7 +37,6 @@ interface Session {
   label: string | null;
   readOnly: boolean;
   status: SessionStatus;
-  baseCommit: string | null;
   activity: SessionActivity;
 }
 
@@ -85,7 +84,6 @@ export class Sessions {
           cwd: stored.cwd,
           label: stored.label,
           readOnly: stored.readOnly,
-          baseCommit: stored.baseCommit,
         }),
       );
       if (stored.status === "running") {
@@ -135,17 +133,14 @@ export class Sessions {
       return;
     }
     let cwd = requested;
-    let baseCommit: string | null = null;
     if (!body.readOnly) {
       try {
         const worktree = await createWorktree({
           cwd: requested,
           root: this.#options.worktreeRoot,
           sessionId,
-          baseBranch: body.baseBranch,
         });
         cwd = worktree?.cwd ?? requested;
-        baseCommit = worktree?.commit ?? null;
       } catch (error) {
         log.error("worktree.failed", { sessionId, cwd: requested, error });
         this.#error(
@@ -160,7 +155,6 @@ export class Sessions {
       cwd,
       label: body.label ?? null,
       readOnly: body.readOnly === true,
-      baseCommit,
     });
     this.#sessions.set(sessionId, session);
     this.#options.store.addSession({
@@ -169,7 +163,6 @@ export class Sessions {
       label: session.label,
       readOnly: session.readOnly,
       status: "idle",
-      baseCommit,
     });
     this.#spawn(session);
     log.info("session.started", { sessionId, cwd, readOnly: session.readOnly });
@@ -236,20 +229,15 @@ export class Sessions {
     await Promise.all(stops);
   }
 
-  #session(
-    fields: Pick<Session, "sessionId" | "cwd" | "label" | "readOnly" | "baseCommit">,
-  ): Session {
+  #session(fields: Pick<Session, "sessionId" | "cwd" | "label" | "readOnly">): Session {
     const session: Session = {
       ...fields,
       rpc: null,
       status: "idle",
       activity: new SessionActivity({
         sessionId: fields.sessionId,
-        readOnlyTools: READ_ONLY_TOOLS,
         emit: this.#options.emit,
         canSend: this.#options.canStream ?? (() => true),
-        changes: async () =>
-          fields.baseCommit === null ? null : changedFiles(fields.cwd, fields.baseCommit),
         context: () => this.#context(session),
       }),
     };

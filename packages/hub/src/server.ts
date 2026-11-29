@@ -18,7 +18,7 @@ import type { Auth, AuthResult, ChangeResult, Refusal } from "./auth.ts";
 import type { Conversation } from "./channel.ts";
 import { terminalConversation } from "./channels/terminal.ts";
 import { webConversation } from "./channels/web.ts";
-import { type Hub, queueAlert } from "./hub.ts";
+import type { Hub } from "./hub.ts";
 import { log } from "./log.ts";
 import { PI_VERSION } from "./pi.ts";
 import type { Terminals } from "./terminals.ts";
@@ -52,7 +52,6 @@ export interface ServerOptions {
   terminals: Terminals;
   link: LinkStore;
   // Filled with what each connected workstation says it still has queued for the hub.
-  inboundQueued?: Map<string, number>;
   development?: boolean;
 }
 
@@ -64,10 +63,7 @@ const TerminalBody = z.object({ name: z.string() });
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   "signed-out": 401,
-  unconfirmed: 403,
   invalid: 400,
-  last: 409,
-  unknown: 404,
 };
 
 // WebSockets are exempt from the same-origin policy, and a cross-site form can still
@@ -89,7 +85,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
   const terminalSockets = new Set<ServerWebSocket<SocketData>>();
   const { auth, publicOrigin, workstations, terminals, link } = options;
-  const inboundQueued = options.inboundQueued ?? new Map<string, number>();
   // A request can wait for an enrolled workstation that has not connected since the hub started.
   hub.registry.enrolled = () =>
     workstations
@@ -108,7 +103,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       return false;
     }
     workerSockets.get(name)?.send(queued.envelope);
-    announceSoon();
     return true;
   };
   link.onQueueChange = ({ peer, level, size, limit }) => {
@@ -116,7 +110,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     if (name === undefined) {
       return;
     }
-    hub.alert(queueAlert(name, level, size, limit));
+    log.warning("queue.level", { workstation: name, level, size, limit });
   };
   const pendingHello = (publicKey: string): Hello | null => {
     const data = pendingSockets.get(publicKey)?.data;
@@ -141,8 +135,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           online: w.status === "approved" && hub.registry.workers.get(w.name)?.online === true,
           piVersion,
           piMismatch: piVersion !== null && !samePiVersion(piVersion, PI_VERSION),
-          outbound: w.status === "approved" ? link.queue(w.publicKey).size() : null,
-          inbound: w.status === "approved" ? (inboundQueued.get(w.publicKey) ?? null) : null,
         };
       }),
   });
@@ -151,18 +143,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     for (const socket of clientSockets) {
       socket.send(output);
     }
-  };
-  // Queue sizes change with every message: one list per tick, not one per change.
-  let announcePending = false;
-  const announceSoon = () => {
-    if (announcePending) {
-      return;
-    }
-    announcePending = true;
-    queueMicrotask(() => {
-      announcePending = false;
-      announceWorkstations();
-    });
   };
   const acceptWorker = (socket: ServerWebSocket<SocketData>, name: string, hello: Hello) => {
     if (socket.data.kind !== "worker") {
@@ -387,51 +367,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           );
         }),
       },
-      "/auth/passkeys": {
-        GET: (request: Request) => {
-          const passkeys = auth.passkeys(request.headers.get("cookie"));
-          return passkeys
-            ? Response.json(passkeys)
-            : Response.json({ error: "Sign in first." }, { status: 401 });
-        },
-        POST: post(async (request) => {
-          const body = await readJson(request, CredentialBody);
-          if (!body) {
-            return badRequest();
-          }
-          return changed(
-            request,
-            await auth.addPasskey(
-              request.headers.get("cookie"),
-              body.response as unknown as RegistrationResponseJSON,
-            ),
-          );
-        }),
-      },
-      "/auth/passkeys/options": {
-        POST: post(async (request) => {
-          const options = await auth.additionOptions(request.headers.get("cookie"));
-          return "challenge" in options ? Response.json(options) : changed(request, options);
-        }),
-      },
-      "/auth/passkeys/:id": {
-        DELETE: post(async (request) =>
-          changed(
-            request,
-            auth.removePasskey(
-              request.headers.get("cookie"),
-              (request as Request & { params: { id: string } }).params.id,
-            ),
-          ),
-        ),
-      },
       "/auth/terminals": {
         GET: (request: Request) =>
           auth.authenticated(request.headers.get("cookie"))
             ? Response.json(terminalViews())
             : signedOut(),
         // A token outlives the session that creates it, so creating one takes a fresh passkey
-        // confirmation, as adding a passkey does.
+        // confirmation.
         // One confirmation creates one token: the route spends it.
         POST: post(async (request) => {
           const cookie = request.headers.get("cookie");
@@ -668,12 +610,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         const queue = link.queue(data.publicKey);
         if (event.type === "link.ack") {
           queue.ack(event.body.seq);
-          announceSoon();
-          return;
-        }
-        if (event.type === "link.status") {
-          inboundQueued.set(data.publicKey, event.body.queued);
-          announceSoon();
           return;
         }
         if (CONTROL_TYPES.has(event.type)) {
@@ -715,9 +651,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }
         if (data.name !== null && workerSockets.get(data.name) === socket) {
           workerSockets.delete(data.name);
-          if (data.publicKey !== null) {
-            inboundQueued.delete(data.publicKey);
-          }
           hub.registry.disconnectWorker(data.name);
           announceWorkstations();
           if (code !== CLOSE_REVOKED) {

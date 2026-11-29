@@ -225,83 +225,6 @@ describe("hub server", () => {
     expect(await state()).toEqual({ registered: true, authenticated: false });
   });
 
-  test("a signed-in browser confirms with its passkey, then adds and removes another", async () => {
-    const { server, origin, post, signIn, passkeys } = await startHub();
-    const cookie = await signIn();
-    const first = passkeys[0] as SoftPasskey;
-    const asOwner = { Cookie: cookie };
-    const list = async () =>
-      (await (
-        await fetch(new URL("/auth/passkeys", server.url), { headers: asOwner })
-      ).json()) as Array<{ id: string; current: boolean }>;
-    expect((await fetch(new URL("/auth/passkeys", server.url))).status).toBe(401);
-    expect((await post("/auth/passkeys/options", {}, asOwner)).status).toBe(403);
-
-    const confirmOptions = await ceremony(post("/auth/confirm/options", {}, asOwner));
-    const confirmed = await post(
-      "/auth/confirm",
-      { response: first.authenticate(confirmOptions) },
-      asOwner,
-    );
-    expect(confirmed.status).toBe(204);
-    const addOptions = await ceremony(post("/auth/passkeys/options", {}, asOwner));
-    const second = new SoftPasskey(origin);
-    expect(
-      (await post("/auth/passkeys", { response: second.register(addOptions) }, asOwner)).status,
-    ).toBe(204);
-    expect((await list()).map((p) => [p.id, p.current])).toEqual([
-      [first.id, true],
-      [second.id, false],
-    ]);
-
-    const remove = (id: string, headers: Record<string, string> = {}) =>
-      fetch(new URL(`/auth/passkeys/${id}`, server.url), {
-        method: "DELETE",
-        headers: { Origin: origin, ...asOwner, ...headers },
-      });
-    expect((await remove(second.id, { Origin: "https://evil.example" })).status).toBe(403);
-    expect((await remove("unknown")).status).toBe(404);
-    expect((await remove(second.id)).status).toBe(204);
-    expect((await remove(first.id ?? "")).status).toBe(409);
-    expect((await list()).map((p) => p.id)).toEqual([first.id]);
-  });
-
-  test("removing the passkey of a browser signs it out and closes its connection", async () => {
-    const { server, origin, post, signIn, passkeys, connect } = await startHub();
-    const cookie = await signIn();
-    const first = passkeys[0] as SoftPasskey;
-    const confirm = async (session: string, passkey?: SoftPasskey) => {
-      const options = await ceremony(post("/auth/confirm/options", {}, { Cookie: session }));
-      await post(
-        "/auth/confirm",
-        { response: passkey?.authenticate(options) },
-        { Cookie: session },
-      );
-    };
-    await confirm(cookie, first);
-    const addOptions = await ceremony(post("/auth/passkeys/options", {}, { Cookie: cookie }));
-    const second = new SoftPasskey(origin);
-    await post("/auth/passkeys", { response: second.register(addOptions) }, { Cookie: cookie });
-    const loginOptions = await ceremony(post("/auth/login/options", {}));
-    const login = await post("/auth/login", { response: second.authenticate(loginOptions) });
-    const phone = login.headers.get("set-cookie")?.split(";")[0] ?? "";
-    const client = connect(phone);
-    cleanups.push(() => client.close());
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const closed = new Promise<number>((resolve) =>
-      client.addEventListener("close", (event) => resolve(event.code)),
-    );
-
-    await confirm(phone, second);
-    const response = await fetch(new URL(`/auth/passkeys/${second.id}`, server.url), {
-      method: "DELETE",
-      headers: { Origin: origin, Cookie: phone },
-    });
-    expect(response.status).toBe(204);
-    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(await closed).toBe(CLOSE_SIGNED_OUT);
-  });
-
   test("a new workstation waits until the user approves it, then connects", async () => {
     const { registry, signIn, connect, startWorker, workstations } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -411,33 +334,6 @@ describe("hub server", () => {
     );
   });
 
-  test("sends each workstation's queue sizes to the browsers, unknown inbound while offline", async () => {
-    const { signIn, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (message) =>
-      received.push(JSON.parse(String(message.data))),
-    );
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const latest = () =>
-      received.findLast((o) => o.type === "workstations")?.workstations.find((w) => w.online);
-
-    const { worker } = await startWorker(repo);
-
-    await until(() => latest()?.outbound === 0 && latest()?.inbound === 0);
-    worker.stop();
-    await until(() =>
-      received.some(
-        (o) =>
-          o.type === "workstations" &&
-          o.workstations.some((w) => !w.online && w.outbound === 0 && w.inbound === null),
-      ),
-    );
-  });
-
   test("routes a chat message to a worker session and announces its end", async () => {
     const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -471,7 +367,7 @@ describe("hub server", () => {
     expect(registry.sessions.get("s-1")?.status).toBe("idle");
   });
 
-  test("a browser following a session gets its tool calls, text and changed files", async () => {
+  test("a browser following a session gets its tool calls and text", async () => {
     const { script, signIn, connect, startWorker, registry } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
@@ -514,7 +410,7 @@ describe("hub server", () => {
           output.type === "activity" ? applyActivity(activity, output) : activity,
         null,
       );
-      return (held?.changes?.total ?? 0) > 0 && held?.turn?.endedAt != null;
+      return held?.turn?.endedAt != null;
     }, 10_000);
     expect(held).toMatchObject({
       sessionId: "s-1",
@@ -522,21 +418,15 @@ describe("hub server", () => {
         { kind: "tool", tool: "write", input: "notes.txt", status: "ok" },
         { kind: "text", text: "wrote notes.txt" },
       ],
-      changes: { files: [{ path: "notes.txt", added: 3, removed: 0 }], total: 1 },
       context: { window: 200_000, percent: 20.5 },
     });
   });
 
-  test("a full queue to an offline workstation refuses new commands and warns the browsers", async () => {
-    const { registry, signIn, connect, startWorker } = await startHub();
+  test("a full queue to an offline workstation refuses new commands", async () => {
+    const { registry, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
     cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
     const { worker } = await startWorker(repo);
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
-    await new Promise((resolve) => client.addEventListener("open", resolve));
     await worker.stop();
     await until(() => registry.workers.get("dev-1")?.online === false);
 
@@ -549,12 +439,6 @@ describe("hub server", () => {
     expect(registry.createSession({ worker: "dev-1", cwd: repo, prompt: "go" })).toEqual({
       ok: false,
       error: expect.stringContaining("is offline"),
-    });
-    await until(() =>
-      received.some((o) => o.type === "notice" && o.text.includes("queue to dev-1 is full")),
-    );
-    expect(received.filter((o) => o.type === "workstations").at(-1)).toMatchObject({
-      workstations: [{ name: "dev-1", outbound: DEFAULT_QUEUE_LIMIT }],
     });
   });
 
@@ -711,47 +595,6 @@ describe("terminal", () => {
     ).toBe(false);
   });
 
-  test("removing the passkey that created a token revokes it", async () => {
-    const hub = await startHub();
-    const cookie = await hub.signIn();
-    const first = hub.passkeys[0] as SoftPasskey;
-    const asOwner = { Cookie: cookie };
-    const confirm = async (session: string, passkey: SoftPasskey) => {
-      const options = await ceremony(hub.post("/auth/confirm/options", {}, { Cookie: session }));
-      await hub.post(
-        "/auth/confirm",
-        { response: passkey.authenticate(options) },
-        { Cookie: session },
-      );
-    };
-    await confirm(cookie, first);
-    const addOptions = await ceremony(hub.post("/auth/passkeys/options", {}, asOwner));
-    const second = new SoftPasskey(hub.origin);
-    await hub.post("/auth/passkeys", { response: second.register(addOptions) }, asOwner);
-    const loginOptions = await ceremony(hub.post("/auth/login/options", {}));
-    const login = await hub.post("/auth/login", { response: second.authenticate(loginOptions) });
-    const phone = login.headers.get("set-cookie")?.split(";")[0] ?? "";
-
-    await confirm(phone, second);
-    const byPhone = (await (
-      await hub.post("/auth/terminals", { name: "phone" }, { Cookie: phone })
-    ).json()) as { token: string };
-    const { body: byLaptop } = await createTerminal(hub, cookie, "laptop");
-    const phoneTerminal = openTerminal(hub.port, byPhone.token);
-    const laptopTerminal = openTerminal(hub.port, byLaptop.token);
-    await Promise.all([phoneTerminal.opened, laptopTerminal.opened]);
-
-    await confirm(cookie, first);
-    const removed = await fetch(new URL(`/auth/passkeys/${second.id}`, hub.server.url), {
-      method: "DELETE",
-      headers: { Origin: hub.origin, Cookie: cookie },
-    });
-    expect(removed.status).toBe(204);
-    expect(await phoneTerminal.closed).toBe(CLOSE_REVOKED);
-    expect(hub.terminals.list().map((t) => t.name)).toEqual(["laptop"]);
-    laptopTerminal.socket.close();
-  });
-
   test("a terminal connects with its token in a header only, and never signs in a browser", async () => {
     const hub = await startHub();
     const cookie = await hub.signIn();
@@ -766,9 +609,6 @@ describe("terminal", () => {
       }),
     ).toBe(false);
     const asTerminal = { Authorization: `Bearer ${body.token}` };
-    expect(
-      (await fetch(new URL("/auth/passkeys", hub.server.url), { headers: asTerminal })).status,
-    ).toBe(401);
     expect(
       (await fetch(new URL("/auth/terminals", hub.server.url), { headers: asTerminal })).status,
     ).toBe(401);
