@@ -66,7 +66,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                                        |
 | `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                                |
 | `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                                      |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours, archive retention, session rotation, waiting requests and backup                |
+| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours and waiting requests                                                             |
 | `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                                        |
 | `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                                  |
 | `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                                |
@@ -103,7 +103,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
 
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours, how long the archive keeps the conversation, when the hub starts a new LLM session how long a request waits for an offline workstation and an encrypted daily backup. Without it, the hub knows no project and starts sessions in the directories it is given.
+`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours and how long a request waits for an offline workstation. Without it, the hub knows no project and starts sessions in the directories it is given.
 
 ```yaml
 projects:
@@ -152,43 +152,6 @@ quietHours:
 
 The hub adds up what sessions cost per local day. Past the budget, or when the session limits are reached, `create_session` is refused by the hub's code with the reason, which the hub relays; a session waiting for a message does not count against the limits, and messages to sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
 
-**Status**
-
-```sh
-bun packages/hub/src/main.ts status
-```
-
-prints the workstations (state, active sessions, queue sizes), the sessions, the approvals waiting, the requests waiting for a workstation, each workstation's grants, the session limits, the day's spend and the quiet hours of the hub running with the same state directory (`--state-dir`, or `PI_LOT_STATE_DIR`). It asks through `hub.sock` in that directory, a Unix socket only your account can open: nothing is reachable from the network.
-
-The same questions can go to the hub in the chat, from Discord, the terminal or the web: its LLM reads this report, the sessions (directory, current turn and how long it has run, context use, last result) and the configuration (`hub.yaml` and `policy.yaml` as last loaded, the rules you accepted, the policy each workstation holds or refused, and the loosenings waiting for your passkey), and answers without asking you to confirm anything. These reads change nothing, and they show no API key, token or workstation key; the backup's age recipient, a public key, is shown.
-
-**Recovering access**
-
-```sh
-bun packages/hub/src/main.ts recover
-```
-
-asks the running hub, through the same `hub.sock`, for a one-time link valid fifteen minutes, and prints it. Open it and register a new passkey: every browser is signed out, every terminal token is revoked, the other passkeys stay registered, and you remove the lost one under **Machines**. Only an account that can open the socket on the hub's machine gets such a link.
-
-**Archive**
-
-```yaml
-archive:
-  retentionDays: 30
-```
-
-The hub keeps your messages, its replies and notices, and every session's result, and its LLM searches them by word with `search_archive` when you refer to something earlier. Entries older than `archive.retentionDays` (a whole number of days, 90 by default, at most 3650) are deleted, on start-up, every hour and on `/reload`. The last 200 entries of the conversation are what the web interface shows when it connects. Under each reply of the hub in the chat, a thumbs up or down rates it, a second click on the same thumb withdraws the rating, and a rated reply takes an optional comment; `status` prints how many up and down you gave over the last seven days. A rating stays with the reply for as long as the archive keeps it.
-
-**Rotation**
-
-```yaml
-rotation:
-  idleHours: 4
-  contextPercent: 50
-```
-
-The hub's LLM session lives in memory and grows with every message. The hub replaces it with a new one after `rotation.idleHours` without a message from you (4 by default, a fraction allowed, at most 720; a workstation's events do not count), after a turn that leaves its context at `rotation.contextPercent` of the model's window or more (a whole number from 10 to 95, 50 by default), and when you send `/new`. A restart starts a new session too. The conversation goes on for you: the new session's first message carries a hand-over the hub's code builds, with a summary the previous session writes for it and your last exchanges with the hub, both cut to a bounded size, on top of the state and the notes every message carries. A rotation never interrupts a turn: it waits for the current one to end. The hub tells you of each one in a notice. `/reload` reads these keys again.
-
 **Offline workstations**
 
 ```yaml
@@ -196,28 +159,7 @@ waiting:
   hours: 24
 ```
 
-A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**, and `status` prints them; they survive a hub restart. `/reload` reads this key again.
-
-**Backup**
-
-```yaml
-backup:
-  directory: /home/me/backups/pi-lot
-  recipient: age1…
-  keep: 14
-```
-
-Once a day, the hub copies its database, encrypts the copy for the [age](https://age-encryption.org) public key `backup.recipient` and writes it to `backup.directory` as `hub-<date>.db.age` (date in UTC), readable by your account only. The private key stays with you, never on the hub's machine, and the hub never writes an unencrypted copy to the disk: the snapshot is taken and encrypted in memory. The hub keeps the newest `backup.keep` files (7 by default, at most 3650) and deletes the older ones; you synchronise the directory yourself. A backup runs at start-up and on `/reload` when none is a day old, then every day; a failed one is retried every hour, and the hub tells you of it in a notice, once until one succeeds. `pi-lot-hub status` prints the time of the last successful backup. Without a `backup` key, the hub makes none.
-
-Generate the key pair on a machine you trust with `age-keygen -o key.txt`: its output names the public key to put in `hub.yaml`, and `key.txt` is the private key to keep off the hub.
-
-To restore, stop the hub, then decrypt a backup into its state directory:
-
-```sh
-age -d -i key.txt hub-2026-11-28.db.age > ~/.local/state/pi-lot/hub.db
-```
-
-Remove `hub.db-wal` and `hub.db-shm` from that directory first when they exist, then start the hub.
+A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**; they survive a hub restart. `/reload` reads this key again.
 
 `RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml`, the rules and `policy.yaml` again: an invalid file is reported and the previous configuration stays.
 
@@ -232,14 +174,6 @@ Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
 ```
 
 `/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
-
-To check that a change to `RULES.md` or to the model did not make the routing worse, replay the cases of [`packages/hub/evals/routing.yaml`](packages/hub/evals/routing.yaml) against the hub's agent. Each case holds a message, the workstations, projects and sessions the hub shows, and the first decision expected: the tool (`create_session`, `send_to_session`, `abort_session`, or `none` when the hub should answer or ask) and the arguments that must match. The run uses the real model, so it costs tokens, and fake workstations, so none of yours is touched:
-
-```sh
-PI_LOT_MODEL=<provider/id> task eval -- --rules-dir <memory directory>
-```
-
-The model's credentials come from the environment, as for the hub. `--rules-dir` replays with your `RULES.md` and accepted rules instead of the built-in ones, `--only <text>` runs the cases whose id contains the text, and `--cases <file>` takes another case file. The report lists each case as `PASS` or `FAIL` with what differed, and the command exits with 1 when one fails.
 
 **Workstation policy** (`policy.yaml`)
 
@@ -293,7 +227,7 @@ Start a worker on a workstation:
 bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
 ```
 
-On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in and revokes the terminal tokens created with it, and the last one cannot be removed. When none is left, see [recovering access](#recovering-access).
+On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. Register a second one, on another device or a security key, with **Add a passkey** under **Machines**: adding or removing a passkey first asks for one already registered. Removing a passkey signs out the browsers it signed in and revokes the terminal tokens created with it, and the last one cannot be removed. When none is left, stop the hub, delete `hub.db` (with `hub.db-wal` and `hub.db-shm`) from its state directory and start it again: it logs a new setup link, and every workstation waits for your approval again.
 
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
@@ -338,7 +272,7 @@ With a [Mistral API key](https://console.mistral.ai/api-keys) in the hub's envir
 read -rs PI_LOT_MISTRAL_API_KEY && export PI_LOT_MISTRAL_API_KEY
 ```
 
-The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message, and a transcript is never read as a command (`/reload`, `/new`, `/rule`, `@<workstation>`). Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
+The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message, and a transcript is never read as a command (`/reload`, `/rule`, `@<workstation>`). Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
 
 Mistral receives the audio of your voice messages and the text of the replies it speaks, under [its terms](https://mistral.ai/terms); see [ADR 0002](docs/adr/0002-transcribe-and-speak-voice-messages-through-mistral.md).
 

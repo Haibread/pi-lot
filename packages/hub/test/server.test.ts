@@ -50,7 +50,6 @@ async function startHub() {
     router: scripted.router,
     agent: scripted.agent,
     memory: scripted.memory,
-    history: store,
   });
   const port = freePort();
   const origin = `http://localhost:${port}`;
@@ -82,7 +81,6 @@ async function startHub() {
       router: scripted.router,
       agent: scripted.agent,
       memory: scripted.memory,
-      history: store,
     });
     server = serve();
   };
@@ -313,24 +311,6 @@ describe("hub server", () => {
     });
     expect(response.status).toBe(204);
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
-    expect(await closed).toBe(CLOSE_SIGNED_OUT);
-  });
-
-  test("registering through a recovery link signs out every connected browser", async () => {
-    const { auth, origin, post, signIn, connect } = await startHub();
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const closed = new Promise<number>((resolve) =>
-      client.addEventListener("close", (event) => resolve(event.code)),
-    );
-    const setupToken = auth.issueRecoveryToken();
-    const options = await ceremony(post("/auth/register/options", { setupToken }));
-    const response = await post("/auth/register", {
-      setupToken,
-      response: new SoftPasskey(origin).register(options),
-    });
-    expect(response.status).toBe(204);
     expect(await closed).toBe(CLOSE_SIGNED_OUT);
   });
 
@@ -635,35 +615,6 @@ describe("hub server", () => {
     expect(worker.policy.current).toEqual(before);
   });
 
-  test("a reloaded client finds the earlier exchange", async () => {
-    const { script, signIn, connect } = await startHub();
-    const cookie = await signIn();
-    const open = async () => {
-      const received: ClientOutput[] = [];
-      const socket = connect(cookie);
-      cleanups.push(() => socket.close());
-      socket.addEventListener("message", (message) =>
-        received.push(JSON.parse(String(message.data))),
-      );
-      await new Promise((resolve) => socket.addEventListener("open", resolve));
-      return { socket, received };
-    };
-    script([fauxAssistantMessage("Nothing is running.")]);
-
-    const first = await open();
-    first.socket.send(JSON.stringify({ type: "message", text: "what is running?" }));
-    await until(() => first.received.some((o) => o.type === "reply"));
-    first.socket.close();
-
-    const second = await open();
-    await until(() => second.received.some((o) => o.type === "history"));
-    const history = second.received.find((o) => o.type === "history");
-    expect(history?.entries.map(({ kind, channel, text }) => ({ kind, channel, text }))).toEqual([
-      { kind: "user", channel: "web", text: "what is running?" },
-      { kind: "reply", channel: "web", text: "Nothing is running." },
-    ]);
-  });
-
   test("routes a chat message to a worker session and announces its end", async () => {
     const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -695,8 +646,7 @@ describe("hub server", () => {
           output.type !== "sessions" &&
           output.type !== "budget" &&
           output.type !== "waiting" &&
-          output.type !== "policies" &&
-          output.type !== "history",
+          output.type !== "policies",
       ),
     ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
@@ -1079,7 +1029,6 @@ const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K 
   "workstation.decide": { type: "workstation.decide", publicKey: "k", decision: "approve" },
   "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
   "session.abort": { type: "session.abort", sessionId: "s-1" },
-  feedback: { type: "feedback", id: 1, rating: "up" },
   "policy.approve": {
     type: "policy.approve",
     workstation: "dev-1",
@@ -1146,7 +1095,7 @@ describe("terminal", () => {
     ).toBe(false);
   });
 
-  test("removing the passkey that created a token revokes it; a recovery revokes them all", async () => {
+  test("removing the passkey that created a token revokes it", async () => {
     const hub = await startHub();
     const cookie = await hub.signIn();
     const first = hub.passkeys[0] as SoftPasskey;
@@ -1184,17 +1133,7 @@ describe("terminal", () => {
     expect(removed.status).toBe(204);
     expect(await phoneTerminal.closed).toBe(CLOSE_REVOKED);
     expect(hub.terminals.list().map((t) => t.name)).toEqual(["laptop"]);
-
-    hub.auth.issueRecoveryToken();
-    const setupToken = hub.auth.setupToken ?? "";
-    const options = await ceremony(hub.post("/auth/register/options", { setupToken }));
-    const recovered = await hub.post("/auth/register", {
-      setupToken,
-      response: new SoftPasskey(hub.origin).register(options),
-    });
-    expect(recovered.status).toBe(204);
-    expect(await laptopTerminal.closed).toBe(CLOSE_REVOKED);
-    expect(hub.terminals.list()).toEqual([]);
+    laptopTerminal.socket.close();
   });
 
   test("a terminal connects with its token in a header only, and never signs in a browser", async () => {
@@ -1241,7 +1180,6 @@ describe("terminal", () => {
     hub.hub.answerApproval = () => calls.push("answerApproval");
     hub.hub.revokeGrant = () => calls.push("revokeGrant");
     hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
-    hub.hub.rate = () => calls.push("rate");
     hub.hub.approvePolicy = () => calls.push("approvePolicy");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");

@@ -1,5 +1,5 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 export const AuthState = z.object({ registered: z.boolean(), authenticated: z.boolean() });
@@ -49,21 +49,14 @@ export function setupTokenFromHash(hash: string): string | null {
   return match?.[1] ?? null;
 }
 
-// The address fragment, and a function to read it again after `history.replaceState`, which
-// fires no `hashchange`.
-export function useHash(): [string, () => void] {
+function useHash(): string {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
     const onHashChange = () => setHash(location.hash);
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
-  return [hash, useCallback(() => setHash(location.hash), [])];
-}
-
-// A setup link opened while a passkey exists is a recovery link, shown even to a signed-in browser.
-export function recovering(state: AuthState, hash: string): boolean {
-  return state.registered && setupTokenFromHash(hash) !== null;
+  return hash;
 }
 
 export async function signOut(): Promise<void> {
@@ -171,7 +164,7 @@ export function removePasskey(id: string): Promise<string | null> {
 export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [hash] = useHash();
+  const hash = useHash();
   const setupToken = setupTokenFromHash(hash);
 
   const run = async (steps: () => Promise<Response>) => {
@@ -211,33 +204,7 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
 
   let title = "Sign in";
   let body: React.ReactNode;
-  if (state.registered && setupToken) {
-    title = "Recover access";
-    body = (
-      <>
-        <p>
-          This link registers a new passkey for this hub. It signs out every browser; your other
-          passkeys stay registered, so remove the lost one under Machines.
-        </p>
-        <button
-          type="button"
-          className="button-primary"
-          disabled={busy}
-          onClick={() => register(setupToken)}
-        >
-          Register a new passkey
-        </button>
-        {state.authenticated ? (
-          <p className="sub2">
-            This browser is already signed in.{" "}
-            <a className="link" href="#overview">
-              Back to pi-lot
-            </a>
-          </p>
-        ) : null}
-      </>
-    );
-  } else if (state.registered) {
+  if (state.registered) {
     body = (
       <>
         <p>Sign in with the passkey you registered for this hub.</p>
@@ -245,8 +212,8 @@ export function SignIn({ state, onSignedIn }: { state: AuthState; onSignedIn: ()
           Sign in with a passkey
         </button>
         <p className="sub2">
-          Lost every passkey? Run <span className="mono">pi-lot-hub recover</span> on the hub's
-          machine: it prints a one-time link.
+          Lost every passkey? Stop the hub, delete <span className="mono">hub.db</span> from its
+          state directory and start it again: it prints a new setup link.
         </p>
       </>
     );

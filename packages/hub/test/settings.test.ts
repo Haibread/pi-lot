@@ -3,9 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SYSTEM_PROMPT } from "../src/agent.ts";
-import { DEFAULT_RETENTION_DAYS } from "../src/archive.ts";
 import { NO_LIMITS } from "../src/budget.ts";
-import { DEFAULT_ROTATION } from "../src/handover.ts";
 import { EMPTY_POLICY_FILE } from "../src/policy.ts";
 import { loadSettings } from "../src/settings.ts";
 import { DEFAULT_WAIT_HOURS } from "../src/waiting.ts";
@@ -34,10 +32,7 @@ describe("loadSettings", () => {
       settings: {
         projects: [],
         limits: NO_LIMITS,
-        retentionDays: DEFAULT_RETENTION_DAYS,
-        rotation: DEFAULT_ROTATION,
         waitHours: DEFAULT_WAIT_HOURS,
-        backup: null,
         rules: SYSTEM_PROMPT,
         rulesFile: null,
         accepted: null,
@@ -110,6 +105,9 @@ describe("loadSettings", () => {
       "projects:\n  - name: app\n    path: srv/app\n    workstations: [dev-1]",
       `projects:\n  - ${project}\n  - ${project}`,
       "projets: []",
+      "archive:\n  retentionDays: 30",
+      "rotation:\n  idleHours: 4",
+      "backup:\n  directory: /srv/backups",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
     }
@@ -167,42 +165,6 @@ describe("loadSettings", () => {
     }
   });
 
-  test("reads the archive's retention, and refuses one that is not a whole number of days", () => {
-    expect(
-      loadSettings(configDir({ "hub.yaml": "archive:\n  retentionDays: 30\n" })),
-    ).toMatchObject({ ok: true, settings: { retentionDays: 30 } });
-    for (const yaml of [
-      "archive:\n  retentionDays: 0\n",
-      "archive:\n  retentionDays: 1.5\n",
-      "archive:\n  retentionDays: 30\n  size: 10\n",
-      "archive: {}\n",
-    ]) {
-      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
-    }
-  });
-
-  test("reads the rotation of the hub session, each key optional, and refuses odd values", () => {
-    expect(loadSettings(configDir({ "hub.yaml": "rotation:\n  idleHours: 1.5\n" }))).toMatchObject({
-      ok: true,
-      settings: { rotation: { idleHours: 1.5, contextPercent: DEFAULT_ROTATION.contextPercent } },
-    });
-    expect(
-      loadSettings(configDir({ "hub.yaml": "rotation:\n  contextPercent: 70\n" })),
-    ).toMatchObject({
-      ok: true,
-      settings: { rotation: { idleHours: DEFAULT_ROTATION.idleHours, contextPercent: 70 } },
-    });
-    for (const yaml of [
-      "rotation:\n  idleHours: 0\n",
-      "rotation:\n  contextPercent: 5\n",
-      "rotation:\n  contextPercent: 99\n",
-      "rotation:\n  contextPercent: 50.5\n",
-      "rotation:\n  turns: 10\n",
-    ]) {
-      expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
-    }
-  });
-
   test("reads how long a request waits for an offline workstation, and refuses odd values", () => {
     expect(loadSettings(configDir({ "hub.yaml": "waiting:\n  hours: 2.5\n" }))).toMatchObject({
       ok: true,
@@ -214,27 +176,6 @@ describe("loadSettings", () => {
       "waiting:\n  days: 1\n",
     ]) {
       expect(loadSettings(configDir({ "hub.yaml": yaml })).ok).toBe(false);
-    }
-  });
-
-  test("reads the backup, with seven kept by default, and refuses what age cannot encrypt to", () => {
-    const recipient = `age1${"q".repeat(58)}`;
-    const yaml = (extra: string) =>
-      `backup:\n  directory: /srv/backups\n  recipient: ${recipient}\n${extra}`;
-    expect(loadSettings(configDir({ "hub.yaml": yaml("") }))).toMatchObject({
-      ok: true,
-      settings: { backup: { directory: "/srv/backups", recipient, keep: 7 } },
-    });
-    expect(loadSettings(configDir({ "hub.yaml": yaml("  keep: 30\n") }))).toMatchObject({
-      settings: { backup: { keep: 30 } },
-    });
-    for (const bad of [
-      `backup:\n  directory: backups\n  recipient: ${recipient}\n`,
-      "backup:\n  directory: /srv/backups\n  recipient: AGE-SECRET-KEY-1ABC\n",
-      "backup:\n  directory: /srv/backups\n",
-      yaml("  keep: 0\n"),
-    ]) {
-      expect(loadSettings(configDir({ "hub.yaml": bad })).ok).toBe(false);
     }
   });
 

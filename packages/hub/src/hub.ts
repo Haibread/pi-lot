@@ -6,16 +6,12 @@ import type {
   ClientActivity,
   ClientSession,
   Delivery,
-  Feedback,
-  HistoryEntry,
   PolicyApproval,
   WorkerEvent,
 } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
-import type { Archive, ResultKind } from "./archive.ts";
-import type { Backup } from "./backup.ts";
 import type { Budget } from "./budget.ts";
 import type {
   Attachment,
@@ -25,15 +21,6 @@ import type {
   OutboundFile,
   Output,
 } from "./channel.ts";
-import {
-  DEFAULT_ROTATION,
-  describeReason,
-  EXCHANGES_LIMIT,
-  handOver,
-  NEW_COMMAND,
-  type Rotation,
-  type RotationReason,
-} from "./handover.ts";
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
 import { POLICY_FILE, Policies, type PolicyFile } from "./policy.ts";
@@ -64,21 +51,6 @@ interface HeldNotice {
   sessionId?: string;
   // The session's result, shown after the notice in that conversation.
   result?: string;
-}
-
-// What a newly connected live conversation is shown of the earlier exchange.
-export const HISTORY_ON_CONNECT = 200;
-
-const HOUR_MS = 3_600_000;
-
-// The conversation the hub keeps: the owner's messages, the hub's replies and its notices, each
-// with the channel it came from (null for a notice the hub raised itself).
-export interface ConversationHistory {
-  append(entry: HistoryEntry): number;
-  rate(id: number, feedback: Feedback | null, at: number): boolean;
-  feedbackSince(since: number): { up: number; down: number };
-  recent(limit: number): HistoryEntry[];
-  between(from: number, to: number): HistoryEntry[];
 }
 
 const SESSIONS_EVERY_MS = 1000;
@@ -148,7 +120,6 @@ export class Hub implements ChannelHub {
   readonly router: Router;
   readonly budget: Budget;
   readonly waiting: WaitingRequests;
-  readonly backup: Backup | undefined;
   readonly policies: Policies;
   #agent: Agent;
   #memory: Memory;
@@ -168,8 +139,6 @@ export class Hub implements ChannelHub {
   #unavailable = new Set<string>();
   #held: HeldNotice[] = [];
   #quietShown = false;
-  #history: ConversationHistory | undefined;
-  #archive: Archive | undefined;
   #activity = new ActivityLog();
   // The session each live conversation shows, by conversation id.
   #following = new Map<string, string>();
@@ -177,44 +146,27 @@ export class Hub implements ChannelHub {
   // running: a session started in that turn is given a place by it.
   #sessionConversations = new Map<string, Conversation>();
   #turnConversation: Conversation | null = null;
-  #rotation: Rotation;
-  #rotateFor: RotationReason | null = null;
-  #handOver: string | null = null;
-  #now: () => number;
   #voice: Voice | undefined;
-  // Only the owner's messages count as activity, never a workstation's events.
-  #lastMessageAt: number;
 
   constructor(options: {
     router: Router;
     agent: Agent;
     memory: Memory;
     configFile?: string;
-    history?: ConversationHistory;
     sessionsEveryMs?: number;
-    archive?: Archive;
-    rotation?: Rotation;
-    backup?: Backup;
     voice?: Voice;
     policy?: { file: PolicyFile; projects: readonly Project[]; version: string | null };
     settings?: Settings;
-    now?: () => number;
   }) {
-    this.#now = options.now ?? Date.now;
     this.#voice = options.voice;
-    this.#lastMessageAt = this.#now();
-    this.#rotation = options.rotation ?? DEFAULT_ROTATION;
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
     options.router.started = (session) => this.#givePlace(this.#turnConversation, session);
     options.router.queued = (request) => this.#queued(request);
-    this.#history = options.history;
-    this.#archive = options.archive;
     this.router = options.router;
     this.registry = options.router.registry;
     this.budget = options.router.budget;
     this.waiting = options.router.waiting;
     this.waiting.onChange(() => this.#toLive(this.waitingOutput()));
-    this.backup = options.backup;
     this.policies = new Policies({ registry: this.registry, alert: (text) => this.alert(text) });
     this.policies.onChange(() => this.#toLive(this.policiesOutput()));
     if (options.policy) {
@@ -224,11 +176,6 @@ export class Hub implements ChannelHub {
     this.#memory = options.memory;
     this.#configFile = options.configFile;
     this.#settings = options.settings ?? null;
-    // A restart starts a new session too: it gets the last exchanges the archive kept.
-    const kept = this.#history?.recent(1) ?? [];
-    if (kept.length > 0) {
-      this.#handOver = this.#buildHandOver({ kind: "restart" }, null);
-    }
     this.registry.onSpend((delta) => this.budget.record(delta));
     // Notes and proposals come from a turn the owner started: they show with its reply, quiet
     // hours or not.
@@ -314,9 +261,6 @@ export class Hub implements ChannelHub {
     conversation.send(this.waitingOutput());
     conversation.send(this.policiesOutput());
     conversation.send(this.#budgetOutput());
-    if (this.#history) {
-      conversation.send({ type: "history", entries: this.#history.recent(HISTORY_ON_CONNECT) });
-    }
     for (const channel of this.#unavailable) {
       conversation.send({ type: "notice", text: unavailableText(channel) });
     }
@@ -385,13 +329,11 @@ export class Hub implements ChannelHub {
     if (message.text.trim() === "" && !heard) {
       return;
     }
-    this.#lastMessageAt = this.#now();
-    if (heard) {
-      this.#queue.push({ conversation, text: message.text, voice: heard });
-    } else {
-      this.#record("user", message.channel, message.text);
-      this.#queue.push({ conversation, text: message.text });
-    }
+    this.#queue.push(
+      heard
+        ? { conversation, text: message.text, voice: heard }
+        : { conversation, text: message.text },
+    );
     if (this.#busy) {
       conversation.send({ type: "queued", position: this.#queue.length });
       return;
@@ -520,25 +462,10 @@ export class Hub implements ChannelHub {
     }
     log.info("waiting.cancelled", { id, channel: conversation.channel });
     this.#pending.push(`The user cancelled waiting request ${id}.`);
-    const text = `Cancelled the waiting request ${waitingTitle(request)}.`;
-    this.#record("notice", null, text);
-    conversation.send({ type: "notice", text });
-  }
-
-  // Called on a timer: a session that has answered and then heard nothing from the owner for
-  // the configured time is replaced, between turns.
-  rotateIfIdle(): void {
-    const hours = this.#rotation.idleHours;
-    if (
-      this.#busy ||
-      this.#rotateFor !== null ||
-      this.#agent.turns() === 0 ||
-      this.#now() - this.#lastMessageAt < hours * HOUR_MS
-    ) {
-      return;
-    }
-    this.#rotateFor = { kind: "idle", hours };
-    void this.#drain();
+    conversation.send({
+      type: "notice",
+      text: `Cancelled the waiting request ${waitingTitle(request)}.`,
+    });
   }
 
   // Approval answers go from the channel straight to the workstation: the hub's LLM never
@@ -645,7 +572,6 @@ export class Hub implements ChannelHub {
     }
     switch (event.type) {
       case "session.finished":
-        this.#archiveResult(session, "finished", event.body.excerpt);
         this.#notify(`Session ${sessionName(session)} on ${worker} finished.`, {
           sessionId: session.sessionId,
           result: event.body.excerpt,
@@ -653,7 +579,6 @@ export class Hub implements ChannelHub {
         this.#pending.push(untrusted(`session ${session.sessionId} result`, event.body.excerpt));
         break;
       case "session.interrupted":
-        this.#archiveResult(session, "interrupted", event.body.reason);
         this.#notify(
           `Session ${sessionName(session)} on ${worker} was interrupted: ${event.body.reason}.`,
           { sessionId: session.sessionId },
@@ -663,7 +588,6 @@ export class Hub implements ChannelHub {
         );
         break;
       case "session.error":
-        this.#archiveResult(session, "error", event.body.message);
         this.#notify(`Session ${sessionName(session)} on ${worker} failed: ${event.body.message}`, {
           sessionId: session.sessionId,
         });
@@ -684,15 +608,6 @@ export class Hub implements ChannelHub {
       this.#toLive(this.sessionsOutput());
     }, this.#sessionsEveryMs);
     this.#sessionsTimer.unref?.();
-  }
-
-  #archiveResult(session: SessionRecord, kind: ResultKind, text: string): void {
-    this.#archive?.recordResult({
-      sessionId: session.sessionId,
-      worker: session.worker,
-      kind,
-      text,
-    });
   }
 
   // Activity is session output: it goes to the conversations following the session, never
@@ -734,7 +649,6 @@ export class Hub implements ChannelHub {
       }
     }
     const text = `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`;
-    this.#record("notice", null, text);
     for (const conversation of last ? [last] : this.#conversations.values()) {
       if (conversation.capabilities.live) {
         conversation.send({ type: "notice", text });
@@ -821,23 +735,6 @@ export class Hub implements ChannelHub {
     this.#deliver({ text, to: "all" });
   }
 
-  #record(kind: HistoryEntry["kind"], channel: string | null, text: string): number | undefined {
-    return this.#history?.append({ at: this.#now(), kind, channel, text });
-  }
-
-  // The owner's verdict on the reply `id`, or none to withdraw it.
-  rate(conversation: Conversation, id: number, feedback: Feedback | null): void {
-    if (!this.#history?.rate(id, feedback, this.#now())) {
-      conversation.send({ type: "error", text: "No such reply to rate." });
-      return;
-    }
-    log.info("feedback", { id, rating: feedback?.rating ?? null });
-  }
-
-  feedbackSince(since: number): { up: number; down: number } {
-    return this.#history?.feedbackSince(since) ?? { up: 0, down: 0 };
-  }
-
   #notify(text: string, session?: { sessionId: string; result?: string }): void {
     this.#deliver({ text, to: "last", ...session });
   }
@@ -854,7 +751,6 @@ export class Hub implements ChannelHub {
   }
 
   #send({ text, to, sessionId, result }: HeldNotice): void {
-    this.#record("notice", null, text);
     const own = sessionId === undefined ? undefined : this.#sessionConversations.get(sessionId);
     if (own) {
       own.send({ type: "notice", text });
@@ -910,10 +806,6 @@ export class Hub implements ChannelHub {
       `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
     ];
     const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
-    if (this.#handOver !== null) {
-      parts.push(this.#handOver);
-      this.#handOver = null;
-    }
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
@@ -928,9 +820,6 @@ export class Hub implements ChannelHub {
     });
     try {
       for (;;) {
-        if (this.#rotateFor !== null) {
-          await this.#rotate(this.#rotateFor);
-        }
         const next = this.#queue.shift();
         if (!next) {
           break;
@@ -943,13 +832,10 @@ export class Hub implements ChannelHub {
         const rule = RULE_COMMAND.exec(text);
         if (text === RELOAD_COMMAND) {
           await this.#reload(turn.conversation);
-        } else if (text === NEW_COMMAND) {
-          await this.#rotate({ kind: "request" }, turn.conversation);
         } else if (rule) {
           await this.#answerRule(turn.conversation, rule[1]?.toLowerCase(), rule[2]?.toLowerCase());
         } else {
           await this.#turn(turn);
-          this.#checkContext();
         }
       }
     } finally {
@@ -971,58 +857,11 @@ export class Hub implements ChannelHub {
       if (typed === "") {
         return null;
       }
-      this.#record("user", turn.conversation.channel, turn.text);
       return { conversation: turn.conversation, text: turn.text };
     }
     const text = `${typed === "" ? "" : `${typed}\n\n`}${TRANSCRIBED} ${heard.text}`;
-    this.#record("user", turn.conversation.channel, text);
     turn.conversation.send({ type: "notice", text: `Heard: ${heard.text}` });
     return { ...turn, text };
-  }
-
-  #checkContext(): void {
-    const percent = this.#agent.contextPercent();
-    if (percent !== null && percent >= this.#rotation.contextPercent) {
-      this.#rotateFor = { kind: "context", percent };
-    }
-  }
-
-  #buildHandOver(reason: RotationReason, summary: string | null): string {
-    return handOver(reason, summary, this.#history?.recent(EXCHANGES_LIMIT) ?? []);
-  }
-
-  // Runs in the queue, so a session is never replaced during a turn. The owner is told in the
-  // conversation that asked, or like any notice.
-  async #rotate(reason: RotationReason, conversation?: Conversation): Promise<void> {
-    this.#rotateFor = null;
-    // Renewing a session that has not answered yet would drop the hand-over it still holds.
-    if (this.#agent.turns() === 0) {
-      conversation?.send({ type: "notice", text: "The hub session is already a new one." });
-      return;
-    }
-    let summary: string | null;
-    try {
-      summary = await this.#agent.renew();
-    } catch (error) {
-      log.error("agent.renew.failed", { reason: reason.kind, error });
-      const text = "The hub could not start a new session; the current one stays.";
-      if (conversation) {
-        conversation.send({ type: "error", text });
-      } else {
-        this.#notify(text);
-      }
-      return;
-    }
-    this.#handOver = this.#buildHandOver(reason, summary);
-    log.info("agent.rotated", { reason: reason.kind, summary: summary !== null });
-    const carried = summary === null ? "the last exchanges" : "a summary and the last exchanges";
-    const text = `New hub session, ${describeReason(reason)}: it starts from the state, the notes, ${carried}.`;
-    if (conversation) {
-      this.#record("notice", null, text);
-      conversation.send({ type: "notice", text });
-    } else {
-      this.#notify(text);
-    }
   }
 
   // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
@@ -1043,17 +882,11 @@ export class Hub implements ChannelHub {
       });
       return;
     }
-    const { projects, limits, retentionDays, rotation, waitHours, backup, rules, rulesFile } =
-      result.settings;
+    const { projects, limits, waitHours, rules, rulesFile } = result.settings;
     this.#settings = result.settings;
-    this.#rotation = rotation;
     this.waiting.configure(waitHours);
     this.router.setProjects(projects);
     this.budget.configure(limits);
-    this.#archive?.configure(retentionDays);
-    this.#archive?.purge();
-    this.backup?.configure(backup);
-    void this.backup?.runIfDue();
     this.#agent.setRules(rules);
     const policyVersion = await this.#memory.version(POLICY_FILE);
     this.policies.configure(result.settings.policy, projects, policyVersion);
@@ -1150,12 +983,10 @@ export class Hub implements ChannelHub {
     this.#turnConversation = turn.conversation;
     try {
       const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
-      const id = this.#record("reply", turn.conversation.channel, reply);
       const spoken = turn.voice ? await this.#speak(reply) : null;
       turn.conversation.send({
         type: "reply",
         text: reply,
-        ...(id === undefined ? {} : { id }),
         ...(spoken ? { files: [spoken] } : {}),
       });
       if (spoken === undefined) {

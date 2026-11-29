@@ -248,7 +248,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         socket.close(CLOSE_SIGNED_OUT, "signed out");
       }
     }
-    // A removed passkey takes its tokens with it, and a recovery all of them.
+    // A removed passkey takes its tokens with it.
     for (const socket of terminalSockets) {
       if (socket.data.kind === "terminal" && !terminals.known(socket.data.terminal)) {
         socket.close(CLOSE_REVOKED, "revoked");
@@ -631,13 +631,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             if (!result.ok) {
               conversation.send({ type: "error", text: result.error });
             }
-          } else if (input.data.type === "feedback") {
-            const { id, rating, comment } = input.data;
-            hub.rate(
-              conversation,
-              id,
-              rating === null ? null : { rating, comment: comment ?? null },
-            );
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
           } else if (input.data.type === "policy.approve") {
