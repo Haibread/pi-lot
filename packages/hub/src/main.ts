@@ -64,9 +64,15 @@ const server = startServer({
   workstations,
   terminals: new Terminals({ store }),
   link: store.link,
+  devNoAuth: config.devNoAuth,
 });
 log.info("hub.listening", { url: server.url.href, publicUrl: config.publicUrl });
-if (auth.setupToken !== null) {
+if (config.devNoAuth) {
+  log.warning("auth.disabled", {
+    message:
+      "--dev-no-auth: no passkey, no terminal token. Any program on this machine can drive the hub, and so run commands on its workstations.",
+  });
+} else if (auth.setupToken !== null) {
   // The fragment never reaches a server log or a Referer header.
   log.warning("auth.setup", {
     message: "No passkey is registered yet. Open this link once to register yours.",

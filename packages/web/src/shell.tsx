@@ -55,12 +55,14 @@ export function TabLinks({ route, className }: { route: Route; className: string
 export function Header({
   route,
   state,
+  devNoAuth,
   onChat,
   onTheme,
   onSignOut,
 }: {
   route: Route;
   state: ChatState;
+  devNoAuth: boolean;
   onChat: () => void;
   onTheme: () => void;
   onSignOut: () => void;
@@ -77,6 +79,15 @@ export function Header({
       </div>
       <TabLinks route={route} className="tabs-top" />
       <div className="status">
+        {devNoAuth ? (
+          <span
+            className="s-item"
+            role="status"
+            title="This hub runs with --dev-no-auth: any program on this machine can drive it."
+          >
+            <span className="badge badge-amber">Dev · no sign-in</span>
+          </span>
+        ) : null}
         <span className={link.tone ? `s-item s-link ${link.tone}` : "s-item s-link"}>
           <StatusGlyph status={link} />
           <span className="s-word">{link.word}</span>
@@ -105,15 +116,17 @@ export function Header({
         >
           <Contrast className="icon" aria-hidden="true" />
         </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          aria-label="Sign out"
-          title="Sign out"
-          onClick={onSignOut}
-        >
-          <LogOut className="icon" aria-hidden="true" />
-        </button>
+        {devNoAuth ? null : (
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={onSignOut}
+          >
+            <LogOut className="icon" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </header>
   );

@@ -53,7 +53,14 @@ export interface ServerOptions {
   link: LinkStore;
   // Filled with what each connected workstation says it still has queued for the hub.
   development?: boolean;
+  // Serves the web interface and the terminal without passkey nor token; the configuration
+  // allows it on a loopback address only.
+  devNoAuth?: boolean;
 }
+
+// The one browser session and the one terminal of a hub that runs without authentication.
+export const DEV_SESSION = "dev-no-auth";
+export const DEV_TERMINAL = "dev-no-auth";
 
 const Credential = z.looseObject({ id: z.string().min(1), type: z.literal("public-key") });
 const SetupBody = z.object({ setupToken: z.string().min(1) });
@@ -85,6 +92,14 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   const clientSockets = new Set<ServerWebSocket<SocketData>>();
   const terminalSockets = new Set<ServerWebSocket<SocketData>>();
   const { auth, publicOrigin, workstations, terminals, link } = options;
+  const devNoAuth = options.devNoAuth ?? false;
+  const publicHost = new URL(publicOrigin).host;
+  // Without authentication, a name rebound to 127.0.0.1 would reach the hub with the page's own
+  // origin: only a request for the public URL's host is served.
+  const hostAllowed = (request: Request) =>
+    !devNoAuth || request.headers.get("host") === publicHost;
+  const viewer = (request: Request): string | null =>
+    devNoAuth ? DEV_SESSION : auth.sessionId(request.headers.get("cookie"));
   // A request can wait for an enrolled workstation that has not connected since the hub started.
   hub.registry.enrolled = () =>
     workstations
@@ -203,10 +218,25 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           headers: { "Set-Cookie": auth.sessionCookie(result.token) },
         })
       : Response.json({ error: result.error }, { status: 401 });
+  const get =
+    (handler: (request: Request) => Response) =>
+    (request: Request): Response =>
+      hostAllowed(request) ? handler(request) : forbidden();
   const post =
     (handler: (request: Request) => Promise<Response>) =>
     (request: Request): Promise<Response> | Response =>
-      sameOrigin(request, publicOrigin) ? handler(request) : forbidden();
+      sameOrigin(request, publicOrigin) && hostAllowed(request) ? handler(request) : forbidden();
+  // Without authentication there is no passkey to register, sign in or confirm with.
+  const passkeyPost = (handler: (request: Request) => Promise<Response>) =>
+    post(
+      devNoAuth
+        ? async () =>
+            Response.json(
+              { error: "This hub runs without authentication: it uses no passkey." },
+              { status: 403 },
+            )
+        : handler,
+    );
   const changed = (request: Request, result: ChangeResult) => {
     if (!result.ok) {
       return Response.json({ error: result.error }, { status: REFUSAL_STATUS[result.reason] });
@@ -220,13 +250,21 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   };
   auth.onSessionsEnded(() => {
     for (const socket of clientSockets) {
-      if (socket.data.kind === "client" && !auth.sessionValid(socket.data.session)) {
+      if (
+        socket.data.kind === "client" &&
+        socket.data.session !== DEV_SESSION &&
+        !auth.sessionValid(socket.data.session)
+      ) {
         socket.close(CLOSE_SIGNED_OUT, "signed out");
       }
     }
     // A removed passkey takes its tokens with it.
     for (const socket of terminalSockets) {
-      if (socket.data.kind === "terminal" && !terminals.known(socket.data.terminal)) {
+      if (
+        socket.data.kind === "terminal" &&
+        socket.data.terminal !== DEV_TERMINAL &&
+        !terminals.known(socket.data.terminal)
+      ) {
         socket.close(CLOSE_REVOKED, "revoked");
       }
     }
@@ -310,14 +348,16 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       "/": index,
       "/health": new Response("ok"),
       "/auth/state": {
-        GET: (request: Request) =>
+        GET: get((request) =>
           Response.json({
             registered: auth.registered(),
-            authenticated: auth.authenticated(request.headers.get("cookie")),
+            authenticated: viewer(request) !== null,
+            devNoAuth,
           }),
+        ),
       },
       "/auth/register/options": {
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const body = await readJson(request, SetupBody);
           const options = body ? await auth.registrationOptions(body.setupToken) : null;
           return options
@@ -326,7 +366,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }),
       },
       "/auth/register": {
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const body = await readJson(request, RegisterBody);
           if (!body) {
             return badRequest();
@@ -340,10 +380,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }),
       },
       "/auth/login/options": {
-        POST: post(async () => Response.json(await auth.loginOptions())),
+        POST: passkeyPost(async () => Response.json(await auth.loginOptions())),
       },
       "/auth/login": {
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const body = await readJson(request, CredentialBody);
           if (!body) {
             return badRequest();
@@ -352,7 +392,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }),
       },
       "/auth/confirm/options": {
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const options = await auth.confirmationOptions(request.headers.get("cookie"));
           return options
             ? Response.json(options)
@@ -360,7 +400,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }),
       },
       "/auth/confirm": {
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const body = await readJson(request, CredentialBody);
           if (!body) {
             return badRequest();
@@ -375,14 +415,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }),
       },
       "/auth/terminals": {
-        GET: (request: Request) =>
-          auth.authenticated(request.headers.get("cookie"))
-            ? Response.json(terminalViews())
-            : signedOut(),
+        GET: get((request) =>
+          viewer(request) !== null ? Response.json(terminalViews()) : signedOut(),
+        ),
         // A token outlives the session that creates it, so creating one takes a fresh passkey
         // confirmation.
         // One confirmation creates one token: the route spends it.
-        POST: post(async (request) => {
+        POST: passkeyPost(async (request) => {
           const cookie = request.headers.get("cookie");
           const session = auth.sessionId(cookie);
           const passkey = auth.sessionPasskey(cookie);
@@ -413,7 +452,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       // Revoking only takes access away, so it needs a session and no confirmation.
       "/auth/terminals/:id": {
         DELETE: post(async (request) => {
-          if (!auth.authenticated(request.headers.get("cookie"))) {
+          if (viewer(request) === null) {
             return signedOut();
           }
           const id = (request as Request & { params: { id: string } }).params.id;
@@ -447,6 +486,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           ? undefined
           : new Response("upgrade failed", { status: 400 });
       }
+      if ((pathname === "/client" || pathname === "/terminal") && !hostAllowed(request)) {
+        log.warning("request.rejected", {
+          reason: "foreign host",
+          host: request.headers.get("host"),
+        });
+        return forbidden();
+      }
       if (pathname === "/client") {
         if (!sameOrigin(request, publicOrigin)) {
           log.warning("client.rejected", {
@@ -455,7 +501,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           });
           return forbidden();
         }
-        const session = auth.sessionId(request.headers.get("cookie"));
+        const session = viewer(request);
         if (session === null) {
           log.warning("client.rejected", { reason: "not signed in" });
           return new Response("unauthorized", { status: 401 });
@@ -478,7 +524,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           log.warning("terminal.rejected", { reason: "browser origin" });
           return forbidden();
         }
-        const terminal = terminals.authenticate(request.headers.get("authorization"));
+        const terminal = devNoAuth
+          ? { id: DEV_TERMINAL }
+          : terminals.authenticate(request.headers.get("authorization"));
         if (terminal === null) {
           log.warning("terminal.rejected", { reason: "unknown token" });
           return new Response("unauthorized", { status: 401 });
@@ -503,7 +551,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         }
         if (socket.data.kind === "terminal") {
           // A revocation between the upgrade and now found no socket to close.
-          if (!terminals.known(socket.data.terminal)) {
+          if (socket.data.terminal !== DEV_TERMINAL && !terminals.known(socket.data.terminal)) {
             socket.close(CLOSE_REVOKED, "revoked");
             return;
           }

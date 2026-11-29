@@ -45,7 +45,7 @@ function useRoute(): Route {
   return route;
 }
 
-function Console({ onSignedOut }: { onSignedOut: () => void }) {
+function Console({ devNoAuth, onSignedOut }: { devNoAuth: boolean; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(chatReducer, initialChat);
   const socket = useRef<WebSocket | null>(null);
   const route = useRoute();
@@ -148,7 +148,12 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
       break;
     case "workstations":
       view = (
-        <MachinesView workstations={state.workstations} sessions={state.sessions} decide={decide} />
+        <MachinesView
+          workstations={state.workstations}
+          sessions={state.sessions}
+          decide={decide}
+          devNoAuth={devNoAuth}
+        />
       );
       break;
     case "enrol":
@@ -169,6 +174,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <Header
           route={route}
           state={state}
+          devNoAuth={devNoAuth}
           onChat={() => dispatch({ type: "chat", open: !state.chatOpen })}
           onTheme={toggleTheme}
           onSignOut={async () => {
@@ -197,7 +203,7 @@ function App() {
   }, [refresh]);
 
   if (auth?.authenticated) {
-    return <Console onSignedOut={refresh} />;
+    return <Console devNoAuth={auth.devNoAuth} onSignedOut={refresh} />;
   }
   return (
     <div className="signed-out">

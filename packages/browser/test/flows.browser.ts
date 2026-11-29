@@ -223,3 +223,23 @@ describe("the web interface in a real browser", () => {
     await rows.first().waitFor({ state: "detached" });
   });
 });
+
+describe("a hub without authentication, for development", () => {
+  test("opens with no passkey, says so, and offers no sign-out nor token", async () => {
+    const devHub = await startTestHub({ devNoAuth: true });
+    const devPage = await (await browser.newContext()).newPage();
+    try {
+      devHub.script([fauxAssistantMessage("All quiet.")]);
+      await devPage.goto(devHub.origin);
+      await devPage.getByRole("status").getByText("Dev · no sign-in").waitFor();
+      await devPage.getByText("Connected", { exact: true }).waitFor();
+      expect(await devPage.getByRole("button", { name: "Sign out" }).count()).toBe(0);
+      await devPage.evaluate(`location.hash = "workstations"`);
+      await devPage.getByText("a terminal connects with no token").waitFor();
+      expect(await devPage.getByRole("button", { name: "Create a token" }).count()).toBe(0);
+    } finally {
+      await devPage.context().close();
+      await devHub.stop();
+    }
+  });
+});

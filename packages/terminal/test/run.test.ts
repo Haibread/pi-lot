@@ -117,6 +117,20 @@ describe("terminal client", () => {
     expect(hub.seen[0]?.url).not.toContain(TOKEN);
   });
 
+  test("with no token, sends no Authorization header at all", async () => {
+    const hub = fakeHub(() => {});
+    const code = await run({
+      url: hub.url,
+      token: null,
+      command: { kind: "list" },
+      delivery: "steer",
+      input: typed().input,
+      write: () => {},
+    });
+    expect(code).toBe(1);
+    expect(hub.seen).toEqual([{ authorization: null, url: expect.any(String) }]);
+  });
+
   test("follows a session, prints its activity, and sends each line typed", async () => {
     const hub = fakeHub((input, reply) => {
       if (input.type === "session.follow") {

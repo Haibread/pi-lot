@@ -13,6 +13,7 @@ describe("terminal config", () => {
       config: {
         publicUrl: "https://pilot.example.com",
         tokenFile: "/home/me/.config/pi-lot/terminal-token",
+        noToken: false,
         delivery: "followUp",
       },
     });
@@ -30,6 +31,25 @@ describe("terminal config", () => {
     expect(
       loadTerminalConfig(["chat", "s-1"], { PI_LOT_PUBLIC_URL: "https://a.example" }).kind,
     ).toBe("error");
+  });
+
+  test("connects with no token to a hub on this machine only", () => {
+    expect(
+      loadTerminalConfig(["chat", "--no-token", "--public-url", "http://localhost:8485"], {}),
+    ).toMatchObject({ kind: "config", config: { noToken: true } });
+    expect(
+      loadTerminalConfig(["chat"], {
+        PI_LOT_PUBLIC_URL: "http://127.0.0.1:8485",
+        PI_LOT_TERMINAL_NO_TOKEN: "1",
+      }),
+    ).toMatchObject({ kind: "config", config: { noToken: true } });
+    expect(
+      loadTerminalConfig(["chat", "--no-token"], { PI_LOT_PUBLIC_URL: "https://a.example" }).kind,
+    ).toBe("error");
+    expect(loadTerminalConfig(["chat"], { PI_LOT_PUBLIC_URL: "https://a.example" })).toMatchObject({
+      kind: "config",
+      config: { noToken: false },
+    });
   });
 
   test("refuses a missing command, a missing URL and a token flag", () => {

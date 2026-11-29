@@ -9,15 +9,21 @@ export function loopback(hostname: string): boolean {
   return host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
-export const TerminalConfig = z.object({
-  publicUrl: z
-    .url({ protocol: /^https?$/ })
-    .refine((url) => url.startsWith("https:") || loopback(new URL(url).hostname), {
-      message: "use https: plain http is allowed for localhost only",
-    }),
-  tokenFile: z.string().min(1),
-  delivery: z.enum(["steer", "followUp"]),
-});
+export const TerminalConfig = z
+  .object({
+    publicUrl: z
+      .url({ protocol: /^https?$/ })
+      .refine((url) => url.startsWith("https:") || loopback(new URL(url).hostname), {
+        message: "use https: plain http is allowed for localhost only",
+      }),
+    tokenFile: z.string().min(1),
+    noToken: z.stringbool(),
+    delivery: z.enum(["steer", "followUp"]),
+  })
+  .refine((config) => !config.noToken || loopback(URL.parse(config.publicUrl)?.hostname ?? ""), {
+    path: ["noToken"],
+    message: "--no-token reaches a hub on this machine only",
+  });
 export type TerminalConfig = z.infer<typeof TerminalConfig>;
 
 export type Command = { kind: "list" } | { kind: "follow"; sessionId: string } | { kind: "chat" };
@@ -35,6 +41,8 @@ Options (each one also reads the environment variable in brackets):
   --token-file <file>     File holding the terminal token, readable by you only
                           (default: $XDG_CONFIG_HOME/pi-lot/terminal-token)
                           [PI_LOT_TERMINAL_TOKEN_FILE]
+  --no-token              Connect with no token, to a hub on this machine that runs with
+                          --dev-no-auth [PI_LOT_TERMINAL_NO_TOKEN]
   --follow-up             Deliver each line when the session settles, not after its
                           current tool calls
   -h, --help              Show this help
@@ -50,6 +58,7 @@ export type ConfigResult =
 const OPTIONS = {
   "public-url": { type: "string" },
   "token-file": { type: "string" },
+  "no-token": { type: "boolean" },
   "follow-up": { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -86,6 +95,7 @@ export function loadTerminalConfig(
         env.PI_LOT_TERMINAL_TOKEN_FILE ??
         join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "pi-lot", "terminal-token"),
     ),
+    noToken: values["no-token"] ? "true" : (env.PI_LOT_TERMINAL_NO_TOKEN ?? "false"),
     delivery: values["follow-up"] ? "followUp" : "steer",
   });
   if (!config.success) {

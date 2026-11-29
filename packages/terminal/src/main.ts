@@ -13,7 +13,9 @@ if (result.kind === "error") {
   process.exit(2);
 }
 const { config, command } = result;
-const token = readToken(process.env, config.tokenFile);
+const token = config.noToken
+  ? { ok: true as const, token: null }
+  : readToken(process.env, config.tokenFile);
 if (!token.ok) {
   process.stderr.write(`${token.error}\n`);
   process.exit(2);
