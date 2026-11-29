@@ -3,15 +3,13 @@ import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { duration, elapsedMs, type Glyph, type StatusView } from "./model.ts";
 
 const SHAPES: Record<Glyph, ReactNode> = {
-  run: <circle cx="6" cy="6" r="4" className="fill-green" />,
-  idle: <circle cx="6" cy="6" r="3.75" className="stroke-muted" />,
-  exit: <path d="M2.5 6h7" className="stroke-muted" />,
-  lost: <path d="m3 3 6 6M9 3 3 9" className="stroke-red" />,
-  on: <rect x="2" y="2" width="8" height="8" rx="1.5" className="fill-green" />,
-  off: <rect x="2.75" y="2.75" width="6.5" height="6.5" rx="1" className="stroke-muted" />,
-  pending: (
-    <rect x="2.75" y="2.75" width="6.5" height="6.5" rx="1" className="stroke-amber dashed" />
-  ),
+  run: <circle cx="6" cy="6" r="4.5" className="fill-run" />,
+  idle: <circle cx="6" cy="6" r="4" className="stroke-idle" />,
+  exit: <path d="m2.5 6.2 2.3 2.3 4.7-5" className="stroke-done" />,
+  lost: <path d="m2.5 2.5 7 7M9.5 2.5l-7 7" className="stroke-fail" />,
+  on: <rect x="2" y="2" width="8" height="8" rx="1.5" className="fill-run" />,
+  off: <rect x="2" y="2" width="8" height="8" rx="1" className="stroke-idle dashed" />,
+  pending: <path d="M6 1.2 10.8 6 6 10.8 1.2 6Z" className="fill-wait" />,
 };
 
 export function StatusGlyph({ status, className }: { status: StatusView; className?: string }) {
@@ -30,7 +28,16 @@ export function Word({ status }: { status: StatusView }) {
   return <span className={status.tone ?? undefined}>{status.word}</span>;
 }
 
-export function Badge({ n, tone, label }: { n: number; tone?: "amber"; label?: string }) {
+export function Pill({ status }: { status: StatusView }) {
+  return (
+    <span className={`pill pill-${status.glyph}`}>
+      <StatusGlyph status={status} />
+      {status.word}
+    </span>
+  );
+}
+
+export function Badge({ n, tone, label }: { n: number; tone?: "amber" | "dot"; label?: string }) {
   if (n === 0) {
     return null;
   }

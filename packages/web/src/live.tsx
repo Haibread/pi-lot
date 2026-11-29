@@ -8,14 +8,15 @@ import type {
 } from "@pi-lot/protocol";
 import {
   ChevronRight,
-  CircleStop,
   FileText,
   Folder,
   FolderOpen,
   type LucideIcon,
   Pencil,
   Search,
-  Send,
+  SendHorizontal,
+  Server,
+  Square,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import {
   Badge,
   ContextMeter,
   Empty,
+  Pill,
   SectionHead,
   StatusGlyph,
   Untrusted,
@@ -51,15 +53,19 @@ const DELIVERY_HINTS: Record<Delivery, string> = {
   followUp: "When the session settles",
 };
 
-const TOOL_ICONS: Record<string, LucideIcon> = {
-  bash: Terminal,
-  read: FileText,
-  grep: Search,
-  find: Search,
-  ls: FolderOpen,
-  edit: Pencil,
-  write: Pencil,
+type Tool = { icon: LucideIcon; tile: "worker" | "session" | "config" };
+
+const TOOLS: Record<string, Tool> = {
+  bash: { icon: Terminal, tile: "session" },
+  read: { icon: FileText, tile: "worker" },
+  grep: { icon: Search, tile: "worker" },
+  find: { icon: Search, tile: "worker" },
+  ls: { icon: FolderOpen, tile: "worker" },
+  edit: { icon: Pencil, tile: "config" },
+  write: { icon: Pencil, tile: "config" },
 };
+
+const OTHER_TOOL: Tool = { icon: Wrench, tile: "worker" };
 
 function toolResult(event: Extract<StreamEvent, { kind: "tool" }>): string {
   const line = firstLine(event.output);
@@ -82,12 +88,14 @@ function Event({ event }: { event: StreamEvent }) {
       </div>
     );
   }
-  const Icon = TOOL_ICONS[event.tool] ?? Wrench;
+  const { icon: Icon, tile } = TOOLS[event.tool] ?? OTHER_TOOL;
   return (
     <details className="ev">
       <summary>
         {time}
-        <Icon className="icon ic" aria-hidden="true" />
+        <span className={`tile tile-${tile} ic`}>
+          <Icon className="icon" aria-hidden="true" />
+        </span>
         <span className="tn">{event.tool}</span>
         <span className="ta" title={event.input}>
           {event.input}
@@ -198,7 +206,7 @@ function Composer({
         className="btn btn-primary send"
         disabled={!open || draft.trim().length === 0}
       >
-        <Send className="icon" aria-hidden="true" />
+        <SendHorizontal className="icon" aria-hidden="true" />
         <span>{word}</span>
       </button>
       <div className="segw">
@@ -267,6 +275,7 @@ export function LiveView({
             <span className="id">{session.sessionId}</span>
           </div>
           <div className="lh-m">
+            <Server className="icon-sm" aria-hidden="true" />
             <span>{session.workstation}</span>
             <span aria-hidden="true">·</span>
             <Folder className="icon-sm" aria-hidden="true" />
@@ -276,7 +285,7 @@ export function LiveView({
             <div className="kpi">
               <span className="k">Status</span>
               <span className="v">
-                <Word status={status} />
+                <Pill status={status} />
               </span>
             </div>
             <div className="kpi">
@@ -295,7 +304,7 @@ export function LiveView({
               disabled={!connected || !isActive(session)}
               onClick={() => abort(session.sessionId)}
             >
-              <CircleStop className="icon" aria-hidden="true" />
+              <Square className="icon" aria-hidden="true" />
               Abort
             </button>
           </div>
