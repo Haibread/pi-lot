@@ -1,22 +1,15 @@
-import {
-  type ApprovalAnswer,
-  type ClientInput,
-  ClientOutput,
-  type Delivery,
-} from "@pi-lot/protocol";
+import { type ClientInput, ClientOutput, type Delivery } from "@pi-lot/protocol";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import logo from "../../../docs/images/logo.svg";
-import { ApprovalView } from "./approval.tsx";
-import { type AuthState, confirmThenSend, fetchAuthState, SignIn, signOut } from "./auth.tsx";
+import { type AuthState, fetchAuthState, SignIn, signOut } from "./auth.tsx";
 import { chatReducer, hubReplies, initialChat } from "./chat.ts";
 import { LiveView } from "./live.tsx";
 import { followed } from "./model.ts";
 import { OverviewView, ReplyView } from "./overview.tsx";
-import { type ApprovePolicy, PolicyView } from "./policy.tsx";
 import { parseRoute, type Route } from "./route.ts";
 import { ChatDrawer, Header, Rail, TabLinks } from "./shell.tsx";
-import { type Decide, EnrolView, MachinesView, type RevokeGrant } from "./workstations.tsx";
+import { type Decide, EnrolView, MachinesView } from "./workstations.tsx";
 
 const RECONNECT_MS = 2000;
 const THEME_KEY = "pi-lot-theme";
@@ -111,14 +104,6 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
   const decide: Decide = (publicKey, decision) => {
     send({ type: "workstation.decide", publicKey, decision });
   };
-  const revoke: RevokeGrant = (publicKey, grant) => {
-    send({ type: "approval.revoke", publicKey, ruleId: grant.rule.id, sessionId: grant.sessionId });
-  };
-  const answer = (reply: ApprovalAnswer) => {
-    send({ type: "approval.answer", ...reply });
-  };
-  const approvePolicy: ApprovePolicy = ({ workstation, from, to }) =>
-    confirmThenSend(() => send({ type: "policy.approve", workstation, from, to }));
   const sendToSession = (sessionId: string, text: string, delivery: Delivery) => {
     send({ type: "session.send", sessionId, text, delivery });
   };
@@ -140,9 +125,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
     case "overview":
       view = (
         <OverviewView
-          approvals={state.approvals}
           workstations={state.workstations}
-          policies={state.policies}
           sessions={state.sessions}
           budget={state.budget}
           replies={replies}
@@ -159,7 +142,6 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <LiveView
           id={route.id}
           sessions={state.sessions}
-          approvals={state.approvals}
           activity={state.activity}
           connected={state.connected}
           send={sendToSession}
@@ -167,30 +149,10 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         />
       );
       break;
-    case "approval":
-      view = (
-        <ApprovalView
-          id={route.id}
-          approvals={state.approvals}
-          resolved={state.resolved}
-          sessions={state.sessions}
-          answer={answer}
-        />
-      );
-      break;
     case "workstations":
       view = (
-        <MachinesView
-          workstations={state.workstations}
-          sessions={state.sessions}
-          approvals={state.approvals}
-          decide={decide}
-          revoke={revoke}
-        />
+        <MachinesView workstations={state.workstations} sessions={state.sessions} decide={decide} />
       );
-      break;
-    case "policy":
-      view = <PolicyView workstation={route.id} changes={state.policies} approve={approvePolicy} />;
       break;
     case "enrol":
       view = (
@@ -217,15 +179,9 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
             onSignedOut();
           }}
         />
-        <Rail
-          route={route}
-          approvals={state.approvals}
-          workstations={state.workstations}
-          policies={state.policies}
-          sessions={state.sessions}
-        />
+        <Rail route={route} workstations={state.workstations} sessions={state.sessions} />
         <main className="main">{view}</main>
-        <TabLinks route={route} approvals={state.approvals.length} className="tabbar" />
+        <TabLinks route={route} className="tabbar" />
       </div>
       {state.chatOpen ? <ChatDrawer state={state} onClose={closeChat} onSend={message} /> : null}
     </>

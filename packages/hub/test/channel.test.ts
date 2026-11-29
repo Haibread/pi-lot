@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ClientApproval } from "@pi-lot/protocol";
-import { approvalChoices, type Capabilities, fitReply } from "../src/channel.ts";
+import { type Capabilities, fitReply } from "../src/channel.ts";
 
 const plain: Capabilities = {
   buttons: false,
@@ -51,13 +50,4 @@ describe("fitReply", () => {
   });
 });
 
-describe("approvalChoices", () => {
-  test("offers deny first, then the scopes the rule allows", () => {
-    const approval = { workstation: "dev-1", scopes: ["once", "always"] } as ClientApproval;
-    expect(approvalChoices(approval)).toEqual([
-      { label: "Deny", decision: "deny", scope: "once" },
-      { label: "Run once on dev-1", decision: "approve", scope: "once" },
-      { label: "Always allow on dev-1", decision: "approve", scope: "always" },
-    ]);
-  });
-});
+describe("approvalChoices", () => {});

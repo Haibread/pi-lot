@@ -1,9 +1,4 @@
-import type {
-  ClientApproval,
-  ClientPolicyChange,
-  ClientSession,
-  ClientWorkstation,
-} from "@pi-lot/protocol";
+import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import {
   Activity,
   Contrast,
@@ -12,7 +7,6 @@ import {
   MessageSquare,
   Send,
   Server,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -22,7 +16,6 @@ import {
   enrolled,
   isActive,
   money,
-  NEEDS_APPROVAL,
   overBudget,
   pendingEnrolments,
   type StatusView,
@@ -32,18 +25,12 @@ import {
   spendAgainstBudget,
   workstationStatus,
 } from "./model.ts";
-import { policyTitle } from "./policy.tsx";
 import { href, type Route, TAB_OF, type Tab } from "./route.ts";
 import { Badge, StatusGlyph } from "./ui.tsx";
 
 const TABS: Array<{ tab: Tab; label: string; icon: ReactNode }> = [
   { tab: "overview", label: "Overview", icon: <LayoutGrid className="icon" aria-hidden="true" /> },
   { tab: "live", label: "Live", icon: <Activity className="icon" aria-hidden="true" /> },
-  {
-    tab: "approval",
-    label: "Approvals",
-    icon: <ShieldCheck className="icon" aria-hidden="true" />,
-  },
   { tab: "workstations", label: "Machines", icon: <Server className="icon" aria-hidden="true" /> },
 ];
 
@@ -54,24 +41,13 @@ function current(route: Route, tab: Tab): "page" | undefined {
   return TAB_OF[route.view] === tab ? "page" : undefined;
 }
 
-export function TabLinks({
-  route,
-  approvals,
-  className,
-}: {
-  route: Route;
-  approvals: number;
-  className: string;
-}) {
+export function TabLinks({ route, className }: { route: Route; className: string }) {
   return (
     <nav className={className} aria-label="Sections">
       {TABS.map(({ tab, label, icon }) => (
         <a key={tab} href={href(tab)} aria-current={current(route, tab)}>
           {icon}
           {label}
-          {tab === "approval" ? (
-            <Badge n={approvals} tone="amber" label={`${approvals} pending`} />
-          ) : null}
         </a>
       ))}
     </nav>
@@ -102,7 +78,7 @@ export function Header({
           pi-lot
         </a>
       </div>
-      <TabLinks route={route} approvals={state.approvals.length} className="tabs-top" />
+      <TabLinks route={route} className="tabs-top" />
       <div className="status">
         <span className={link.tone ? `s-item s-link ${link.tone}` : "s-item s-link"}>
           <StatusGlyph status={link} />
@@ -119,9 +95,6 @@ export function Header({
             <span className="s-word">Quiet hours</span> <b>{quiet.on ? "on" : "off"}</b>
           </a>
         ) : null}
-        <a className="s-item s-appr" href={href("approval")}>
-          Approvals <b>{state.approvals.length}</b>
-        </a>
       </div>
       <div className="top-actions">
         <button
@@ -190,19 +163,15 @@ function RailItem({
 
 export function Rail({
   route,
-  approvals,
   workstations,
-  policies,
   sessions,
 }: {
   route: Route;
-  approvals: ClientApproval[];
   workstations: ClientWorkstation[];
-  policies: ClientPolicyChange[];
   sessions: ClientSession[];
 }) {
   const pending = pendingEnrolments(workstations);
-  const needs = approvals.length + pending.length + policies.length;
+  const needs = pending.length;
   const machines = enrolled(workstations);
   const online = machines.filter((w) => w.online).length;
   const at = (view: Route["view"], id: string) => route.view === view && route.id === id;
@@ -215,26 +184,6 @@ export function Rail({
             <Badge n={needs} tone="amber" />
           </div>
           {needs === 0 ? <p className="rail-empty">Nothing needs you.</p> : null}
-          {approvals.map((a) => (
-            <RailItem
-              key={a.requestId}
-              to={href("approval", a.requestId)}
-              status={NEEDS_APPROVAL}
-              name={a.rule.description}
-              meta={a.sessionId}
-              active={at("approval", a.requestId)}
-            />
-          ))}
-          {policies.map((change) => (
-            <RailItem
-              key={change.workstation}
-              to={href("policy", change.workstation)}
-              status={NEEDS_APPROVAL}
-              name={policyTitle(change)}
-              meta={change.version ?? "policy.yaml"}
-              active={at("policy", change.workstation)}
-            />
-          ))}
           {pending.map((w) => (
             <RailItem
               key={w.publicKey}
@@ -274,7 +223,7 @@ export function Rail({
                 {on.length > 0 ? (
                   <div className="kids">
                     {on.map((s) => {
-                      const st = sessionStatus(s, approvals);
+                      const st = sessionStatus(s);
                       return (
                         <RailItem
                           key={s.sessionId}
@@ -325,7 +274,6 @@ export function ChatDrawer({
   const entries = state.entries.length;
   useEffect(() => {
     input.current?.focus();
-    // An Esc the approval sheet already took as a denial does not also close the chat.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         onClose();

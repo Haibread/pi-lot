@@ -16,7 +16,6 @@ import { untrusted } from "../src/untrusted.ts";
 import type { Voice } from "../src/voice.ts";
 import { WaitingRequests } from "../src/waiting.ts";
 import {
-  approvalRequest,
   fakeVoice,
   fakeWorker,
   Registry,
@@ -48,7 +47,7 @@ function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
         sessions.push(output.sessions);
       } else if (output.type === "waiting") {
         waiting.push(output.requests);
-      } else if (output.type !== "budget" && output.type !== "policies") {
+      } else if (output.type !== "budget") {
         received.push(output);
       }
     },
@@ -84,8 +83,6 @@ async function setup(configFile?: string, sessionsEveryMs?: number, voice?: Voic
   });
   return { registry, hub, ...scripted };
 }
-
-const REQUEST = approvalRequest();
 
 describe("Hub", () => {
   test("starts a session on a workstation through its tool and replies", async () => {
@@ -652,128 +649,6 @@ describe("waiting for an offline workstation", () => {
 describe("Hub conversations", () => {
   const notLive = { ...WEB_CAPABILITIES, live: false };
 
-  test("shows an approval in live conversations and where the owner last wrote, and resolves it there", async () => {
-    const { registry, hub, script } = await setup();
-    fakeWorker(registry);
-    const web = client("web", WEB_CAPABILITIES);
-    const chat = client("chat", notLive);
-    const other = client("other", notLive);
-    for (const conversation of [web, chat, other]) {
-      hub.connect(conversation);
-    }
-    script([fauxAssistantMessage("ok")]);
-    say(hub, chat, "hi");
-    await hub.idle();
-
-    const request = approvalRequest();
-    hub.workerEvent("dev-1", { type: "approval.requested", body: request });
-    const shown: Output = { type: "approval", approval: { ...request, workstation: "dev-1" } };
-    expect(web.received).toEqual([shown]);
-    expect(chat.received.slice(1)).toEqual([shown]);
-    expect(other.received).toEqual([]);
-
-    hub.workerEvent("dev-1", {
-      type: "approval.resolved",
-      body: { requestId: "apr-1", sessionId: "s-1", outcome: "approved" },
-    });
-    const resolved: Output = {
-      type: "approval.resolved",
-      requestId: "apr-1",
-      outcome: "approved",
-    };
-    expect(web.received.at(-1)).toEqual(resolved);
-    expect(chat.received.at(-1)).toEqual(resolved);
-    expect(other.received).toEqual([]);
-  });
-
-  test("replays pending approvals to a live conversation that connects later", async () => {
-    const { registry, hub } = await setup();
-    fakeWorker(registry);
-    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
-    const late = client("late", notLive);
-    const web = client("web", WEB_CAPABILITIES);
-    hub.connect(late);
-    hub.connect(web);
-    expect(late.received).toEqual([]);
-    expect(web.received.map((output) => output.type)).toEqual(["approval"]);
-  });
-
-  test("with no conversation written from yet, shows an approval everywhere and notices only live ones", async () => {
-    const { registry, hub } = await setup();
-    fakeWorker(registry);
-    const web = client("web", WEB_CAPABILITIES);
-    const chat = client("chat", notLive);
-    hub.connect(web);
-    hub.connect(chat);
-    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
-    expect(web.received.map((output) => output.type)).toEqual(["approval", "notice"]);
-    expect(chat.received.map((output) => output.type)).toEqual(["approval"]);
-  });
-
-  test("an answer from any conversation reaches the workstation once it matches", async () => {
-    const { registry, hub } = await setup();
-    const sent = fakeWorker(registry);
-    const chat = client("chat", notLive);
-    hub.connect(chat);
-    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
-    const answer = {
-      requestId: "apr-1",
-      commandHash: "a".repeat(64),
-      decision: "approve" as const,
-      scope: "once" as const,
-    };
-    hub.answerApproval(chat, { ...answer, commandHash: "b".repeat(64) });
-    hub.answerApproval(chat, answer);
-    expect(sent).toEqual([{ type: "approval.answer", body: answer }]);
-    expect(chat.received.at(-1)).toEqual({
-      type: "error",
-      text: "Approval apr-1 does not match its command.",
-    });
-  });
-
-  test("a revocation goes to the workstation only for a grant it reports", async () => {
-    const { registry, hub } = await setup();
-    const sent = fakeWorker(registry);
-    const chat = client("chat", notLive);
-    hub.connect(chat);
-    const grant = {
-      rule: { id: "docker-run", description: "run a docker container" },
-      sessionId: null,
-      grantedAt: "2026-11-28T10:00:00.000Z",
-    };
-    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: null });
-    expect(chat.received.at(-1)).toEqual({ type: "error", text: "dev-1 holds no such grant." });
-    hub.workerEvent("dev-1", { type: "approval.grants", body: { grants: [grant] } });
-    expect(registry.workers.get("dev-1")?.grants).toEqual([grant]);
-    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: "s-1" });
-    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: null });
-    expect(sent).toEqual([
-      { type: "approval.revoke", body: { ruleId: "docker-run", sessionId: null } },
-    ]);
-  });
-
-  test("a revocation for an offline workstation waits in its queue", async () => {
-    const { registry, hub } = await setup();
-    const sent = fakeWorker(registry, {
-      grants: [
-        {
-          rule: { id: "docker-run", description: "run a docker container" },
-          sessionId: "s-1",
-          grantedAt: "2026-11-28T10:00:00.000Z",
-        },
-      ],
-    });
-    registry.disconnectWorker("dev-1");
-    const chat = client("chat", notLive);
-    hub.connect(chat);
-    hub.revokeGrant(chat, "dev-1", { ruleId: "docker-run", sessionId: "s-1" });
-    expect(sent).toHaveLength(1);
-    expect(chat.received.at(-1)).toEqual({
-      type: "notice",
-      text: "dev-1 is offline: the grant is revoked when it reconnects.",
-    });
-  });
-
   test("tells the owner attachments are not read, and starts no turn without text", async () => {
     const { hub, prompts } = await setup();
     const chat = client("chat", notLive);
@@ -929,9 +804,7 @@ describe("/reload", () => {
     const c = client();
     say(hub, c, "/reload");
     await hub.idle();
-    expect(c.received).toEqual([
-      { type: "notice", text: "Reloaded: 1 project, RULES.md, the built-in policy." },
-    ]);
+    expect(c.received).toEqual([{ type: "notice", text: "Reloaded: 1 project, RULES.md." }]);
     expect(agent.systemPrompt()).toContain("Route every request to app.");
     expect(agent.systemPrompt()).not.toContain(SYSTEM_PROMPT);
 
@@ -1251,41 +1124,6 @@ describe("Registry", () => {
       error: "the queue to dev-1 is full",
     });
     expect(registry.sessions.size).toBe(0);
-  });
-
-  describe("syncApprovals", () => {
-    test("shows a request the hub lost, once, to every browser", async () => {
-      const { hub } = await setup();
-      const c = client();
-      hub.connect(c);
-      hub.syncApprovals("dev-1", [REQUEST]);
-      hub.syncApprovals("dev-1", [REQUEST]);
-      hub.workerEvent("dev-1", { type: "approval.requested", body: REQUEST });
-      expect(c.received.filter((o) => o.type === "approval")).toEqual([
-        { type: "approval", approval: { ...REQUEST, workstation: "dev-1" } },
-      ]);
-      const late = client("c2");
-      hub.connect(late);
-      expect(late.received).toHaveLength(1);
-    });
-
-    test("drops the requests its worker no longer holds, and only that worker's", async () => {
-      const { hub } = await setup();
-      const c = client();
-      hub.connect(c);
-      hub.syncApprovals("dev-1", [REQUEST]);
-      hub.syncApprovals("dev-2", [{ ...REQUEST, requestId: "apr-2" }]);
-      c.received.length = 0;
-      hub.syncApprovals("dev-1", []);
-      expect(c.received).toEqual([
-        { type: "approval.resolved", requestId: "apr-1", outcome: "interrupted" },
-      ]);
-      const late = client("c2");
-      hub.connect(late);
-      expect(late.received.map((o) => o.type === "approval" && o.approval.requestId)).toEqual([
-        "apr-2",
-      ]);
-    });
   });
 });
 

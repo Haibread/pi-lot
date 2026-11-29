@@ -1,10 +1,9 @@
 import type { ContextUse, SessionTurn } from "@pi-lot/protocol";
-import { type ReactNode, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { duration, elapsedMs, type Glyph, type StatusView } from "./model.ts";
 
 const SHAPES: Record<Glyph, ReactNode> = {
   run: <circle cx="6" cy="6" r="4" className="fill-green" />,
-  approval: <path d="M6 1.3 10.7 6 6 10.7 1.3 6Z" className="glyph-approval" />,
   idle: <circle cx="6" cy="6" r="3.75" className="stroke-muted" />,
   exit: <path d="M2.5 6h7" className="stroke-muted" />,
   lost: <path d="m3 3 6 6M9 3 3 9" className="stroke-red" />,
@@ -110,4 +109,11 @@ export function ContextMeter({ context }: { context: ContextUse | null }) {
       </span>
     </>
   );
+}
+
+// A focused button fires on Enter; on a button that enrols a workstation, Enter does nothing.
+export function ignoreEnter(event: KeyboardEvent) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+  }
 }

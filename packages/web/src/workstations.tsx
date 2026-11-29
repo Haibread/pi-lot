@@ -1,34 +1,22 @@
-import type {
-  ApprovalGrant,
-  ClientApproval,
-  ClientSession,
-  ClientWorkstation,
-} from "@pi-lot/protocol";
+import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import { ArrowLeft, ChevronRight, Lock } from "lucide-react";
 import { Fragment, useState } from "react";
-import { ignoreEnter } from "./approval.tsx";
 import {
   count,
   enrolled,
-  type GrantRow,
-  grantKey,
-  grantRows,
-  grantScope,
   money,
   pendingEnrolments,
   sessionStatus,
   sessionTitle,
-  shortDate,
   spend,
   workstationStatus,
 } from "./model.ts";
 import { PasskeysSection } from "./passkeys.tsx";
 import { href } from "./route.ts";
 import { TerminalsSection } from "./terminals.tsx";
-import { Empty, SectionHead, StatusGlyph, Word } from "./ui.tsx";
+import { Empty, ignoreEnter, SectionHead, StatusGlyph, Word } from "./ui.tsx";
 
 export type Decide = (publicKey: string, decision: "approve" | "reject" | "revoke") => void;
-export type RevokeGrant = (publicKey: string, grant: ApprovalGrant) => void;
 
 function PiVersion({ workstation }: { workstation: ClientWorkstation }) {
   return (
@@ -156,55 +144,9 @@ function WorkstationRows({
   });
 }
 
-// Revoking only hardens, so it takes one click; the row goes once the workstation confirms.
-function GrantRows({ rows, revoke }: { rows: GrantRow[]; revoke: RevokeGrant }) {
-  const [revoking, setRevoking] = useState<ReadonlySet<string>>(new Set());
-  return rows.map((row) => {
-    const { workstation, grant } = row;
-    const key = grantKey(row);
-    const sent = revoking.has(key);
-    const scope = grantScope(grant);
-    const granted = shortDate(grant.grantedAt);
-    return (
-      <div className={workstation.online ? "row" : "row off"} key={key}>
-        <span className="cell c-ws">{workstation.name}</span>
-        <span className="cell c-nm name">
-          <span>{grant.rule.description}</span>
-          <span className="id">{grant.rule.id}</span>
-        </span>
-        <span className="cell c-sc">{scope}</span>
-        <span className="cell c-at">{granted}</span>
-        <span className="cell c-ac">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={sent}
-            aria-label={`Revoke ${grant.rule.description} on ${workstation.name}, ${scope}`}
-            onClick={() => {
-              setRevoking(new Set(revoking).add(key));
-              revoke(workstation.publicKey, grant);
-            }}
-          >
-            {sent ? "Revoking…" : "Revoke"}
-          </button>
-        </span>
-        <span className="cell c-mt sub2">
-          <span className="mono">{workstation.name}</span> · {scope} · {granted}
-        </span>
-      </div>
-    );
-  });
-}
-
-export function SessionRows({
-  sessions,
-  approvals,
-}: {
-  sessions: ClientSession[];
-  approvals: ClientApproval[];
-}) {
+export function SessionRows({ sessions }: { sessions: ClientSession[] }) {
   return sessions.map((session) => {
-    const status = sessionStatus(session, approvals);
+    const status = sessionStatus(session);
     return (
       <a className="row" key={session.sessionId} href={href("live", session.sessionId)}>
         <StatusGlyph status={status} className="c-g" />
@@ -232,17 +174,12 @@ export function SessionRows({
 export function MachinesView({
   workstations,
   sessions,
-  approvals,
   decide,
-  revoke,
 }: {
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
-  approvals: ClientApproval[];
   decide: Decide;
-  revoke: RevokeGrant;
 }) {
-  const grants = grantRows(workstations);
   const known = [...enrolled(workstations), ...pendingEnrolments(workstations)];
   const online = enrolled(workstations).filter((w) => w.online).length;
   const pending = pendingEnrolments(workstations).length;
@@ -277,23 +214,6 @@ export function MachinesView({
             </div>
           )}
         </section>
-        <section className="sec" aria-labelledby="h-wgr">
-          <SectionHead id="h-wgr" title="Grants" count={grants.length} />
-          {grants.length === 0 ? (
-            <Empty>No rule is allowed without asking.</Empty>
-          ) : (
-            <div className="rows tgr">
-              <div className="row row-head" aria-hidden="true">
-                <span className="c-ws">Workstation</span>
-                <span>Rule</span>
-                <span className="c-sc">Scope</span>
-                <span className="c-at">Granted</span>
-                <span className="c-ac" />
-              </div>
-              <GrantRows rows={grants} revoke={revoke} />
-            </div>
-          )}
-        </section>
         <PasskeysSection />
         <TerminalsSection />
         <section className="sec" aria-labelledby="h-wss">
@@ -310,7 +230,7 @@ export function MachinesView({
                 <span className="c-br">Directory</span>
                 <span className="c-co r">Cost</span>
               </div>
-              <SessionRows sessions={sessions} approvals={approvals} />
+              <SessionRows sessions={sessions} />
             </div>
           )}
         </section>

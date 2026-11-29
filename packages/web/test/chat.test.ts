@@ -85,53 +85,6 @@ describe("budget", () => {
   });
 });
 
-describe("approvals", () => {
-  const approval = {
-    requestId: "apr-5d21",
-    sessionId: "s-1",
-    tool: "bash",
-    command: "git push origin main",
-    cwd: "/repo",
-    rule: { id: "push-protected-branch", description: "push to a protected branch" },
-    sensitive: true,
-    scopes: ["once" as const],
-    commandHash: "a".repeat(64),
-    requestedAt: "2026-11-28T14:06:00.000Z",
-    workstation: "dev-laptop",
-  };
-
-  test("a pending approval shows once, even when the hub resends it", () => {
-    const once = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "approval", approval },
-    });
-    const twice = chatReducer(once, { type: "received", output: { type: "approval", approval } });
-    expect(twice.approvals).toEqual([approval]);
-  });
-
-  test("a resolved approval leaves the list and is noted in the conversation", () => {
-    const pending = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "approval", approval },
-    });
-    const resolved = chatReducer(pending, {
-      type: "received",
-      output: { type: "approval.resolved", requestId: "apr-5d21", outcome: "denied" },
-    });
-    expect(resolved.approvals).toEqual([]);
-    expect(resolved.entries).toEqual([{ kind: "notice", text: "Approval apr-5d21 denied." }]);
-    expect(resolved.resolved).toEqual([{ approval, outcome: "denied" }]);
-  });
-
-  test("a disconnect drops the pending approvals, which the hub resends on reconnect", () => {
-    const pending = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "approval", approval },
-    });
-    expect(chatReducer(pending, { type: "connection", connected: false }).approvals).toEqual([]);
-  });
-});
-
 describe("workstations", () => {
   test("the latest list from the hub replaces the previous one", () => {
     const pending = {
@@ -145,7 +98,6 @@ describe("workstations", () => {
       piMismatch: false,
       outbound: null,
       inbound: null,
-      grants: [],
     };
     const first = chatReducer(initialChat, {
       type: "received",
@@ -243,30 +195,5 @@ describe("waiting requests", () => {
       output: { type: "waiting", requests: [] },
     });
     expect(cleared.waitingRequests).toEqual([]);
-  });
-});
-
-describe("policy changes", () => {
-  test("the hub's list of waiting loosenings replaces the page's", () => {
-    const change = {
-      workstation: "laptop",
-      version: "abc1234",
-      from: "a".repeat(64),
-      to: "b".repeat(64),
-      loosens: [
-        { kind: "loosen" as const, directory: null, text: "A push to `master` no longer asks." },
-      ],
-      hardened: [],
-    };
-    const listed = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "policies", changes: [change] },
-    });
-    expect(listed.policies).toEqual([change]);
-    const cleared = chatReducer(listed, {
-      type: "received",
-      output: { type: "policies", changes: [] },
-    });
-    expect(cleared.policies).toEqual([]);
   });
 });

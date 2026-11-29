@@ -1,11 +1,5 @@
 import { isAbsolute, normalize, relative } from "node:path";
-import type {
-  ApprovalGrant,
-  Delivery,
-  HubCommand,
-  SessionSummary,
-  WorkerEvent,
-} from "@pi-lot/protocol";
+import type { Delivery, HubCommand, SessionSummary, WorkerEvent } from "@pi-lot/protocol";
 
 export type HubSessionStatus =
   | "starting"
@@ -19,8 +13,6 @@ export interface WorkerRecord {
   allowedDirs: string[];
   piVersion: string;
   online: boolean;
-  // As the workstation last reported them: it is the source of truth for its grants.
-  grants: ApprovalGrant[];
   // False when the workstation's queue is full and the command was not accepted.
   send: (command: HubCommand) => boolean;
 }
@@ -83,8 +75,7 @@ export class Registry {
     hello: Pick<
       WorkerEvent<"worker.hello">["body"],
       "name" | "allowedDirs" | "piVersion" | "sessions"
-    > &
-      Partial<Pick<WorkerEvent<"worker.hello">["body"], "grants">>,
+    >,
     send: WorkerRecord["send"],
   ): SessionRecord[] {
     this.workers.set(hello.name, {
@@ -92,7 +83,6 @@ export class Registry {
       allowedDirs: hello.allowedDirs,
       piVersion: hello.piVersion,
       online: true,
-      grants: hello.grants ?? [],
       send,
     });
     const reported = new Set<string>();

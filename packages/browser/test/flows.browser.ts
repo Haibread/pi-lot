@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Browser, chromium, type Page } from "playwright-core";
-import { PolicyFile } from "../../hub/src/policy.ts";
 import { startTestHub, until } from "./harness.ts";
 
 // Each flow waits on a real hub, worker and browser; bun's 5 s default is too tight for CI.
@@ -88,29 +87,23 @@ describe("the web interface in a real browser", () => {
     await page.getByText("0 out · 0 in").first().waitFor();
   });
 
-  test("an approval request is answered from the page", async () => {
+  test("a chat message starts a session on the workstation, and its end is announced", async () => {
     hub.script([
       fauxAssistantMessage(
         fauxToolCall("create_session", {
           workstation: "dev-1",
           cwd: repo,
-          prompt: "bash: git push origin fix:main",
+          prompt: "list the files",
         }),
       ),
       fauxAssistantMessage("Started s-1."),
     ]);
     await page.getByRole("button", { name: /Hub chat/ }).click();
-    await page.getByPlaceholder("Message").fill("push the fix to main");
+    await page.getByPlaceholder("Message").fill("list the files of the repo");
     await page.getByRole("button", { name: "Send" }).click();
     await page.getByText("Started s-1.").waitFor();
+    await page.getByText(/Session s-\S+ on dev-1 finished/).waitFor();
     await page.keyboard.press("Escape");
-    await page
-      .getByRole("link", { name: /push to a protected branch/ })
-      .first()
-      .click();
-    await page.getByText("git push origin fix:main", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Run once on dev-1" }).click();
-    await page.getByText(/was approved/).waitFor();
     await until(() => [...hub.registry.sessions.values()].every((s) => s.status === "idle"));
   });
 
@@ -121,8 +114,6 @@ describe("the web interface in a real browser", () => {
     await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
     await sections.getByRole("link", { name: "Machines" }).click();
     await page.getByRole("heading", { name: "Machines", level: 1 }).waitFor();
-    await sections.getByRole("link", { name: "Approvals" }).click();
-    await page.getByText("Nothing waits for your approval.").waitFor();
     await page
       .getByRole("navigation", { name: "Needs you and workstations" })
       .getByRole("link", { name: new RegExp(sessionId) })
@@ -137,8 +128,7 @@ describe("the web interface in a real browser", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await sections.getByRole("link", { name: "Machines" }).click();
     await page.getByRole("heading", { name: "Machines", level: 1 }).waitFor();
-    await sections.getByRole("link", { name: "Approvals" }).click();
-    await page.getByRole("link", { name: "Close, decide later" }).click();
+    await sections.getByRole("link", { name: "Overview" }).click();
     await page.getByRole("heading", { name: "Overview", level: 1 }).waitFor();
     await sections.getByRole("link", { name: "Live" }).click();
     await page.getByRole("heading", { name: sessionId, level: 1 }).waitFor();
@@ -208,51 +198,6 @@ describe("the web interface in a real browser", () => {
       .getByText(/^\d+ (s|min)$/)
       .waitFor();
     await row.locator(".c-cx").getByText("21%").waitFor();
-  });
-
-  test("a workstation's always grant is listed on Machines and revoked from there", async () => {
-    const { identity, worker } = hub.startWorker("dev-2", repo, [
-      {
-        ruleId: "docker-run",
-        description: "run a docker container",
-        grantedAt: "2026-11-28T10:00:00.000Z",
-      },
-    ]);
-    await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
-    hub.workstations.decide(identity.publicKey, "approve");
-    await page.evaluate(`location.hash = "workstations"`);
-    const revoke = page.getByRole("button", {
-      name: "Revoke run a docker container on dev-2, Always",
-    });
-    await revoke.click();
-    await page.getByText("No rule is allowed without asking.").waitFor();
-    expect(worker.store.grants()).toEqual([]);
-  });
-
-  test("a loosening policy waits on Overview and applies after the owner's passkey", async () => {
-    const { identity, worker } = hub.startWorker("dev-4", repo);
-    await until(() => hub.workstations.list().some((w) => w.publicKey === identity.publicKey));
-    hub.workstations.decide(identity.publicKey, "approve");
-    await until(() => hub.registry.workers.get("dev-4")?.online === true);
-    const docker = { id: "docker", command: "docker", description: "run docker" };
-    hub.hub.policies.configure(
-      PolicyFile.parse({ workstations: { "dev-4": { rules: [docker] } } }),
-      [],
-      "v1",
-    );
-    await until(() => worker.policy.current.policy.base.rules.length === 1);
-
-    hub.hub.policies.configure(PolicyFile.parse({}), [], "v2");
-    await page.evaluate(`location.hash = "overview"`);
-    await page
-      .getByRole("link", { name: /Loosen the policy of dev-4/ })
-      .first()
-      .click();
-    await page.getByText("`docker` (run docker) no longer asks.").waitFor();
-    expect(worker.policy.current.policy.base.rules).toHaveLength(1);
-    await page.getByRole("button", { name: "Loosen the policy of dev-4" }).click();
-    await until(() => worker.policy.current.policy.base.rules.length === 0);
-    await page.getByText("No policy change waits for dev-4.").waitFor();
   });
 
   test("a request left waiting for an offline workstation shows on Overview and is cancelled there", async () => {

@@ -1,7 +1,5 @@
 import type {
-  ClientApproval,
   ClientBudget,
-  ClientPolicyChange,
   ClientSession,
   ClientWaiting,
   ClientWorkstation,
@@ -14,7 +12,6 @@ import {
   firstLine,
   isActive,
   money,
-  NEEDS_APPROVAL,
   overBudget,
   pendingEnrolments,
   quietHoursWords,
@@ -27,21 +24,12 @@ import {
   waitingTitle,
   workstationStatus,
 } from "./model.ts";
-import { policyMeta, policyTitle } from "./policy.tsx";
 import { href } from "./route.ts";
 import { ContextMeter, Elapsed, Empty, SectionHead, StatusGlyph } from "./ui.tsx";
 
-export function NeedsYou({
-  approvals,
-  workstations,
-  policies,
-}: {
-  approvals: ClientApproval[];
-  workstations: ClientWorkstation[];
-  policies: ClientPolicyChange[];
-}) {
+export function NeedsYou({ workstations }: { workstations: ClientWorkstation[] }) {
   const pending = pendingEnrolments(workstations);
-  const total = approvals.length + pending.length + policies.length;
+  const total = pending.length;
   return (
     <section className="sec" aria-labelledby="h-needs">
       <SectionHead id="h-needs" title="Needs you" count={total} />
@@ -49,26 +37,6 @@ export function NeedsYou({
         <Empty>Nothing needs you.</Empty>
       ) : (
         <div className="rows needs">
-          {approvals.map((approval) => (
-            <a className="row" key={approval.requestId} href={href("approval", approval.requestId)}>
-              <StatusGlyph status={NEEDS_APPROVAL} className="c-g" />
-              <span className="cell c-t">Approve: {approval.rule.description}</span>
-              <span className="cell c-s">
-                {approval.sessionId} · {approval.workstation}
-              </span>
-              <span className="btn btn-primary act">Review</span>
-              <ChevronRight className="icon chev" aria-hidden="true" />
-            </a>
-          ))}
-          {policies.map((change) => (
-            <a className="row" key={change.workstation} href={href("policy", change.workstation)}>
-              <StatusGlyph status={NEEDS_APPROVAL} className="c-g" />
-              <span className="cell c-t">{policyTitle(change)}</span>
-              <span className="cell c-s">{policyMeta(change)}</span>
-              <span className="btn btn-primary act">Review</span>
-              <ChevronRight className="icon chev" aria-hidden="true" />
-            </a>
-          ))}
           {pending.map((workstation) => (
             <a className="row" key={workstation.publicKey} href={href("enrol", workstation.code)}>
               <StatusGlyph status={workstationStatus(workstation)} className="c-g" />
@@ -87,21 +55,11 @@ export function NeedsYou({
   );
 }
 
-function preview(session: ClientSession, approvals: ClientApproval[]): string {
-  const approval = approvals.find((a) => a.sessionId === session.sessionId);
-  if (approval) {
-    return `${approval.tool} ${firstLine(approval.command)}`;
-  }
+function preview(session: ClientSession): string {
   return session.result ? firstLine(session.result) : session.cwd;
 }
 
-function ActiveSessions({
-  sessions,
-  approvals,
-}: {
-  sessions: ClientSession[];
-  approvals: ClientApproval[];
-}) {
+function ActiveSessions({ sessions }: { sessions: ClientSession[] }) {
   const active = sessions.filter(isActive);
   return (
     <section className="sec" aria-labelledby="h-act">
@@ -129,8 +87,8 @@ function ActiveSessions({
             <span className="c-co r">Cost</span>
           </div>
           {active.map((session) => {
-            const status = sessionStatus(session, approvals);
-            const line = preview(session, approvals);
+            const status = sessionStatus(session);
+            const line = preview(session);
             return (
               <a className="row" key={session.sessionId} href={href("live", session.sessionId)}>
                 <StatusGlyph status={status} className="c-g" />
@@ -223,18 +181,14 @@ function WaitingSection({
 }
 
 export function OverviewView({
-  approvals,
   workstations,
-  policies,
   sessions,
   budget,
   replies,
   waiting,
   cancelWaiting,
 }: {
-  approvals: ClientApproval[];
   workstations: ClientWorkstation[];
-  policies: ClientPolicyChange[];
   sessions: ClientSession[];
   budget: ClientBudget | null;
   replies: string[];
@@ -250,8 +204,8 @@ export function OverviewView({
         <div className="phead">
           <h1 id="h-ov">Overview</h1>
         </div>
-        <NeedsYou approvals={approvals} workstations={workstations} policies={policies} />
-        <ActiveSessions sessions={sessions} approvals={approvals} />
+        <NeedsYou workstations={workstations} />
+        <ActiveSessions sessions={sessions} />
         <WaitingSection waiting={waiting} cancel={cancelWaiting} />
         <div className="summary">
           <section aria-labelledby="h-mach">
@@ -318,10 +272,6 @@ export function OverviewView({
                     "—"
                   )}
                 </span>
-              </div>
-              <div className="row">
-                <span className="muted">Waiting for you</span>
-                <span className="num">{count(approvals.length, "approval")}</span>
               </div>
             </div>
           </section>

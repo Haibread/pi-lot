@@ -143,7 +143,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           piMismatch: piVersion !== null && !samePiVersion(piVersion, PI_VERSION),
           outbound: w.status === "approved" ? link.queue(w.publicKey).size() : null,
           inbound: w.status === "approved" ? (inboundQueued.get(w.publicKey) ?? null) : null,
-          grants: w.status === "approved" ? (hub.registry.workers.get(w.name)?.grants ?? []) : [],
         };
       }),
   });
@@ -185,14 +184,11 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       { ...hello, name },
       reliableSender(name, hello.publicKey),
     );
-    hub.syncApprovals(name, hello.approvals);
     control(socket, { type: "hub.welcome", body: { name, lastReceived: queue.lastReceived() } });
     const resend = queue.unacknowledged();
     for (const envelope of resend) {
       socket.send(envelope);
     }
-    // After the welcome, so an update it pushes goes out behind what was already queued.
-    hub.policies.reported(name, hello.policy);
     for (const session of lost) {
       hub.announce(`Session ${session.sessionId} on ${name} is lost: ${name} no longer has it.`);
     }
@@ -605,20 +601,7 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             sendClient(socket, { type: "error", text: "Unreadable message." });
             return;
           }
-          if (input.data.type === "approval.answer") {
-            const { type: _type, ...answer } = input.data;
-            hub.answerApproval(conversation, answer);
-          } else if (input.data.type === "approval.revoke") {
-            const { publicKey, ruleId, sessionId } = input.data;
-            const workstation = workstations
-              .list()
-              .find((w) => w.publicKey === publicKey && w.status === "approved");
-            if (workstation) {
-              hub.revokeGrant(conversation, workstation.name, { ruleId, sessionId });
-            } else {
-              conversation.send({ type: "error", text: "No such workstation." });
-            }
-          } else if (input.data.type === "workstation.decide") {
+          if (input.data.type === "workstation.decide") {
             const result = workstations.decide(input.data.publicKey, input.data.decision);
             if (!result.ok) {
               conversation.send({ type: "error", text: result.error });
@@ -633,17 +616,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             }
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
-          } else if (input.data.type === "policy.approve") {
-            // A loosening spends a passkey assertion made for it.
-            if (auth.takeConfirmation(data.session)) {
-              const { workstation, from, to } = input.data;
-              hub.approvePolicy(conversation, workstation, { workstation, from, to });
-            } else {
-              conversation.send({
-                type: "error",
-                text: "Confirm with your passkey to loosen a workstation's policy.",
-              });
-            }
           } else if (input.data.type === "waiting.cancel") {
             hub.cancelWaiting(conversation, input.data.id);
           } else {
@@ -719,9 +691,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
         if (queue.isNew(parsed.seq)) {
           hub.workerEvent(data.name, event);
           queue.markReceived(parsed.seq);
-          if (event.type === "approval.grants") {
-            announceWorkstations();
-          }
         }
         control(socket, { type: "link.ack", body: { seq: parsed.seq } });
       },

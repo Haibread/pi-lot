@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ACTIVITY_MAX_EVENTS, Changes, ContextUse, SessionTurn, StreamEvent } from "./activity.ts";
 import { BranchName } from "./names.ts";
-import { AppliedPolicy, PolicyApproval, PolicyChange, WorkstationPolicy } from "./policy.ts";
 
 export { BranchName };
 
@@ -23,58 +22,6 @@ export const WorkstationName = z
 
 export const Delivery = z.enum(["steer", "followUp"]);
 export type Delivery = z.infer<typeof Delivery>;
-
-export const ApprovalScope = z.enum(["once", "session", "always"]);
-export type ApprovalScope = z.infer<typeof ApprovalScope>;
-
-export const ApprovalDecision = z.enum(["approve", "deny"]);
-export type ApprovalDecision = z.infer<typeof ApprovalDecision>;
-
-// `superseded`: a new policy changed the request's rule, and the call was judged again.
-export const ApprovalOutcome = z.enum([
-  "approved",
-  "denied",
-  "cancelled",
-  "interrupted",
-  "superseded",
-]);
-export type ApprovalOutcome = z.infer<typeof ApprovalOutcome>;
-
-export const ApprovalRequest = z.object({
-  requestId: z.string().min(1),
-  sessionId: z.string().min(1),
-  tool: z.string().min(1),
-  command: z.string(),
-  cwd: z.string().min(1),
-  rule: z.object({ id: z.string().min(1), description: z.string().min(1) }),
-  sensitive: z.boolean(),
-  scopes: z.array(ApprovalScope).min(1),
-  commandHash: z.string().regex(/^[0-9a-f]{64}$/),
-  requestedAt: z.iso.datetime(),
-});
-export type ApprovalRequest = z.infer<typeof ApprovalRequest>;
-
-export const ApprovalAnswer = z.object({
-  requestId: z.string().min(1),
-  commandHash: z.string().regex(/^[0-9a-f]{64}$/),
-  decision: ApprovalDecision,
-  scope: ApprovalScope,
-});
-export type ApprovalAnswer = z.infer<typeof ApprovalAnswer>;
-
-// A rule the user let a workstation skip: for one session, or always (sessionId null).
-export const ApprovalGrant = z.object({
-  rule: z.object({ id: z.string().min(1), description: z.string().min(1) }),
-  sessionId: z.string().min(1).nullable(),
-  grantedAt: z.iso.datetime(),
-});
-export type ApprovalGrant = z.infer<typeof ApprovalGrant>;
-
-export const ApprovalRevoke = z.object({
-  ruleId: z.string().min(1),
-  sessionId: z.string().min(1).nullable(),
-});
-export type ApprovalRevoke = z.infer<typeof ApprovalRevoke>;
 
 export const HubCommands = {
   "hub.challenge": z.object({
@@ -106,15 +53,6 @@ export const HubCommands = {
   "session.abort": z.object({
     sessionId: z.string().min(1),
   }),
-  "approval.answer": ApprovalAnswer,
-  "approval.revoke": ApprovalRevoke,
-  // A loosening carries the owner's approval of that exact change; without it the workstation
-  // refuses the update.
-  "policy.update": z.object({
-    policy: WorkstationPolicy,
-    version: z.string().min(1).nullable(),
-    approval: PolicyApproval.nullable(),
-  }),
 } as const;
 
 export const WorkerEvents = {
@@ -125,9 +63,6 @@ export const WorkerEvents = {
     allowedDirs: z.array(z.string().min(1)),
     piVersion: z.string().min(1),
     sessions: z.array(SessionSummary),
-    approvals: z.array(ApprovalRequest),
-    grants: z.array(ApprovalGrant),
-    policy: AppliedPolicy,
     lastReceived: z.number().int().nonnegative(),
   }),
   "link.ack": z.object({
@@ -162,26 +97,6 @@ export const WorkerEvents = {
     changes: Changes.optional(),
     context: ContextUse.optional(),
     turn: SessionTurn.optional(),
-  }),
-  "approval.requested": ApprovalRequest,
-  "approval.resolved": z.object({
-    requestId: z.string().min(1),
-    sessionId: z.string().min(1),
-    outcome: ApprovalOutcome,
-  }),
-  // Every grant the workstation holds, sent whenever one is added or removed.
-  "approval.grants": z.object({
-    grants: z.array(ApprovalGrant),
-  }),
-  "policy.applied": AppliedPolicy,
-  // The update was not applied; the workstation keeps `current`. `changes` are what loosens,
-  // as the workstation found it with its directories resolved.
-  "policy.refused": z.object({
-    version: z.string().min(1).nullable(),
-    to: z.string().regex(/^[0-9a-f]{64}$/),
-    reason: z.string().min(1),
-    changes: z.array(PolicyChange),
-    current: AppliedPolicy,
   }),
 } as const;
 
