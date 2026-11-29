@@ -203,3 +203,37 @@ describe("loadHubConfig, voice", () => {
     expect(JSON.stringify(result)).not.toContain(key);
   });
 });
+
+describe("loadHubConfig, provider extensions", () => {
+  test("loads none by default and leaves Claude Code's configuration alone", () => {
+    expect(loadHubConfig([], env)).toMatchObject({
+      kind: "config",
+      config: { providerExtensions: [], claudeConfigDir: null },
+    });
+  });
+
+  test("takes repeated flags, or a comma-separated variable, as absolute paths", () => {
+    expect(
+      loadHubConfig(["--provider-extension", "/opt/a", "--provider-extension", "b"], {
+        ...env,
+        PI_LOT_PROVIDER_EXTENSIONS: "/opt/ignored",
+      }),
+    ).toMatchObject({
+      kind: "config",
+      config: { providerExtensions: ["/opt/a", `${process.cwd()}/b`] },
+    });
+    expect(
+      loadHubConfig([], { ...env, PI_LOT_PROVIDER_EXTENSIONS: "/opt/a, /opt/b," }),
+    ).toMatchObject({ kind: "config", config: { providerExtensions: ["/opt/a", "/opt/b"] } });
+  });
+
+  test("gives Claude Code a configuration directory of its own in the state directory, whatever CLAUDE_CONFIG_DIR says", () => {
+    const argv = ["--provider-extension", "/opt/a", "--state-dir", "/srv/pi-lot"];
+    for (const claudeConfigDir of [undefined, "/home/owner/.claude"]) {
+      expect(loadHubConfig(argv, { ...env, CLAUDE_CONFIG_DIR: claudeConfigDir })).toMatchObject({
+        kind: "config",
+        config: { claudeConfigDir: "/srv/pi-lot/claude-code" },
+      });
+    }
+  });
+});

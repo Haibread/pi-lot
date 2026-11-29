@@ -76,6 +76,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_SPEECH_MODEL`        | `--speech-model`        | no             | `voxtral-mini-tts-3-0`    | Mistral model that speaks the replies to them                                                                            |
 | `PI_LOT_SPEECH_VOICE`        | `--speech-voice`        | no             | `fr_marie_neutral`        | Mistral voice of those replies                                                                                           |
 | `PI_LOT_DEV_NO_AUTH`         | `--dev-no-auth`         | no             | off                       | For development: no passkey and no terminal token, see [Without authentication](#without-authentication)                 |
+| `PI_LOT_PROVIDER_EXTENSIONS` | `--provider-extension`  | no             | —                         | Comma-separated Pi extensions the hub takes model providers from, and nothing else; repeat the flag for several          |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -112,6 +113,40 @@ The web interface asks for a passkey. A browser only offers passkeys on `localho
 - `/terminal` still refuses a request that carries an `Origin`, as a browser's does.
 - Nothing uses a passkey: registering, signing in, signing out and creating a terminal token are refused or absent.
 - Workstations pair as usual: each waits until it is approved in the web interface.
+
+#### A Claude subscription, through pi-claude-bridge
+
+The hub's model can come from a Pi extension that registers a provider, such as [pi-claude-bridge](https://github.com/elidickinson/pi-claude-bridge), which runs Claude Code as a Pi provider on a Claude subscription. The hub takes the extension's providers and nothing else: it refuses to start when the extension registers a tool, a command, a flag, a shortcut, a renderer or an MCP server, and it never connects the extension's event handlers. The extension's code still runs in the hub's process, with the hub's rights: load only an extension you trust as you would a dependency.
+
+The hub's model then has no tool besides the hub's three because pi-claude-bridge 0.13.0 starts Claude Code with no built-in tool. With an extension loaded, the hub also:
+
+- points `CLAUDE_CONFIG_DIR` at `claude-code` in its state directory, whatever the environment says, so the Claude Code it starts reads none of `~/.claude`: no settings, hooks, plugins, MCP servers or `CLAUDE.md`;
+- writes that directory's `settings.json` at every start, with every hook turned off and a deny rule for each built-in tool name Claude Code 2.1.321 publishes, and a few it leaves out; Claude Code says that list is not complete, so the rules do not cover every tool a later Claude Code may add;
+- leaves `PI_LOT_DISCORD_TOKEN` and `PI_LOT_MISTRAL_API_KEY` out of the environment Claude Code inherits.
+
+1. Install the version of the extension the hub is checked against. `pi update` may replace it; the hub logs the version it loads, and a warning when it is not 0.13.0:
+
+```sh
+pi install npm:pi-claude-bridge@0.13.0
+```
+
+2. Sign Claude Code in once in `claude-code` in the hub's state directory (`--state-dir`, `PI_LOT_STATE_DIR`), with `/login`, then quit it. With the default state directory:
+
+```sh
+CLAUDE_CONFIG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pi-lot/claude-code" claude
+```
+
+Or set `CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`, in the hub's environment instead. An `ANTHROPIC_API_KEY` in the hub's environment comes before both: Claude Code then bills the API, not the subscription.
+
+3. Start the hub on one of the bridge's models:
+
+```sh
+bun packages/hub/src/main.ts --model claude-bridge/claude-sonnet-5-5 --provider-extension ~/.pi/agent/npm/node_modules/pi-claude-bridge
+```
+
+The bridge reads its settings from `~/.pi/agent/claude-bridge.json`, the same file as the `pi` you run by hand. By default it puts Claude Code's own `claude_code` system prompt in front of the hub's; `"provider": { "systemPromptPreset": false }` there turns that off, for both.
+
+The hub's conversation reaches the disk: Claude Code writes its transcripts under `claude-code/projects/` in the state directory, and the hub removes those of earlier starts when it starts; the bridge keeps a state file per session under `~/.pi/agent/claude-bridge/sessions/`, with Claude Code's session id, message hashes and the directory, which the hub does not remove.
 
 #### Behind a reverse proxy
 
