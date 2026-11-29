@@ -214,7 +214,7 @@ export class Auth {
   }
 
   // Spends the session's passkey confirmation, when it is under a minute old: an action that
-  // asks for it, a policy loosening, needs an assertion of its own, never one left over.
+  // asks for it, a terminal token, needs an assertion of its own, never one left over.
   takeConfirmation(sessionId: string): boolean {
     const until = this.#confirmed.get(sessionId);
     this.#confirmed.delete(sessionId);

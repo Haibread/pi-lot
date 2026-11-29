@@ -13,8 +13,8 @@ A single, always-on entry point for [Pi](https://github.com/earendil-works/pi) t
 pi-lot is a hub you talk to from any channel. It answers simple requests itself and hands the rest to `pi --mode rpc` sessions on your workstations, then reports the result back where you asked.
 
 - **One hub, many workstations.** Each workstation runs a small worker service that opens an outbound connection to the hub: no VPN, no open port on the workstation.
-- **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages, and it never answers an approval.
-- **Sessions work in worktrees, and risky commands wait for you.** A session that can write gets a git worktree of its own, never your checkout; a push to a protected branch waits until you approve it in the web interface or on Discord.
+- **The hub's LLM only routes.** It has no tool that reads files, runs commands or fetches pages.
+- **Sessions work in worktrees.** A session that can write gets a git worktree of its own, never your checkout. Nothing asks before a session runs a command: it can do whatever the worker's user can.
 - **Plain Pi.** The hub embeds the Pi SDK; workstations run the `pi` binary they already have.
 
 pi-lot serves one user per instance. It is not a multi-user service.
@@ -86,7 +86,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_ALLOWED_DIRS`     | `--allowed-dirs`  | yes      | —                                  | Comma-separated directories sessions may run in                         |
 | `PI_LOT_WORKER_NAME`      | `--name`          | no       | the hostname                       | Name the workstation announces                                          |
 | `PI_LOT_PI_BIN`           | `--pi-bin`        | no       | `pi`                               | Pi binary to launch                                                     |
-| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`     | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its key, database and `pi` wrapper          |
+| `PI_LOT_WORKER_STATE_DIR` | `--state-dir`     | no       | `$XDG_STATE_HOME/pi-lot-worker`    | Where the workstation keeps its key and database                        |
 | `PI_LOT_DRAIN_TIMEOUT`    | `--drain-timeout` | no       | `120`                              | On SIGTERM, seconds running turns get to finish before the worker stops |
 | `PI_LOT_WORKTREE_DIR`     | `--worktree-dir`  | no       | `$XDG_CACHE_HOME/pi-lot/worktrees` | Where sessions get their git worktrees                                  |
 | `PI_LOT_LOG_LEVEL`        | `--log-level`     | no       | `info`                             | Same as the hub                                                         |
@@ -150,7 +150,7 @@ quietHours:
 | `sessions.total`          | Most sessions starting or running at once, over all workstations                                        |
 | `quietHours`              | `from` and `to`, `HH:MM`, 24-hour; the window may cross midnight                                        |
 
-The hub adds up what sessions cost per local day. Past the budget, or when the session limits are reached, `create_session` is refused by the hub's code with the reason, which the hub relays; a session waiting for a message does not count against the limits, and messages to sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end; approvals are never held, so an approval request still reaches you at night. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
+The hub adds up what sessions cost per local day. Past the budget, or when the session limits are reached, `create_session` is refused by the hub's code with the reason, which the hub relays; a session waiting for a message does not count against the limits, and messages to sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
 
 **Offline workstations**
 
@@ -161,9 +161,9 @@ waiting:
 
 A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**; they survive a hub restart. `/reload` reads this key again.
 
-`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml`, the rules and `policy.yaml` again: an invalid file is reported and the previous configuration stays.
+`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
 
-The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes, both rule files and `policy.yaml` by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `policy.yaml`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor, filter or signing program the repository configures: its commits are unsigned. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
+The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes and both rule files by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor, filter or signing program the repository configures: its commits are unsigned. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
 
 The hub never writes `RULES.md`, and adds a rule only when you accept it. When you ask for a lasting rule, it proposes the text, at most 400 characters, which you get word for word with an id:
 
@@ -174,35 +174,6 @@ Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
 ```
 
 `/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
-
-**Workstation policy** (`policy.yaml`)
-
-`policy.yaml`, in the memory directory, says which commands of a session wait for your approval. Without it, every workstation asks before a push to `main` or `master`, once at a time. Each scope adjusts the one above it: the built-in policy, then `base`, then the workstation's entry, then the entry of the project (declared in `hub.yaml`) whose directory the session was asked to run in. `push` fields replace the wider scope's; `rules` merge by id, a rule with an id already there replacing it.
-
-```yaml
-base:
-  push:
-    branches: [main, master] # a push to one of these asks
-    sensitive: true # offers Once only, never For this session or Always
-  rules:
-    - id: docker
-      command: docker # the words a shell command must hold in order
-      description: run docker
-workstations:
-  laptop:
-    push:
-      branches: [main, master, release]
-projects:
-  infra:
-    rules:
-      - id: terraform-apply
-        command: terraform apply
-        sensitive: true
-```
-
-A rule's `description` defaults to its command and `sensitive` to `false`. A command matches a shell segment that holds its first word as a program name or path, followed by its other words: `docker` matches `sudo docker run`, and `terraform apply` does not match `terraform -chdir=x apply`.
-
-The hub pushes the policy to each workstation when it connects and after each `/reload`, versioned by the commit of `policy.yaml`. A change that only hardens applies at once. A change that loosens (a branch no longer protected, a rule removed, narrowed or no longer sensitive) waits under **Needs you**: its sheet lists what loosens and what the same change already applied, and **Loosen the policy of <workstation>** applies it after your passkey, asked again for each loosening. Until then, the workstation keeps its policy; to drop the change, edit `policy.yaml` again. A workstation compares policies with its own directories resolved through their symbolic links, and refuses a loosening that does not carry your approval of that change; you get a notice, and the change then waits under **Needs you**. A worker whose stored policy cannot be read does not start: delete the `policy` row of its `worker.db` to start it from the built-in policy, which the hub then hardens again. Changing a rule's command or sensitivity, or removing it, ends the grants given for it.
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
 
@@ -235,11 +206,9 @@ Open <http://localhost:8484>, sign in, open **Chat** and ask something about a r
 
 Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
-A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`; its pushes to that branch go through. When it tries to push to a protected branch (`main` or `master` unless `policy.yaml` says otherwise) or runs a command a rule of `policy.yaml` names, the command waits under **Needs you**, and **Approvals** shows it in full, with the workstation, the directory and the rule it matched: **Run once** lets it through, **Deny** or Esc blocks it, and Enter never approves. The same buttons appear on Discord when you last wrote from there.
+A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`. Nothing asks for your approval before a session runs a command: it can push to any branch, delete files and read whatever the worker's user can, inside and outside its worktree. `--allowed-dirs` only bounds the directories a session starts in. Point it at repositories you can afford a session to damage, and protect the branches that matter on the forge (a GitHub ruleset, for instance).
 
-A rule that is not sensitive also offers **For this session** and **Always**. **Machines** lists these grants per workstation, with the rule, the scope and when it was given; **Revoke** takes one back at once, or when the workstation reconnects if it is offline. Always grants survive a worker restart; session grants end with their session.
-
-**Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the four sections are tabs at the bottom.
+**Overview** shows what needs you, the active sessions with their turn's elapsed time, context use and cost; **Live** follows one session, with its tool calls and messages as they happen, the files it changed with their line counts, how long its turn has run and how much of its context it uses, and sends it a message, delivered as **Steer** (after its current tool calls) or **Follow-up** (when it settles), or aborts it. On a phone the three sections are tabs at the bottom.
 
 ### Discord
 
@@ -260,7 +229,7 @@ read -rs PI_LOT_DISCORD_TOKEN && export PI_LOT_DISCORD_TOKEN
 bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5 --discord-owner-id <your user id>
 ```
 
-Write to the bot in a direct message: it answers there. To use a server channel too, list its id (**Copy Channel ID**) in `PI_LOT_DISCORD_CHANNEL_IDS`; replies and approvals show to everyone who can read that channel. The bot ignores everyone else, and you in any other channel, without a reply. A session you start from a server channel gets a thread there: its notices and result appear in it, and what you write in the thread goes to that session directly, also after the hub restarts (a direct message holds no threads, so sessions started there have none). Other notices and approvals go to the channel you last wrote in; an approval raised while you were elsewhere shows when you next write there. An approval shows the command with a button per answer; a command too long for a Discord message is answered in the web interface.
+Write to the bot in a direct message: it answers there. To use a server channel too, list its id (**Copy Channel ID**) in `PI_LOT_DISCORD_CHANNEL_IDS`; replies show to everyone who can read that channel. The bot ignores everyone else, and you in any other channel, without a reply. A session you start from a server channel gets a thread there: its notices and result appear in it, and what you write in the thread goes to that session directly, also after the hub restarts (a direct message holds no threads, so sessions started there have none). Other notices go to the channel you last wrote in.
 
 If Discord cannot be reached when the hub starts, the hub keeps running and retries with a growing delay; the web interface shows a notice while Discord is down.
 
@@ -278,7 +247,7 @@ Mistral receives the audio of your voice messages and the text of the replies it
 
 ### Terminal
 
-At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot answer approvals, enrol workstations, or change passkeys, terminal tokens, grants or the policy.
+At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot enrol workstations, or change passkeys or terminal tokens.
 
 1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once, and is bound to that passkey: removing the passkey revokes it.
 2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
@@ -301,7 +270,7 @@ PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts li
 PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts follow <session>
 ```
 
-`follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. An approval shows as a line pointing to the web interface or Discord. Session output is printed with its control characters as codes, under a `│` margin.
+`follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. Session output is printed with its control characters as codes, under a `│` margin.
 
 **Machines → Terminals** lists each token with when it was created and last used, and whether its terminal is connected. **Revoke…** disconnects it at once and refuses the token from then on; create a new one to connect again. The client does not reconnect after the hub restarts: run it again.
 

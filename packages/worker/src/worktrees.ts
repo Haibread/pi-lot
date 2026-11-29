@@ -77,11 +77,6 @@ export async function repoRoot(cwd: string): Promise<string | null> {
   return result.ok ? result.stdout : null;
 }
 
-export async function currentBranch(cwd: string): Promise<string | null> {
-  const result = await git(cwd, ["branch", "--show-current"]);
-  return result.ok && result.stdout.length > 0 ? result.stdout : null;
-}
-
 export interface Worktree {
   path: string;
   cwd: string;

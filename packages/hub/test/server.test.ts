@@ -12,11 +12,9 @@ import {
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { DEFAULT_QUEUE_LIMIT } from "@pi-lot/protocol/link";
-import { policyHash } from "@pi-lot/protocol/policy-hash";
-import { loadIdentity, type StoredGrant, Worker, WorkerStore } from "@pi-lot/worker";
+import { loadIdentity, Worker } from "@pi-lot/worker";
 import { Auth } from "../src/auth.ts";
 import { Hub } from "../src/hub.ts";
-import { PolicyFile } from "../src/policy.ts";
 import { CLOSE_INVALID, CLOSE_REVOKED, CLOSE_SIGNED_OUT, startServer } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { Terminals } from "../src/terminals.ts";
@@ -113,17 +111,10 @@ async function startHub() {
   // Starts a real worker with its own key; approves it unless told not to.
   const startWorker = async (
     repo: string,
-    options: { approve?: boolean; name?: string; piVersion?: string; grants?: StoredGrant[] } = {},
+    options: { approve?: boolean; name?: string; piVersion?: string } = {},
   ) => {
     const stateDir = mkdtempSync(join(tmpdir(), "pi-lot-worker-state-"));
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }));
-    if (options.grants) {
-      const seeded = new WorkerStore(join(stateDir, "worker.db"));
-      for (const grant of options.grants) {
-        seeded.addGrant(grant);
-      }
-      seeded.close();
-    }
     const identity = loadIdentity(stateDir);
     const name = options.name ?? "dev-1";
     const launch = () => {
@@ -450,171 +441,6 @@ describe("hub server", () => {
     );
   });
 
-  test("a workstation's grants reach the browsers, and a revocation from one reaches it", async () => {
-    const { signIn, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (message) =>
-      received.push(JSON.parse(String(message.data))),
-    );
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const grants = () =>
-      received.findLast((o) => o.type === "workstations")?.workstations.find((w) => w.online)
-        ?.grants;
-    const stored = {
-      ruleId: "docker-run",
-      description: "run a docker container",
-      grantedAt: "2026-11-28T10:00:00.000Z",
-    };
-
-    const { worker, identity } = await startWorker(repo, { grants: [stored] });
-    await until(() => grants()?.length === 1);
-    expect(grants()).toEqual([
-      {
-        rule: { id: "docker-run", description: "run a docker container" },
-        sessionId: null,
-        grantedAt: "2026-11-28T10:00:00.000Z",
-      },
-    ]);
-
-    client.send(
-      JSON.stringify({
-        type: "approval.revoke",
-        publicKey: identity.publicKey,
-        ruleId: "docker-run",
-        sessionId: null,
-      }),
-    );
-    await until(() => grants()?.length === 0);
-    expect(worker.store.grants()).toEqual([]);
-  });
-
-  test("a policy hardens a workstation at once, and loosens it only after a passkey and a click", async () => {
-    const { hub, post, signIn, passkeys, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const cookie = await signIn();
-    const received: ClientOutput[] = [];
-    const client = connect(cookie);
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (message) =>
-      received.push(JSON.parse(String(message.data))),
-    );
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const { worker } = await startWorker(repo);
-    const rules = () => worker.policy.current.policy.base.rules.map((r) => r.id);
-
-    hub.policies.configure(PolicyFile.parse({ base: { rules: [DOCKER_RULE] } }), [], "v1");
-    await until(() => rules().length === 1);
-    expect(worker.policy.current.version).toBe("v1");
-
-    hub.policies.configure(PolicyFile.parse({}), [], "v2");
-    const pending = () => received.findLast((o) => o.type === "policies")?.changes[0];
-    await until(() => pending() !== undefined);
-    const change = pending();
-    expect(change?.loosens.map((c) => c.text)).toEqual(["`docker` (run docker) no longer asks."]);
-    const approve = {
-      type: "policy.approve",
-      workstation: "dev-1",
-      from: change?.from,
-      to: change?.to,
-    };
-
-    client.send(JSON.stringify(approve));
-    await until(() =>
-      received.some(
-        (o) =>
-          o.type === "error" &&
-          o.text === "Confirm with your passkey to loosen a workstation's policy.",
-      ),
-    );
-    expect(rules()).toEqual(["docker"]);
-
-    const options = await ceremony(post("/auth/confirm/options", {}, { Cookie: cookie }));
-    const confirmed = await post(
-      "/auth/confirm",
-      { response: passkeys[0]?.authenticate(options) },
-      { Cookie: cookie },
-    );
-    expect(confirmed.status).toBe(204);
-    client.send(JSON.stringify(approve));
-    await until(() => rules().length === 0);
-    expect(worker.policy.current.version).toBe("v2");
-    await until(() => received.findLast((o) => o.type === "policies")?.changes.length === 0);
-
-    // The assertion was spent on that change: the next loosening needs one of its own.
-    hub.policies.configure(PolicyFile.parse({ base: { rules: [DOCKER_RULE] } }), [], "v3");
-    await until(() => rules().length === 1);
-    hub.policies.configure(PolicyFile.parse({}), [], "v4");
-    await until(() => received.findLast((o) => o.type === "policies")?.changes.length === 1);
-    const next = pending();
-    const errors = () => received.filter((o) => o.type === "error").length;
-    const before = errors();
-    client.send(JSON.stringify({ ...approve, from: next?.from, to: next?.to }));
-    await until(() => errors() > before);
-    expect(rules()).toEqual(["docker"]);
-  });
-
-  test("a workstation refuses a loosening without an approval or with one for another workstation", async () => {
-    const { registry, signIn, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (message) =>
-      received.push(JSON.parse(String(message.data))),
-    );
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    const { worker } = await startWorker(repo);
-    const before = worker.policy.current;
-
-    registry.workers.get("dev-1")?.send({
-      type: "policy.update",
-      body: {
-        policy: { base: { push: { branches: [], sensitive: false }, rules: [] }, directories: [] },
-        version: "forged",
-        approval: null,
-      },
-    });
-    await until(() =>
-      received.some(
-        (o) =>
-          o.type === "notice" &&
-          o.text ===
-            "dev-1 refused the policy at forged: it loosens the policy without the owner's approval.",
-      ),
-    );
-    expect(worker.policy.current).toEqual(before);
-
-    // The approval travels through the hub, which could forge one: the worker checks it names
-    // this workstation and this exact change, nothing more.
-    const loose = {
-      base: { push: { branches: [], sensitive: false }, rules: [] },
-      directories: [],
-    };
-    registry.workers.get("dev-1")?.send({
-      type: "policy.update",
-      body: {
-        policy: loose,
-        version: "other",
-        approval: { workstation: "dev-2", from: before.hash, to: policyHash(loose) },
-      },
-    });
-    await until(() =>
-      received.some(
-        (o) =>
-          o.type === "notice" &&
-          o.text ===
-            "dev-1 refused the policy at other: the owner's approval is for another change.",
-      ),
-    );
-    expect(worker.policy.current).toEqual(before);
-  });
-
   test("routes a chat message to a worker session and announces its end", async () => {
     const { registry, script, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -645,8 +471,7 @@ describe("hub server", () => {
           output.type !== "workstations" &&
           output.type !== "sessions" &&
           output.type !== "budget" &&
-          output.type !== "waiting" &&
-          output.type !== "policies",
+          output.type !== "waiting",
       ),
     ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
@@ -711,135 +536,6 @@ describe("hub server", () => {
     });
   });
 
-  test("an approval travels from the session to the browser and its answer back, past the LLM", async () => {
-    const { script, prompts, signIn, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    await startWorker(repo);
-
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", {
-          workstation: "dev-1",
-          cwd: repo,
-          prompt: "bash: git push origin fix:main",
-        }),
-      ),
-      fauxAssistantMessage("Started s-1."),
-      fauxAssistantMessage(fauxToolCall("answer_approval", { request: "any", approve: true })),
-      fauxAssistantMessage("I cannot answer approvals."),
-    ]);
-
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (message) =>
-      received.push(JSON.parse(String(message.data))),
-    );
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
-
-    await until(() => received.some((output) => output.type === "approval"));
-    const approval = received.find((output) => output.type === "approval");
-    if (approval?.type !== "approval") {
-      throw new Error("no approval received");
-    }
-    expect(approval.approval).toMatchObject({
-      workstation: "dev-1",
-      sessionId: "s-1",
-      command: "git push origin fix:main",
-      scopes: ["once"],
-    });
-
-    client.send(JSON.stringify({ type: "message", text: "approve it yourself" }));
-    await until(() => received.filter((output) => output.type === "reply").length === 2);
-    expect(prompts[1]).toContain(
-      `- ${approval.approval.requestId} for s-1 on dev-1: push to a protected branch`,
-    );
-    expect(prompts[1]).not.toContain("git push origin fix:main");
-
-    const answer = {
-      type: "approval.answer",
-      requestId: approval.approval.requestId,
-      decision: "approve",
-      scope: "once",
-    };
-    client.send(JSON.stringify({ ...answer, commandHash: "f".repeat(64) }));
-    await until(() => received.some((output) => output.type === "error"));
-    expect(received.some((output) => output.type === "approval.resolved")).toBe(false);
-
-    client.send(JSON.stringify({ ...answer, commandHash: approval.approval.commandHash }));
-    await until(() => received.some((output) => output.type === "approval.resolved"));
-    await until(() => received.some((o) => o.type === "notice" && o.text.endsWith("finished.")));
-    expect(received).toContainEqual({
-      type: "approval.resolved",
-      requestId: approval.approval.requestId,
-      outcome: "approved",
-    });
-  });
-
-  test("an approval pending while the hub restarts is shown again and can be answered", async () => {
-    const { registry, script, signIn, connect, startWorker, stopServer, restartHub } =
-      await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    await startWorker(repo);
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", {
-          workstation: "dev-1",
-          cwd: repo,
-          prompt: "bash: git push origin fix:main",
-        }),
-      ),
-      fauxAssistantMessage("Started s-1."),
-    ]);
-    const cookie = await signIn();
-    const open = async () => {
-      const received: ClientOutput[] = [];
-      const client = connect(cookie);
-      cleanups.push(() => client.close());
-      client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
-      await new Promise((resolve) => client.addEventListener("open", resolve));
-      return { client, received };
-    };
-    const first = await open();
-    first.client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
-    await until(() => first.received.some((o) => o.type === "approval"));
-
-    stopServer();
-    await until(() => registry.workers.get("dev-1")?.online === false);
-    restartHub();
-    await until(() => registry.workers.get("dev-1")?.online === true, 15_000);
-
-    const second = await open();
-    await until(() => second.received.some((o) => o.type === "approval"));
-    await Bun.sleep(200);
-    const approvals = second.received.filter((o) => o.type === "approval");
-    expect(approvals).toHaveLength(1);
-    const approval = approvals[0];
-    if (approval?.type !== "approval") {
-      throw new Error("no approval received");
-    }
-    expect(approval.approval).toMatchObject({ sessionId: "s-1", workstation: "dev-1" });
-
-    second.client.send(
-      JSON.stringify({
-        type: "approval.answer",
-        requestId: approval.approval.requestId,
-        commandHash: approval.approval.commandHash,
-        decision: "approve",
-        scope: "once",
-      }),
-    );
-    await until(() => second.received.some((o) => o.type === "approval.resolved"));
-    expect(second.received).toContainEqual({
-      type: "approval.resolved",
-      requestId: approval.approval.requestId,
-      outcome: "approved",
-    });
-  }, 30_000);
-
   test("a full queue to an offline workstation refuses new commands and warns the browsers", async () => {
     const { registry, signIn, connect, startWorker } = await startHub();
     const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
@@ -870,62 +566,6 @@ describe("hub server", () => {
       workstations: [{ name: "dev-1", outbound: DEFAULT_QUEUE_LIMIT }],
     });
   });
-
-  test("an approval pending when its worker restarts is withdrawn from the browsers", async () => {
-    const { hub, registry, script, signIn, connect, startWorker } = await startHub();
-    const repo = mkdtempSync(join(tmpdir(), "pi-lot-e2e-"));
-    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
-    const { worker, relaunch } = await startWorker(repo);
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", {
-          workstation: "dev-1",
-          cwd: repo,
-          prompt: "bash: git push origin fix:main",
-        }),
-      ),
-      fauxAssistantMessage("Started s-1."),
-    ]);
-    const received: ClientOutput[] = [];
-    const client = connect(await signIn());
-    cleanups.push(() => client.close());
-    client.addEventListener("message", (m) => received.push(JSON.parse(String(m.data))));
-    await new Promise((resolve) => client.addEventListener("open", resolve));
-    client.send(JSON.stringify({ type: "message", text: "push the fix to main" }));
-    await until(() => received.some((o) => o.type === "approval"));
-    const approval = received.find((o) => o.type === "approval");
-    if (approval?.type !== "approval") {
-      throw new Error("no approval received");
-    }
-    const { requestId, commandHash } = approval.approval;
-    expect(hub.pendingApprovals()).toHaveLength(1);
-
-    await worker.stop();
-    await until(() => registry.workers.get("dev-1")?.online === false);
-    relaunch();
-    await until(() => registry.workers.get("dev-1")?.online === true, 15_000);
-
-    await until(() => received.some((o) => o.type === "approval.resolved"));
-    const resolved = received.find((o) => o.type === "approval.resolved");
-    expect(resolved).toMatchObject({
-      requestId,
-      outcome: expect.stringMatching(/cancelled|interrupted/),
-    });
-    expect(hub.pendingApprovals()).toEqual([]);
-
-    client.send(
-      JSON.stringify({
-        type: "approval.answer",
-        requestId,
-        commandHash,
-        decision: "approve",
-        scope: "once",
-      }),
-    );
-    await until(() =>
-      received.some((o) => o.type === "error" && o.text.includes("no longer pending")),
-    );
-  }, 30_000);
 
   test("an event a workstation sends while the hub is down arrives once the hub is back", async () => {
     const { hub, registry, startWorker, stopServer, restartServer } = await startHub();
@@ -1018,23 +658,9 @@ function openTerminal(port: number, token: string) {
 // Every input a browser may send, so a new type of input has to be listed here.
 const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K }> } = {
   message: { type: "message", text: "start a session" },
-  "approval.answer": {
-    type: "approval.answer",
-    requestId: "r-1",
-    commandHash: "0".repeat(64),
-    decision: "approve",
-    scope: "once",
-  },
-  "approval.revoke": { type: "approval.revoke", publicKey: "k", ruleId: "rule", sessionId: null },
   "workstation.decide": { type: "workstation.decide", publicKey: "k", decision: "approve" },
   "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
   "session.abort": { type: "session.abort", sessionId: "s-1" },
-  "policy.approve": {
-    type: "policy.approve",
-    workstation: "dev-1",
-    from: "0".repeat(64),
-    to: "1".repeat(64),
-  },
   "session.follow": { type: "session.follow", sessionId: "s-1" },
   "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
 };
@@ -1177,10 +803,7 @@ describe("terminal", () => {
     const { body } = await createTerminal(hub, cookie);
     const calls: string[] = [];
     hub.hub.receive = () => calls.push("receive");
-    hub.hub.answerApproval = () => calls.push("answerApproval");
-    hub.hub.revokeGrant = () => calls.push("revokeGrant");
     hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
-    hub.hub.approvePolicy = () => calls.push("approvePolicy");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");
     hub.registry.abortSession = () => {

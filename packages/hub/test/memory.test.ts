@@ -124,20 +124,6 @@ describe("notes", () => {
     expect(await memory.readNote(null)).toBe("keep\n");
   });
 
-  test("versions policy.yaml by the owner's commits, and knows no version for an edit not yet recorded", async () => {
-    const dir = tempDir();
-    const memory = await Memory.open(dir);
-    expect(await memory.version("policy.yaml")).toBeNull();
-    writeFileSync(join(dir, "policy.yaml"), "base: {}\n");
-    expect(await memory.version("policy.yaml")).toBeNull();
-    await memory.recordOwnerChanges();
-    const commit = git(dir, "rev-parse", "--short", "HEAD");
-    expect(await memory.version("policy.yaml")).toBe(commit);
-    expect(git(dir, "show", "--name-only", "--format=", "HEAD")).toBe("policy.yaml");
-    await memory.writeNote(null, "a note");
-    expect(await memory.version("policy.yaml")).toBe(commit);
-  });
-
   test("refuses a project name that is not one", async () => {
     const memory = await Memory.open(tempDir());
     await expect(memory.writeNote("../escape", "x")).rejects.toThrow("invalid project name");

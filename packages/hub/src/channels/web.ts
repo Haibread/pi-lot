@@ -1,7 +1,7 @@
 import type { ClientOutput } from "@pi-lot/protocol";
 import { type Capabilities, type Conversation, fitReply, type Output } from "../channel.ts";
 
-// The web page draws approvals in a sheet of its own; replies are plain text.
+// Replies are plain text.
 export const WEB_CAPABILITIES: Capabilities = {
   buttons: false,
   files: false,

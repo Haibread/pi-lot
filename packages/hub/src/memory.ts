@@ -6,7 +6,6 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { log } from "./log.ts";
-import { POLICY_FILE } from "./policy.ts";
 import { ACCEPTED_RULES_FILE, type Project, ProjectName } from "./settings.ts";
 import { escapeMarkup, fit, untrusted } from "./untrusted.ts";
 
@@ -116,7 +115,7 @@ export class Memory {
     this.rulesFile = join(dir, "RULES.md");
     this.acceptedFile = join(dir, ACCEPTED_RULES_FILE);
     this.#timeoutMs = timeoutMs;
-    this.#owned = ["RULES.md", ACCEPTED_RULES_FILE, POLICY_FILE, "notes"];
+    this.#owned = ["RULES.md", ACCEPTED_RULES_FILE, "notes"];
     const config = configFile === undefined ? null : relative(dir, configFile);
     if (config !== null && config !== "" && !config.startsWith("..") && !isAbsolute(config)) {
       this.#owned.push(config);
@@ -252,28 +251,11 @@ export class Memory {
     return commit;
   }
 
-  // The owner's own edits to RULES.md, the accepted rules, policy.yaml, the notes and hub.yaml
+  // The owner's own edits to RULES.md, the accepted rules, the notes and hub.yaml
   // (when it lives here) become a commit before the hub reads them or writes over them. Nothing else
   // in the directory is.
   recordOwnerChanges(): Promise<string | null> {
     return this.#exclusive(() => this.#recordOwnerChanges());
-  }
-
-  // The commit that last changed one of the owner's files, when the file matches it; null when
-  // it was never committed, differs from its last commit, or git cannot tell.
-  version(path: string): Promise<string | null> {
-    return this.#exclusive(async () => {
-      try {
-        if ((await this.#changed([path])).length > 0) {
-          return null;
-        }
-        const commit = (await this.#git(["log", "-1", "--format=%h", "--", path])).trim();
-        return commit === "" ? null : commit;
-      } catch (error) {
-        log.warning("memory.version.unknown", { path, error });
-        return null;
-      }
-    });
   }
 
   #notePath(project: string | null): string {

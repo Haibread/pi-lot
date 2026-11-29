@@ -3,12 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkerEvent } from "@pi-lot/protocol";
-import { Approvals } from "../src/approvals.ts";
-import { WorkerPolicy } from "../src/policy-state.ts";
 import { isWithin, READ_ONLY_TOOLS, Sessions } from "../src/sessions.ts";
 import { WorkerStore } from "../src/store.ts";
-import { EXTENSION_PATH } from "../src/worker.ts";
-import { currentBranch } from "../src/worktrees.ts";
 
 const FAKE_PI = join(import.meta.dir, "fixtures", "fake-pi.ts");
 const GIT_ENV = {
@@ -17,6 +13,10 @@ const GIT_ENV = {
   GIT_COMMITTER_NAME: "test",
   GIT_COMMITTER_EMAIL: "test@example.invalid",
 };
+
+function currentBranch(cwd: string): string {
+  return Bun.spawnSync(["git", "branch", "--show-current"], { cwd }).stdout.toString().trim();
+}
 
 let root: string;
 let allowed: string;
@@ -53,25 +53,15 @@ function harness(store = new WorkerStore(":memory:")) {
     events.push(event);
     notify();
   };
-  const approvals = new Approvals({
-    policy: new WorkerPolicy({ name: "dev-1" }),
-    currentBranch,
-    emit,
-  });
-  approvals.start();
   const sessions = new Sessions({
     piBin: FAKE_PI,
     allowedDirs: [allowed],
     worktreeRoot: join(root, "worktrees"),
-    extensionPath: EXTENSION_PATH,
-    binDir: join(root, "bin"),
-    approvals,
     store,
     emit,
   });
   cleanups.push(async () => {
     await sessions.stopAll();
-    await approvals.stop();
   });
   const waitFor = <T extends WorkerEvent["type"]>(type: T) =>
     new Promise<WorkerEvent<T>>((resolve) => {
@@ -84,7 +74,7 @@ function harness(store = new WorkerStore(":memory:")) {
       notify = check;
       check();
     });
-  return { sessions, approvals, events, waitFor };
+  return { sessions, events, waitFor };
 }
 
 describe("isWithin", () => {
@@ -97,7 +87,7 @@ describe("isWithin", () => {
 });
 
 describe("Sessions", () => {
-  test("runs a read-only session in place, with the read tools and the gate", async () => {
+  test("runs a read-only session in place, with the read tools and no project-local files", async () => {
     const { sessions, events, waitFor } = harness();
     await sessions.create({ sessionId: "s1", cwd: repo, prompt: "hello", readOnly: true });
     const finished = await waitFor("session.finished");
@@ -106,9 +96,7 @@ describe("Sessions", () => {
     expect(excerpt).toContain("echo: hello");
     expect(excerpt).toContain(`(cwd ${repo},`);
     expect(excerpt).toContain(`--tools ${READ_ONLY_TOOLS.join(",")}`);
-    expect(excerpt).toContain(`-e ${EXTENSION_PATH} --no-approve`);
-    expect(excerpt).toContain("gate set");
-    expect(excerpt).toContain(`pi ${join(root, "bin", "pi")})`);
+    expect(excerpt).toContain("--no-approve");
     expect(sessions.list()).toEqual([{ sessionId: "s1", cwd: repo, status: "idle" }]);
   });
 
@@ -118,8 +106,8 @@ describe("Sessions", () => {
     const started = await waitFor("session.started");
     const worktree = join(root, "worktrees", "repo", "s2");
     expect(started.body.cwd).toBe(worktree);
-    expect(await currentBranch(worktree)).toBe("pi-lot/s2");
-    expect(await currentBranch(repo)).toBe("main");
+    expect(currentBranch(worktree)).toBe("pi-lot/s2");
+    expect(currentBranch(repo)).toBe("main");
     const { excerpt } = (await waitFor("session.finished")).body;
     expect(excerpt).not.toContain("--tools");
   });
@@ -182,51 +170,6 @@ describe("Sessions", () => {
     expect(error.body.message).toBe(
       `could not create a worktree for ${repo}: base branch nope not found`,
     );
-  });
-
-  test("holds a push to main until the user approves it", async () => {
-    const { sessions, approvals, waitFor } = harness();
-    await sessions.create({
-      sessionId: "s3",
-      cwd: repo,
-      prompt: "bash: git push origin HEAD:main",
-    });
-    const requested = await waitFor("approval.requested");
-    expect(requested.body).toMatchObject({
-      sessionId: "s3",
-      tool: "bash",
-      command: "git push origin HEAD:main",
-      rule: { id: "push-protected-branch" },
-      sensitive: true,
-      scopes: ["once"],
-    });
-    approvals.answer({
-      requestId: requested.body.requestId,
-      commandHash: requested.body.commandHash,
-      decision: "approve",
-      scope: "once",
-    });
-    expect((await waitFor("session.finished")).body.excerpt).toBe("ran it");
-    expect((await waitFor("approval.resolved")).body.outcome).toBe("approved");
-  });
-
-  test("a denied push is blocked with the reason", async () => {
-    const { sessions, approvals, waitFor } = harness();
-    await sessions.create({ sessionId: "s4", cwd: repo, prompt: "bash: git push origin main" });
-    const { requestId, commandHash } = (await waitFor("approval.requested")).body;
-    approvals.answer({ requestId, commandHash, decision: "deny", scope: "once" });
-    expect((await waitFor("session.finished")).body.excerpt).toBe(
-      "blocked: The user denied this command.",
-    );
-  });
-
-  test("aborting the session cancels the approval it waits for", async () => {
-    const { sessions, waitFor } = harness();
-    await sessions.create({ sessionId: "s5", cwd: repo, prompt: "bash: git push origin main" });
-    await waitFor("approval.requested");
-    await sessions.abort({ sessionId: "s5" });
-    expect((await waitFor("approval.resolved")).body.outcome).toBe("cancelled");
-    expect((await waitFor("session.finished")).body.excerpt).toStartWith("blocked:");
   });
 
   test("refuses a directory outside the allowed ones", async () => {
@@ -296,7 +239,6 @@ describe("Sessions across a worker restart", () => {
       readOnly: true,
       status: "running",
       baseCommit: null,
-      dir: repo,
     });
     const { events, sessions } = harness(store);
     expect(events).toEqual([

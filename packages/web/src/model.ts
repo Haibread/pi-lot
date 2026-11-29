@@ -1,7 +1,5 @@
 import type {
-  ApprovalGrant,
   Changes,
-  ClientApproval,
   ClientBudget,
   ClientSession,
   ClientWaiting,
@@ -10,7 +8,7 @@ import type {
 } from "@pi-lot/protocol";
 
 // Each status has a shape of its own; colour only reinforces it.
-export type Glyph = "run" | "approval" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
+export type Glyph = "run" | "idle" | "exit" | "lost" | "on" | "off" | "pending";
 export type Tone = "amber" | "red" | null;
 
 export interface StatusView {
@@ -36,13 +34,6 @@ export function isActive(session: ClientSession): boolean {
   return !ENDED.has(session.status);
 }
 
-export const NEEDS_APPROVAL: StatusView = {
-  glyph: "approval",
-  word: "Needs approval",
-  tone: "amber",
-  pulse: false,
-};
-
 export function waitingStatus(request: ClientWaiting): StatusView {
   return request.held === null
     ? { glyph: "idle", word: "Waiting", tone: null, pulse: false }
@@ -53,10 +44,7 @@ export function waitingTitle(request: ClientWaiting): string {
   return request.label ?? firstLine(request.prompt);
 }
 
-export function sessionStatus(session: ClientSession, approvals: ClientApproval[]): StatusView {
-  if (approvals.some((a) => a.sessionId === session.sessionId)) {
-    return NEEDS_APPROVAL;
-  }
+export function sessionStatus(session: ClientSession): StatusView {
   return SESSION_STATUS[session.status];
 }
 
@@ -79,30 +67,6 @@ export function enrolled(workstations: ClientWorkstation[]): ClientWorkstation[]
 
 export function pendingEnrolments(workstations: ClientWorkstation[]): ClientWorkstation[] {
   return workstations.filter((w) => w.status === "pending");
-}
-
-export interface GrantRow {
-  workstation: ClientWorkstation;
-  grant: ApprovalGrant;
-}
-
-export function grantRows(workstations: ClientWorkstation[]): GrantRow[] {
-  return enrolled(workstations)
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .flatMap((workstation) =>
-      workstation.grants
-        .toSorted((a, b) => a.grantedAt.localeCompare(b.grantedAt))
-        .map((grant) => ({ workstation, grant })),
-    );
-}
-
-// A grant given again after a revocation is a new row, not the one still marked as revoking.
-export function grantKey({ workstation, grant }: GrantRow): string {
-  return [workstation.publicKey, grant.rule.id, grant.sessionId ?? "", grant.grantedAt].join(" ");
-}
-
-export function grantScope(grant: ApprovalGrant): string {
-  return grant.sessionId === null ? "Always" : `Session ${grant.sessionId}`;
 }
 
 export function spend(sessions: ClientSession[]): number {

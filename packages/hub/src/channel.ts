@@ -2,12 +2,8 @@
 // translates both ways and holds no logic of its own: the hub never knows which channel
 // it is talking to beyond the capabilities the conversation declares.
 import type {
-  ApprovalAnswer,
-  ApprovalOutcome,
   ClientActivity,
-  ClientApproval,
   ClientBudget,
-  ClientPolicyChange,
   ClientSession,
   ClientWaiting,
   Delivery,
@@ -19,8 +15,7 @@ export interface Capabilities {
   files: boolean;
   markdown: boolean;
   maxLength: number;
-  // A live conversation shows the hub's state as it changes: it receives the session list
-  // and every pending approval, wherever the owner last wrote from.
+  // A live conversation shows the hub's state as it changes: it receives the session list.
   live: boolean;
 }
 
@@ -64,12 +59,9 @@ export type Output =
   | { type: "notice"; text: string }
   | { type: "queued"; position: number }
   | { type: "error"; text: string }
-  | { type: "approval"; approval: ClientApproval }
-  | { type: "approval.resolved"; requestId: string; outcome: ApprovalOutcome }
   | { type: "sessions"; sessions: ClientSession[] }
   | { type: "budget"; budget: ClientBudget }
   | { type: "waiting"; requests: ClientWaiting[] }
-  | { type: "policies"; changes: ClientPolicyChange[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 // A session just started on behalf of a conversation, as an adapter that can give it a
@@ -110,7 +102,6 @@ export interface ChannelHub {
   // Gives a session that already runs its place back, after a restart. False when the hub
   // knows no such session, or it has ended: its place is no longer needed.
   resumeSession: (sessionId: string, place: Conversation) => boolean;
-  answerApproval: (conversation: Conversation, answer: ApprovalAnswer) => void;
   // For a live conversation: the session whose activity it shows, or null for none.
   follow: (conversation: Conversation, sessionId: string | null) => void;
 }
@@ -150,28 +141,4 @@ export function fitReply(reply: Reply, capabilities: Capabilities): Reply {
     ...(choices.length > 0 ? { choices } : {}),
     ...(files.length > 0 ? { files } : {}),
   };
-}
-
-export interface ApprovalChoice {
-  label: string;
-  decision: ApprovalAnswer["decision"];
-  scope: ApprovalAnswer["scope"];
-}
-
-// The answers an approval offers, as the web interface shows them: deny first, then the
-// scopes its rule allows.
-export function approvalChoices(approval: ClientApproval): ApprovalChoice[] {
-  const labels: Record<ApprovalAnswer["scope"], string> = {
-    once: `Run once on ${approval.workstation}`,
-    session: "Allow for this session",
-    always: `Always allow on ${approval.workstation}`,
-  };
-  return [
-    { label: "Deny", decision: "deny", scope: "once" },
-    ...approval.scopes.map((scope) => ({
-      label: labels[scope],
-      decision: "approve" as const,
-      scope,
-    })),
-  ];
 }

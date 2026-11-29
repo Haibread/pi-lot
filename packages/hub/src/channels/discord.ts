@@ -1,8 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ApprovalAnswer, ApprovalOutcome, ClientApproval } from "@pi-lot/protocol";
 import {
   type Attachment,
-  approvalChoices,
   type Capabilities,
   type ChannelHub,
   type Conversation,
@@ -21,10 +19,9 @@ export const DISCORD_CAPABILITIES: Capabilities = {
   live: false,
 };
 
-// Discord's own limits: five rows of five buttons, 80 characters a label, 100 an id.
+// Discord's own limits: five rows of five buttons, 80 characters a label.
 const MAX_BUTTONS = 25;
 const MAX_LABEL = 80;
-const MAX_CUSTOM_ID = 100;
 
 export interface DiscordButton {
   id: string;
@@ -72,57 +69,8 @@ export interface DiscordGateway {
   }) => Promise<void>;
   stop: () => Promise<void>;
   send: (channelId: string, message: DiscordOutgoing) => Promise<string>;
-  edit: (channelId: string, messageId: string, message: DiscordOutgoing) => Promise<void>;
   // Starts a thread in a server channel and returns its id.
   createThread: (channelId: string, name: string) => Promise<string>;
-}
-
-interface ShownApproval {
-  channelId: string;
-  content: string;
-  messageId: Promise<string | null>;
-}
-
-const OUTCOMES: Record<ApprovalOutcome, string> = {
-  approved: "Approved",
-  denied: "Denied",
-  cancelled: "Cancelled",
-  interrupted: "Interrupted",
-  superseded: "Asked again",
-};
-
-const outcomeLine = (outcome: ApprovalOutcome) => `\n**${OUTCOMES[outcome]}**`;
-
-// The edit that shows the outcome appends a line: an approval message keeps room for it.
-const OUTCOME_ROOM = Math.max(
-  ...Object.keys(OUTCOMES).map((outcome) => outcomeLine(outcome as ApprovalOutcome).length),
-);
-
-// Button ids carry the command hash, so a button only ever answers the command it showed.
-const DECISIONS = { approve: "y", deny: "n" } as const;
-const SCOPES = { once: "o", session: "s", always: "a" } as const;
-
-export function approvalButtonId(
-  answer: Pick<ApprovalAnswer, "requestId" | "decision" | "scope" | "commandHash">,
-): string {
-  return `a:${answer.requestId}:${DECISIONS[answer.decision]}${SCOPES[answer.scope]}:${answer.commandHash}`;
-}
-
-function parseApprovalButtonId(customId: string): ApprovalAnswer | null {
-  const match = /^a:(.+):([yn])([osa]):([0-9a-f]{64})$/.exec(customId);
-  if (!match?.[1] || !match[2] || !match[3] || !match[4]) {
-    return null;
-  }
-  const decision = (Object.keys(DECISIONS) as ApprovalAnswer["decision"][]).find(
-    (key) => DECISIONS[key] === match[2],
-  );
-  const scope = (Object.keys(SCOPES) as ApprovalAnswer["scope"][]).find(
-    (key) => SCOPES[key] === match[3],
-  );
-  if (!decision || !scope) {
-    return null;
-  }
-  return { requestId: match[1], decision, scope, commandHash: match[4] };
 }
 
 // Text that did not come from the hub's own code is shown as written: no formatting, no
@@ -170,44 +118,6 @@ export function replyMessage(output: Extract<Output, { type: "reply" }>): Discor
   };
 }
 
-// An approval is never cut: one that does not fit a Discord message, with room left for its
-// outcome, is answered in the web interface instead.
-export function approvalMessage(approval: ClientApproval): DiscordOutgoing {
-  const header = "**Approval request** · not session output";
-  const where = `${escapeMarkdown(approval.sessionId)} on ${escapeMarkdown(approval.workstation)}, in ${escapeMarkdown(approval.cwd)}`;
-  const rule = escapeMarkdown(approval.rule.description);
-  const content = [
-    header,
-    `${where}, wants to run:`,
-    "```",
-    approval.command,
-    "```",
-    `Rule: ${rule} · request ${escapeMarkdown(approval.requestId)}`,
-  ].join("\n");
-  const buttons = approvalChoices(approval).map(
-    (choice): DiscordButton => ({
-      id: approvalButtonId({
-        requestId: approval.requestId,
-        decision: choice.decision,
-        scope: choice.scope,
-        commandHash: approval.commandHash,
-      }),
-      label: choice.label.slice(0, MAX_LABEL),
-      style: choice.decision === "deny" ? "secondary" : "danger",
-    }),
-  );
-  const fits =
-    content.length + OUTCOME_ROOM <= DISCORD_CAPABILITIES.maxLength &&
-    !approval.command.includes("```") &&
-    buttons.every((button) => button.id.length <= MAX_CUSTOM_ID);
-  if (!fits) {
-    return text(
-      `${header}\n${where}, wants to run a command too long to show here (rule: ${rule}). Answer it in the web interface.`,
-    );
-  }
-  return { content, buttons, files: [] };
-}
-
 const THREAD_NAME_MAX = 100;
 
 function threadName(session: StartedSession): string {
@@ -235,7 +145,6 @@ export class DiscordChannel {
   #ownerId: string;
   #channelIds: ReadonlySet<string>;
   #conversations = new Map<string, Conversation>();
-  #approvals = new Map<string, ShownApproval[]>();
   #order = new Map<string, Promise<unknown>>();
   // The sessions that have a thread of their own, by thread id.
   #sessionThreads = new Map<string, { sessionId: string; conversation: Conversation }>();
@@ -379,12 +288,7 @@ export class DiscordChannel {
       });
       return;
     }
-    const answer = parseApprovalButtonId(click.customId);
-    if (!answer) {
-      log.warning("discord.click.unknown", { customId: click.customId });
-      return;
-    }
-    this.#hub.answerApproval(conversation, answer);
+    log.warning("discord.click.unknown", { customId: click.customId });
   }
 
   // A server channel's conversation gives the sessions it starts a thread each; a direct
@@ -444,49 +348,11 @@ export class DiscordChannel {
       case "queued":
         void this.#post(channelId, text(`Queued, position ${output.position}.`), to);
         break;
-      case "approval": {
-        const message = approvalMessage(output.approval);
-        const shown = this.#approvals.get(output.approval.requestId) ?? [];
-        shown.push({
-          channelId,
-          content: message.content,
-          messageId: this.#post(channelId, message),
-        });
-        this.#approvals.set(output.approval.requestId, shown);
-        break;
-      }
-      case "approval.resolved":
-        this.#resolved(channelId, output.requestId, output.outcome);
-        break;
       case "sessions":
       case "budget":
       case "waiting":
-      case "policies":
       case "activity":
         break;
-    }
-  }
-
-  #resolved(channelId: string, requestId: string, outcome: ApprovalOutcome): void {
-    const shown = this.#approvals.get(requestId) ?? [];
-    const here = shown.filter((message) => message.channelId === channelId);
-    const rest = shown.filter((message) => message.channelId !== channelId);
-    if (rest.length > 0) {
-      this.#approvals.set(requestId, rest);
-    } else {
-      this.#approvals.delete(requestId);
-    }
-    for (const message of here) {
-      this.#inOrder(channelId, async () => {
-        const messageId = await message.messageId;
-        if (messageId) {
-          await this.#gateway.edit(channelId, messageId, {
-            content: `${message.content}${outcomeLine(outcome)}`,
-            buttons: [],
-            files: [],
-          });
-        }
-      });
     }
   }
 

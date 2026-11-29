@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { ApprovalRequest, HubCommand, WorkerEvent } from "@pi-lot/protocol";
+import type { HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import type { Attachment } from "../src/channel.ts";
 import { Memory } from "../src/memory.ts";
@@ -85,22 +85,6 @@ export function sequentialIds(): () => string {
 }
 
 export { Registry };
-
-export function approvalRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
-  return {
-    requestId: "apr-1",
-    sessionId: "s-1",
-    tool: "bash",
-    command: "git push origin fix:main",
-    cwd: "/srv/repos/app",
-    rule: { id: "protected-push", description: "push to a protected branch" },
-    sensitive: true,
-    scopes: ["once"],
-    commandHash: "a".repeat(64),
-    requestedAt: "2026-11-28T12:00:00.000Z",
-    ...overrides,
-  };
-}
 
 // A speech API that answers from memory, and a fetch that serves the audio of any https URL.
 export function fakeVoice(transcript = "what runs on dev-1?") {

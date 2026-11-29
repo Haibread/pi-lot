@@ -21,8 +21,7 @@ The default branch is the only supported version.
 In scope, pi-lot's own code:
 
 - the hub: its channel adapters, its web interface, its WebSocket endpoint for workers, and anything that lets a message or a page lead the hub's LLM to act on a workstation;
-- the worker service: workstation enrolment and authentication, and the path approvals take;
-- the interception extension loaded into workstation sessions.
+- the worker service: workstation enrolment and authentication, and the directories it lets sessions start in.
 
 Out of scope:
 
