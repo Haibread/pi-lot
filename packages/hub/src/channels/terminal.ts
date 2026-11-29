@@ -10,8 +10,7 @@ export const TERMINAL_CAPABILITIES: Capabilities = {
   live: true,
 };
 
-// What a terminal is shown of the hub's output; the conversation, the budget and the waiting
-// requests are the web interface's.
+// What a terminal is shown of the hub's output; the conversation is the web interface's.
 export function toTerminalOutput(output: Output): TerminalOutput | null {
   switch (output.type) {
     case "notice":

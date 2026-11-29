@@ -2,7 +2,6 @@ import type { ClientActivity, ClientSession, Delivery, WorkerEvent } from "@pi-l
 import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
-import type { Budget } from "./budget.ts";
 import type {
   Attachment,
   ChannelHub,
@@ -12,14 +11,9 @@ import type {
   Output,
 } from "./channel.ts";
 import { log } from "./log.ts";
-import type { Memory, MemoryEvent } from "./memory.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
-import { parseDesignation, type Router } from "./routing.ts";
-import type { Settings } from "./settings.ts";
-import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
 import { TRANSCRIBED, type Voice } from "./voice.ts";
-import { type WaitingRequest, type WaitingRequests, waitingTitle } from "./waiting.ts";
 
 interface Turn {
   conversation: Conversation;
@@ -30,10 +24,7 @@ interface Turn {
 
 export const VOICE_OFF = "Voice messages are off: the hub has no speech API key.";
 
-export const RELOAD_COMMAND = "/reload";
-
-// A notice kept for the end of quiet hours, and who it goes to when they end.
-interface HeldNotice {
+interface Notice {
   text: string;
   to: "last" | "live" | "all";
   // A session's notice goes to its own conversation when it has one.
@@ -48,37 +39,12 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-// `/rule accept <id>` or `/rule reject <id>`: the owner's answer to a proposed rule, read by
-// code. The LLM's tool only proposes; nothing else writes RULES.md.
-const RULE_COMMAND = /^\/rule(?:\s+(accept|reject)\s+([0-9a-f]{6}))?\s*$/i;
-
 function unavailableText(channel: string): string {
   return `${channel} is unavailable: replies do not reach it until it reconnects.`;
 }
 
 function sessionName(session: SessionRecord): string {
   return session.label ? `"${session.label}" (${session.sessionId})` : session.sessionId;
-}
-
-function either(workstations: string[]): string {
-  return workstations.join(" or ");
-}
-
-// The rule in full, every line quoted: the owner accepts exactly what this shows.
-export function proposalNotice(id: string, text: string): string {
-  const quoted = text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `The hub proposes a rule (${id}):\n${quoted}\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`;
-}
-
-function memoryNotice(event: MemoryEvent): string {
-  if (event.type === "note") {
-    const name = event.project === null ? "its own note" : `the note on ${event.project}`;
-    return `The hub changed ${name} (commit ${event.commit}).`;
-  }
-  return proposalNotice(event.id, event.text);
 }
 
 export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
@@ -93,13 +59,7 @@ export function queueAlert(name: string, level: QueueLevel, size: number, limit:
 
 export class Hub implements ChannelHub {
   readonly registry: Registry;
-  readonly router: Router;
-  readonly budget: Budget;
-  readonly waiting: WaitingRequests;
   #agent: Agent;
-  #memory: Memory;
-  #configFile: string | undefined;
-  #settings: Settings | null;
   #conversations = new Map<string, Conversation>();
   #lastActive: string | null = null;
   #queue: Turn[] = [];
@@ -111,8 +71,6 @@ export class Hub implements ChannelHub {
   #sessionsTimer: ReturnType<typeof setTimeout> | undefined;
   #sessionsEveryMs: number;
   #unavailable = new Set<string>();
-  #held: HeldNotice[] = [];
-  #quietShown = false;
   #activity = new ActivityLog();
   // The session each live conversation shows, by conversation id.
   #following = new Map<string, string>();
@@ -123,31 +81,17 @@ export class Hub implements ChannelHub {
   #voice: Voice | undefined;
 
   constructor(options: {
-    router: Router;
+    registry: Registry;
     agent: Agent;
-    memory: Memory;
-    configFile?: string;
     sessionsEveryMs?: number;
     voice?: Voice;
-    settings?: Settings;
   }) {
     this.#voice = options.voice;
     this.#sessionsEveryMs = options.sessionsEveryMs ?? SESSIONS_EVERY_MS;
-    options.router.started = (session) => this.#givePlace(this.#turnConversation, session);
-    options.router.queued = (request) => this.#queued(request);
-    this.router = options.router;
-    this.registry = options.router.registry;
-    this.budget = options.router.budget;
-    this.waiting = options.router.waiting;
-    this.waiting.onChange(() => this.#toLive(this.waitingOutput()));
+    this.registry = options.registry;
     this.#agent = options.agent;
-    this.#memory = options.memory;
-    this.#configFile = options.configFile;
-    this.#settings = options.settings ?? null;
-    this.registry.onSpend((delta) => this.budget.record(delta));
-    // Notes and proposals come from a turn the owner started: they show with its reply, quiet
-    // hours or not.
-    this.#memory.onChange((event) => this.#send({ text: memoryNotice(event), to: "last" }));
+    // The agent starts sessions only during a turn: the conversation of that turn gives each a place.
+    this.registry.onCreated((session) => this.#givePlace(this.#turnConversation, session));
     // A worker's hello saves every session it reports: one list per tick, not one per session.
     this.registry.onChange(() => {
       if (this.#sessionsDirty) {
@@ -156,17 +100,9 @@ export class Hub implements ChannelHub {
       this.#sessionsDirty = true;
       queueMicrotask(() => {
         this.#sessionsDirty = false;
-        // A workstation back or a session settled can let a waiting request start.
-        this.checkWaiting();
         this.#toLive(this.sessionsOutput());
-        this.#toLive(this.#budgetOutput());
       });
     });
-  }
-
-  // The settings last loaded, at start-up or by /reload; null without a configuration file.
-  get settings(): Settings | null {
-    return this.#settings;
   }
 
   sessionSummaries(): ClientSession[] {
@@ -190,10 +126,6 @@ export class Hub implements ChannelHub {
     return { type: "sessions", sessions: this.sessionSummaries() };
   }
 
-  waitingOutput(): Output {
-    return { type: "waiting", requests: this.waiting.summaries() };
-  }
-
   #toLive(output: Output): void {
     for (const conversation of this.#conversations.values()) {
       if (conversation.capabilities.live) {
@@ -202,19 +134,12 @@ export class Hub implements ChannelHub {
     }
   }
 
-  #budgetOutput(): Output {
-    this.#quietShown = this.budget.quiet();
-    return { type: "budget", budget: this.budget.status() };
-  }
-
   connect(conversation: Conversation): void {
     this.#conversations.set(conversation.id, conversation);
     if (!conversation.capabilities.live) {
       return;
     }
     conversation.send(this.sessionsOutput());
-    conversation.send(this.waitingOutput());
-    conversation.send(this.#budgetOutput());
     for (const channel of this.#unavailable) {
       conversation.send({ type: "notice", text: unavailableText(channel) });
     }
@@ -231,7 +156,7 @@ export class Hub implements ChannelHub {
       this.#unavailable.add(channel);
     }
     const text = available ? `${channel} is connected again.` : unavailableText(channel);
-    this.#deliver({ text, to: "live" });
+    this.#send({ text, to: "live" });
   }
 
   disconnect(id: string): void {
@@ -333,87 +258,6 @@ export class Hub implements ChannelHub {
     return this.#idle;
   }
 
-  // The request comes from the turn the owner started: its notice is never held.
-  #queued(request: WaitingRequest): void {
-    log.info("waiting.added", { id: request.id, workstations: request.workstations });
-    const back = request.workstations.length === 1 ? "it is" : "one of them is";
-    this.#send({
-      text: `Waiting for ${either(request.workstations)}: ${waitingTitle(request)} starts when ${back} back, or is dropped after ${this.waiting.hours} h.`,
-      to: "last",
-    });
-  }
-
-  // Called on a timer and whenever a workstation or a session changes: drops the requests that
-  // waited too long, and starts the others whose workstation is back, under the limits and the
-  // budget of the moment.
-  checkWaiting(): void {
-    for (const request of this.waiting.expired()) {
-      this.waiting.remove(request.id);
-      log.info("waiting.expired", { id: request.id });
-      this.#pending.push(`Waiting request ${request.id} expired.`);
-      this.#notify(
-        `Dropped the waiting request ${waitingTitle(request)}: ${either(request.workstations)} did not come back within ${this.waiting.hours} h.`,
-      );
-    }
-    for (const request of this.waiting.list()) {
-      const launch = this.router.launch(request);
-      switch (launch.kind) {
-        case "offline":
-          this.waiting.hold(request.id, null);
-          break;
-        case "held":
-          if (this.waiting.hold(request.id, launch.reason)) {
-            log.info("waiting.held", { id: request.id, reason: launch.reason });
-            this.#notify(
-              `${launch.workstation} is back, but ${waitingTitle(request)} does not start yet: ${launch.reason}.`,
-            );
-          }
-          break;
-        case "failed":
-          this.waiting.remove(request.id);
-          log.warning("waiting.failed", { id: request.id, error: launch.error });
-          this.#pending.push(`Waiting request ${request.id} could not start: ${launch.error}.`);
-          this.#notify(
-            `The waiting request ${waitingTitle(request)} could not start: ${launch.error}.`,
-          );
-          break;
-        case "started": {
-          const { session } = launch;
-          this.waiting.remove(request.id);
-          log.info("waiting.started", { id: request.id, sessionId: session.sessionId });
-          const asked =
-            request.conversation === null
-              ? undefined
-              : this.#conversations.get(request.conversation);
-          this.#givePlace(asked, session);
-          this.#pending.push(
-            `Waiting request ${request.id} started as session ${session.sessionId} on ${session.worker}.`,
-          );
-          this.#notify(
-            `${session.worker} is back: started ${sessionName(session)} for the waiting request ${request.id}.`,
-            { sessionId: session.sessionId },
-          );
-          break;
-        }
-      }
-    }
-  }
-
-  // From the owner's browser, past the LLM.
-  cancelWaiting(conversation: Conversation, id: string): void {
-    const request = this.waiting.remove(id);
-    if (!request) {
-      conversation.send({ type: "error", text: `Request ${id} is no longer waiting.` });
-      return;
-    }
-    log.info("waiting.cancelled", { id, channel: conversation.channel });
-    this.#pending.push(`The user cancelled waiting request ${id}.`);
-    conversation.send({
-      type: "notice",
-      text: `Cancelled the waiting request ${waitingTitle(request)}.`,
-    });
-  }
-
   workerEvent(worker: string, event: WorkerEvent): void {
     if (event.type === "session.activity") {
       this.#relayActivity(worker, event.body);
@@ -499,24 +343,14 @@ export class Hub implements ChannelHub {
 
   // A notice to every conversation, for what the owner must see wherever they are looking.
   alert(text: string): void {
-    this.#deliver({ text, to: "all" });
+    this.#send({ text, to: "all" });
   }
 
   #notify(text: string, session?: { sessionId: string; result?: string }): void {
-    this.#deliver({ text, to: "last", ...session });
+    this.#send({ text, to: "last", ...session });
   }
 
-  // During quiet hours a notice waits in memory for their end. A restart drops what waits.
-  #deliver(notice: HeldNotice): void {
-    if (this.budget.quiet()) {
-      this.#held.push(notice);
-      log.info("notice.held", { text: notice.text, held: this.#held.length });
-      return;
-    }
-    this.#send(notice);
-  }
-
-  #send({ text, to, sessionId, result }: HeldNotice): void {
+  #send({ text, to, sessionId, result }: Notice): void {
     const own = sessionId === undefined ? undefined : this.#sessionConversations.get(sessionId);
     if (own) {
       own.send({ type: "notice", text });
@@ -541,36 +375,8 @@ export class Hub implements ChannelHub {
     }
   }
 
-  // Delivers what quiet hours held once they have ended, and tells the live conversations
-  // when they begin or end. Called on a timer and after a reload.
-  releaseNotices(): void {
-    if (this.budget.quiet()) {
-      if (!this.#quietShown) {
-        this.#toLive(this.#budgetOutput());
-      }
-      return;
-    }
-    if (this.#quietShown) {
-      this.#toLive(this.#budgetOutput());
-    }
-    for (const notice of this.#held.splice(0)) {
-      this.#send(notice);
-    }
-  }
-
-  async #compose(text: string): Promise<string> {
-    const budget = this.budget.describe();
-    const notes = await this.#memory.excerpt([...this.router.projects], text);
-    const proposals = this.#memory.proposals();
-    const state = [
-      this.registry.describe(),
-      this.router.describe(),
-      this.waiting.describe(),
-      ...(budget === null ? [] : [budget]),
-      notes.summary,
-      `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
-    ];
-    const parts = [`<state>\n${state.join("\n")}\n</state>`, ...notes.notes];
+  #compose(text: string): string {
+    const parts = [`<state>\n${this.registry.describe()}\n</state>`];
     if (this.#pending.length > 0) {
       parts.push(...this.#pending.splice(0));
     }
@@ -593,15 +399,7 @@ export class Hub implements ChannelHub {
         if (!turn) {
           continue;
         }
-        const text = turn.text.trim();
-        const rule = RULE_COMMAND.exec(text);
-        if (text === RELOAD_COMMAND) {
-          await this.#reload(turn.conversation);
-        } else if (rule) {
-          await this.#answerRule(turn.conversation, rule[1]?.toLowerCase(), rule[2]?.toLowerCase());
-        } else {
-          await this.#turn(turn);
-        }
+        await this.#turn(turn);
       }
     } finally {
       this.#busy = false;
@@ -629,91 +427,6 @@ export class Hub implements ChannelHub {
     return { ...turn, text };
   }
 
-  // Reloading runs in the queue, between turns, so no turn sees half of the old settings.
-  async #reload(conversation: Conversation): Promise<void> {
-    if (this.#configFile === undefined) {
-      conversation.send({ type: "error", text: "This hub has no configuration file to reload." });
-      return;
-    }
-    await this.#memory.recordOwnerChanges().catch((error: unknown) => {
-      log.error("memory.owner_changes.failed", { error });
-    });
-    const result = loadSettings(this.#configFile, this.#memory.dir);
-    if (!result.ok) {
-      log.error("config.reload.failed", { error: result.error });
-      conversation.send({
-        type: "error",
-        text: `Reload failed; the previous configuration stays.\n${result.error}`,
-      });
-      return;
-    }
-    const { projects, limits, waitHours, rules, rulesFile } = result.settings;
-    this.#settings = result.settings;
-    this.waiting.configure(waitHours);
-    this.router.setProjects(projects);
-    this.budget.configure(limits);
-    this.#agent.setRules(rules);
-    log.info("config.reloaded", { projects: projects.length, rulesFile });
-    this.#toLive(this.#budgetOutput());
-    this.releaseNotices();
-    this.checkWaiting();
-    const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
-    conversation.send({
-      type: "notice",
-      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}.`,
-    });
-  }
-
-  async #answerRule(
-    conversation: Conversation,
-    answer: string | undefined,
-    id: string | undefined,
-  ): Promise<void> {
-    if (answer === undefined || id === undefined) {
-      const waiting = this.#memory.proposals();
-      if (waiting.length === 0) {
-        conversation.send({ type: "notice", text: "No rule proposal is waiting." });
-      }
-      for (const proposal of waiting) {
-        conversation.send({ type: "notice", text: proposalNotice(proposal.id, proposal.text) });
-      }
-      return;
-    }
-    if (answer === "reject") {
-      if (!this.#memory.reject(id)) {
-        conversation.send({ type: "error", text: `No rule proposal ${id} is waiting.` });
-        return;
-      }
-      this.#pending.push(`The user rejected rule proposal ${id}.`);
-      conversation.send({ type: "notice", text: `Rejected rule ${id}; the rules are unchanged.` });
-      return;
-    }
-    const result = await this.#memory.accept(id);
-    if (!result.ok) {
-      conversation.send({ type: "error", text: result.error });
-      return;
-    }
-    const commit = result.value === null ? "" : ` (commit ${result.value})`;
-    const rules = loadRules(this.#memory.dir);
-    if (!rules.ok) {
-      log.error("rules.load.failed", { error: rules.error });
-      conversation.send({
-        type: "error",
-        text: `Added rule ${id} to ${ACCEPTED_RULES_FILE}${commit}, but the rules could not be read; the previous ones stay until /reload.\n${rules.error}`,
-      });
-      return;
-    }
-    this.#agent.setRules(rules.value.rules);
-    if (this.#settings !== null) {
-      this.#settings = { ...this.#settings, ...rules.value };
-    }
-    this.#pending.push(`The user accepted rule proposal ${id}: it is now part of your rules.`);
-    conversation.send({
-      type: "notice",
-      text: `Added rule ${id} to ${ACCEPTED_RULES_FILE}${commit}.`,
-    });
-  }
-
   // Undefined when the speech API failed, null when the reply has nothing to say aloud.
   async #speak(reply: string): Promise<OutboundFile | null | undefined> {
     try {
@@ -725,27 +438,10 @@ export class Hub implements ChannelHub {
   }
 
   async #turn(turn: Turn): Promise<void> {
-    const designation = parseDesignation(turn.text);
-    if (designation !== null && !this.registry.knows(designation.workstation)) {
-      turn.conversation.send({
-        type: "error",
-        text: `Unknown workstation @${designation.workstation}.`,
-      });
-      return;
-    }
-    if (designation !== null && designation.text === "") {
-      turn.conversation.send({
-        type: "error",
-        text: `Add a message after @${designation.workstation}.`,
-      });
-      return;
-    }
     const started = performance.now();
-    this.router.designate(designation?.workstation ?? null);
-    this.router.origin = turn.conversation.id;
     this.#turnConversation = turn.conversation;
     try {
-      const reply = await this.#agent.ask(await this.#compose(designation?.text ?? turn.text));
+      const reply = await this.#agent.ask(this.#compose(turn.text));
       const spoken = turn.voice ? await this.#speak(reply) : null;
       turn.conversation.send({
         type: "reply",
@@ -760,7 +456,6 @@ export class Hub implements ChannelHub {
       }
       log.info("turn.done", {
         conversation: turn.conversation.id,
-        designated: designation?.workstation,
         ms: Math.round(performance.now() - started),
       });
     } catch (error) {
@@ -768,8 +463,6 @@ export class Hub implements ChannelHub {
       turn.conversation.send({ type: "error", text: "The hub could not answer this message." });
     } finally {
       this.#turnConversation = null;
-      this.router.origin = null;
-      this.router.designate(null);
     }
   }
 }

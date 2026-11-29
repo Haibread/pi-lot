@@ -31,9 +31,8 @@ export async function startTestHub() {
   const origin = `http://localhost:${port}`;
   const store = new Store(":memory:");
   const hub = new Hub({
-    router: scripted.router,
+    registry: scripted.registry,
     agent: scripted.agent,
-    memory: scripted.memory,
   });
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
@@ -85,7 +84,6 @@ export async function startTestHub() {
     store,
     terminals,
     registry,
-    router: scripted.router,
     workstations,
     script: scripted.script,
     startWorker,

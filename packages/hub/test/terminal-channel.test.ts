@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { terminalConversation } from "../src/channels/terminal.ts";
 
 describe("terminal channel", () => {
-  test("the conversation and the budget stay in the web interface", () => {
+  test("the conversation stays in the web interface", () => {
     const sent: unknown[] = [];
     const conversation = terminalConversation("t", (output) => sent.push(output));
     conversation.send({ type: "reply", text: "hello" });

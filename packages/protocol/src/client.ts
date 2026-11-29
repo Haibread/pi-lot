@@ -18,7 +18,6 @@ export const ClientInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.abort"), sessionId: z.string().min(1) }),
   // The session the page shows, whose activity the hub then relays to it; null for none.
   z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
-  z.object({ type: z.literal("waiting.cancel"), id: z.string().min(1) }),
 ]);
 export type ClientInput = z.infer<typeof ClientInput>;
 
@@ -62,29 +61,6 @@ export const ClientSession = z.object({
 });
 export type ClientSession = z.infer<typeof ClientSession>;
 
-export const ClientBudget = z.object({
-  spent: z.number().nonnegative(),
-  daily: z.number().positive().nullable(),
-  quietHours: z.object({ on: z.boolean(), from: z.string(), to: z.string() }).nullable(),
-  timezone: z.string().nullable(),
-});
-export type ClientBudget = z.infer<typeof ClientBudget>;
-// A request the hub holds until one of its workstations is back online. Times in milliseconds.
-export const ClientWaiting = z.object({
-  id: z.string().min(1),
-  // Any of these, the first online one first.
-  workstations: z.array(z.string().min(1)).min(1),
-  project: z.string().min(1).nullable(),
-  cwd: z.string().min(1).nullable(),
-  label: z.string().min(1).nullable(),
-  prompt: z.string(),
-  createdAt: z.number().int().nonnegative(),
-  expiresAt: z.number().int().nonnegative(),
-  // Why it did not start although a workstation is back: a session limit or the budget.
-  held: z.string().nullable(),
-});
-export type ClientWaiting = z.infer<typeof ClientWaiting>;
-
 export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reply"), text: z.string() }),
   z.object({ type: z.literal("notice"), text: z.string() }),
@@ -92,8 +68,6 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error"), text: z.string() }),
   z.object({ type: z.literal("workstations"), workstations: z.array(ClientWorkstation) }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
-  z.object({ type: z.literal("budget"), budget: ClientBudget }),
-  z.object({ type: z.literal("waiting"), requests: z.array(ClientWaiting) }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
 ]);

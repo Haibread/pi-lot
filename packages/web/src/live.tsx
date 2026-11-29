@@ -37,7 +37,6 @@ import {
   splitPath,
   tokenCount,
 } from "./model.ts";
-import { href } from "./route.ts";
 import {
   Badge,
   ContextMeter,

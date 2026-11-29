@@ -127,10 +127,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <OverviewView
           workstations={state.workstations}
           sessions={state.sessions}
-          budget={state.budget}
           replies={replies}
-          waiting={state.waitingRequests}
-          cancelWaiting={(id) => send({ type: "waiting.cancel", id })}
         />
       );
       break;

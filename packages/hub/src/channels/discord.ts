@@ -349,8 +349,6 @@ export class DiscordChannel {
         void this.#post(channelId, text(`Queued, position ${output.position}.`), to);
         break;
       case "sessions":
-      case "budget":
-      case "waiting":
       case "activity":
         break;
     }
