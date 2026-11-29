@@ -302,7 +302,7 @@ Each worker keeps a SQLite file in its state directory: its sessions (id, direct
 - The hub reads no attachment: voice messages, images and files sent on Discord get a notice and no answer.
 - A Discord session thread is remembered in memory only: after a hub restart, a message in an old thread is a message to the hub, not to its session.
 - A Discord approval shown before a hub restart keeps its buttons; clicking one answers that the approval is no longer pending, or applies it when the workstation still holds that very request.
-- The hub serves plain HTTP; exposing it beyond `localhost` takes a reverse proxy that terminates TLS ([`deploy/Caddyfile`](deploy/Caddyfile), described in the README).
+- The hub serves plain HTTP; exposing it beyond `localhost` takes a reverse proxy that terminates TLS, which pi-lot does not ship; the README lists what it must forward.
 - A Pi process a session starts without going through the wrapper does not load the extension: the real binary run by its absolute path, through `npx` or `bunx`, under a `PATH` that leaves out the wrapper's directory or puts another `pi` before it (Pi itself puts its agent directory's `bin/` first in `bash`), or after the session edits the wrapper, which its user can write.
 - Worktrees are never removed by pi-lot.
 - A session's activity is in the hub's memory: after a restart, Live shows a session's events from its next batch on. Events a worker holds while the hub is unreachable are lost if the worker restarts too; Pi's transcript still has them.

@@ -274,18 +274,10 @@ The web interface asks for a passkey. A browser only offers passkeys on `localho
 
 #### Behind a reverse proxy
 
-[`deploy/Caddyfile`](deploy/Caddyfile) is the whole proxy configuration: the web interface, `/client` (the browser's WebSocket), `/worker` (the workstations' WebSocket) and `/terminal` (the terminal client's WebSocket) share one site, and Caddy obtains its certificate and upgrades WebSockets by itself.
-
-```sh
-PI_LOT_SITE=pilot.example.com PI_LOT_UPSTREAM=127.0.0.1:8484 caddy run --config deploy/Caddyfile --adapter caddyfile
-PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5
-PI_LOT_HUB_URL=wss://pilot.example.com/worker bun packages/worker/src/main.ts  # on each workstation
-```
-
 - `PI_LOT_PUBLIC_URL` is the address the browser opens, scheme and host exactly as the proxy serves them (a non-default port included). The hub never reads `X-Forwarded-*` headers: it takes the session cookie's `Secure` attribute from this `https://` scheme, and compares the `Origin` header of every `/client` upgrade and of every `/auth` request with this URL's origin. A proxy that rewrites or drops `Origin`, or a public URL that differs from the address in the address bar, makes the hub answer 403.
 - `/worker` carries no cookie and no origin check: a workstation proves itself with its key, so the proxy needs no extra rule for it. `/terminal` neither: a terminal proves itself with its token in the `Authorization` header, which the proxy must pass through.
 - The hub listens on `127.0.0.1` by default. Keep it there, so the proxy is the only way in.
-- Another proxy has to forward the WebSocket upgrade for `/client`, `/worker` and `/terminal` and leave `Origin` and `Authorization` alone; Caddy does both with `reverse_proxy` alone.
+- The proxy forwards the WebSocket upgrade for `/client`, `/worker` and `/terminal` and leaves `Origin` and `Authorization` alone.
 
 ### Usage
 
