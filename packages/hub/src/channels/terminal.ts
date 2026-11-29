@@ -1,5 +1,5 @@
 import type { TerminalOutput } from "@pi-lot/protocol";
-import type { Capabilities, Conversation, Output } from "../channel.ts";
+import { type Capabilities, type Conversation, fitReply, type Output } from "../channel.ts";
 
 // A terminal follows sessions as a browser does, so it is live.
 export const TERMINAL_CAPABILITIES: Capabilities = {
@@ -10,9 +10,12 @@ export const TERMINAL_CAPABILITIES: Capabilities = {
   live: true,
 };
 
-// What a terminal is shown of the hub's output; the conversation is the web interface's.
+// What a terminal is shown of the hub's output: a reply as plain text, without choices or files.
 export function toTerminalOutput(output: Output): TerminalOutput | null {
   switch (output.type) {
+    case "reply":
+      return { type: "reply", text: fitReply(output, TERMINAL_CAPABILITIES).text };
+    case "queued":
     case "notice":
     case "error":
     case "sessions":

@@ -627,7 +627,7 @@ describe("terminal", () => {
     expect(listed[0]).toMatchObject({ connected: true, lastUsedAt: expect.any(Number) });
   });
 
-  test("the hub refuses every input of a terminal but following and messaging a session", async () => {
+  test("the hub refuses every input of a terminal but a message, following and messaging a session", async () => {
     const hub = await startHub();
     const cookie = await hub.signIn();
     const { body } = await createTerminal(hub, cookie);
@@ -652,7 +652,11 @@ describe("terminal", () => {
       const errors = terminal.received.filter((output) => output.type === "error").length;
       const before = calls.length;
       terminal.socket.send(JSON.stringify(input));
-      if (input.type === "session.follow" || input.type === "session.send") {
+      if (
+        input.type === "message" ||
+        input.type === "session.follow" ||
+        input.type === "session.send"
+      ) {
         await until(() => calls.length > before);
         continue;
       }
@@ -664,7 +668,24 @@ describe("terminal", () => {
         text: `A terminal cannot send ${input.type}: use the web interface.`,
       });
     }
-    expect(calls).toEqual(["sendToSession", "follow"]);
+    expect(calls).toEqual(["receive", "sendToSession", "follow"]);
+  });
+
+  test("a terminal chats with the hub: its message reaches the LLM and the reply comes back", async () => {
+    const hub = await startHub();
+    const cookie = await hub.signIn();
+    const { body } = await createTerminal(hub, cookie);
+    hub.script([fauxAssistantMessage("All quiet.")]);
+    const terminal = openTerminal(hub.port, body.token);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    terminal.socket.send(JSON.stringify({ type: "message", text: "anything running?" }));
+    await until(() => terminal.received.some((output) => output.type === "reply"));
+    expect(terminal.received.find((output) => output.type === "reply")).toEqual({
+      type: "reply",
+      text: "All quiet.",
+    });
+    expect(hub.prompts.at(-1)).toEndWith("anything running?");
   });
 
   test("a terminal follows a session, and its message marks the turn it starts", async () => {

@@ -24,6 +24,12 @@ describe("terminal config", () => {
       command: { kind: "list" },
       config: { publicUrl: "http://localhost:8484", tokenFile: "/tmp/t", delivery: "steer" },
     });
+    expect(loadTerminalConfig(["chat"], { PI_LOT_PUBLIC_URL: "https://a.example" })).toMatchObject({
+      command: { kind: "chat" },
+    });
+    expect(
+      loadTerminalConfig(["chat", "s-1"], { PI_LOT_PUBLIC_URL: "https://a.example" }).kind,
+    ).toBe("error");
   });
 
   test("refuses a missing command, a missing URL and a token flag", () => {

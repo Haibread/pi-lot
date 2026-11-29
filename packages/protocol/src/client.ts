@@ -69,15 +69,18 @@ export const ClientOutput = z.discriminatedUnion("type", [
 ]);
 export type ClientOutput = z.infer<typeof ClientOutput>;
 
-// What a terminal may send: follow a session and message it. The hub refuses every other input
-// from a terminal, whatever its token.
+// What a terminal may send: a message to the hub, and following and messaging a session. The hub
+// refuses every other input from a terminal, whatever its token.
 export const TERMINAL_INPUTS: ReadonlySet<ClientInput["type"]> = new Set([
+  "message",
   "session.follow",
   "session.send",
 ]);
 
 // What the hub sends a terminal.
 export const TerminalOutput = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("reply"), text: z.string() }),
+  z.object({ type: z.literal("queued"), position: z.number().int().positive() }),
   z.object({ type: z.literal("notice"), text: z.string() }),
   z.object({ type: z.literal("error"), text: z.string() }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
