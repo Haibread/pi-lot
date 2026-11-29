@@ -221,8 +221,7 @@ export function TerminalsSection() {
         ))}
       </div>
       <p className="sub2 sec-note">
-        A terminal follows a session and sends it messages. It cannot answer approvals or change
-        anything here.
+        A terminal follows a session and sends it messages. It cannot change anything here.
       </p>
       {error ? (
         <p className="sec-note sec-error" role="alert">

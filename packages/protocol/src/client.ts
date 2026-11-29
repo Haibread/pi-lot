@@ -1,19 +1,9 @@
 import { z } from "zod";
 import { ClientActivity, ClientTurn, ContextUse } from "./activity.ts";
-import {
-  ApprovalAnswer,
-  ApprovalGrant,
-  ApprovalOutcome,
-  ApprovalRequest,
-  ApprovalRevoke,
-  Delivery,
-} from "./messages.ts";
-import { PolicyApproval, PolicyChange } from "./policy.ts";
+import { Delivery } from "./messages.ts";
 
 export const ClientInput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message"), text: z.string().min(1) }),
-  ApprovalAnswer.extend({ type: z.literal("approval.answer") }),
-  ApprovalRevoke.extend({ type: z.literal("approval.revoke"), publicKey: z.string().min(1) }),
   z.object({
     type: z.literal("workstation.decide"),
     publicKey: z.string().min(1),
@@ -26,17 +16,11 @@ export const ClientInput = z.discriminatedUnion("type", [
     delivery: Delivery,
   }),
   z.object({ type: z.literal("session.abort"), sessionId: z.string().min(1) }),
-  // The owner's click on the loosening they saw, by the hashes of the policies it goes from
-  // and to; the browser confirms with a passkey first.
-  PolicyApproval.extend({ type: z.literal("policy.approve") }),
   // The session the page shows, whose activity the hub then relays to it; null for none.
   z.object({ type: z.literal("session.follow"), sessionId: z.string().min(1).nullable() }),
   z.object({ type: z.literal("waiting.cancel"), id: z.string().min(1) }),
 ]);
 export type ClientInput = z.infer<typeof ClientInput>;
-
-export const ClientApproval = ApprovalRequest.extend({ workstation: z.string().min(1) });
-export type ClientApproval = z.infer<typeof ClientApproval>;
 
 export const ClientWorkstation = z.object({
   publicKey: z.string().min(1),
@@ -51,22 +35,8 @@ export const ClientWorkstation = z.object({
   // waiting at the workstation for the hub (workstation to hub). Null when not known.
   outbound: z.number().int().nonnegative().nullable(),
   inbound: z.number().int().nonnegative().nullable(),
-  // As the workstation last reported them; empty until it first connects.
-  grants: z.array(ApprovalGrant),
 });
 export type ClientWorkstation = z.infer<typeof ClientWorkstation>;
-
-// A change to a workstation's policy that loosens it and waits for the owner: `loosens` waits,
-// `hardened` lists what the same change already applied.
-export const ClientPolicyChange = z.object({
-  workstation: z.string().min(1),
-  version: z.string().min(1).nullable(),
-  from: z.string().regex(/^[0-9a-f]{64}$/),
-  to: z.string().regex(/^[0-9a-f]{64}$/),
-  loosens: z.array(PolicyChange).min(1),
-  hardened: z.array(PolicyChange),
-});
-export type ClientPolicyChange = z.infer<typeof ClientPolicyChange>;
 
 export const ClientSessionStatus = z.enum([
   "starting",
@@ -120,19 +90,12 @@ export const ClientOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("notice"), text: z.string() }),
   z.object({ type: z.literal("queued"), position: z.number().int().positive() }),
   z.object({ type: z.literal("error"), text: z.string() }),
-  z.object({ type: z.literal("approval"), approval: ClientApproval }),
   z.object({ type: z.literal("workstations"), workstations: z.array(ClientWorkstation) }),
   z.object({ type: z.literal("sessions"), sessions: z.array(ClientSession) }),
   z.object({ type: z.literal("budget"), budget: ClientBudget }),
-  z.object({ type: z.literal("policies"), changes: z.array(ClientPolicyChange) }),
   z.object({ type: z.literal("waiting"), requests: z.array(ClientWaiting) }),
   // `reset` replaces what the page holds; otherwise `events` is a batch to merge.
   z.object({ type: z.literal("activity"), reset: z.boolean(), activity: ClientActivity }),
-  z.object({
-    type: z.literal("approval.resolved"),
-    requestId: z.string().min(1),
-    outcome: ApprovalOutcome,
-  }),
 ]);
 export type ClientOutput = z.infer<typeof ClientOutput>;
 
@@ -143,7 +106,7 @@ export const TERMINAL_INPUTS: ReadonlySet<ClientInput["type"]> = new Set([
   "session.send",
 ]);
 
-// What the hub sends a terminal: an approval reaches it as a notice, never as something to answer.
+// What the hub sends a terminal.
 export const TerminalOutput = z.discriminatedUnion("type", [
   z.object({ type: z.literal("notice"), text: z.string() }),
   z.object({ type: z.literal("error"), text: z.string() }),

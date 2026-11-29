@@ -1,8 +1,7 @@
 import type { TerminalOutput } from "@pi-lot/protocol";
 import type { Capabilities, Conversation, Output } from "../channel.ts";
 
-// A terminal follows sessions as a browser does, so it is live; it answers nothing, so an
-// approval reaches it as a pointer to where it can be answered.
+// A terminal follows sessions as a browser does, so it is live.
 export const TERMINAL_CAPABILITIES: Capabilities = {
   buttons: false,
   files: false,
@@ -20,13 +19,6 @@ export function toTerminalOutput(output: Output): TerminalOutput | null {
     case "sessions":
     case "activity":
       return output;
-    case "approval": {
-      const { approval } = output;
-      return {
-        type: "notice",
-        text: `Approval ${approval.requestId} waits for ${approval.sessionId} on ${approval.workstation} (${approval.rule.description}): answer it in the web interface or on Discord.`,
-      };
-    }
     default:
       return null;
   }

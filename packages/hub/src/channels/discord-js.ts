@@ -140,11 +140,4 @@ export class DiscordJsGateway implements DiscordGateway {
     log.debug("discord.thread", { channel: channelId, thread: thread.id });
     return thread.id;
   }
-
-  async edit(channelId: string, messageId: string, message: DiscordOutgoing): Promise<void> {
-    const channel = await this.#channel(channelId);
-    const { files: _files, ...options } = messageOptions(message);
-    await (await channel.messages.fetch(messageId)).edit(options);
-    log.debug("discord.edited", { channel: channelId, message: messageId });
-  }
 }

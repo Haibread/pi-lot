@@ -1,29 +1,19 @@
-export type View = "overview" | "live" | "approval" | "workstations" | "enrol" | "policy" | "reply";
-export type Tab = "overview" | "live" | "approval" | "workstations";
+export type View = "overview" | "live" | "workstations" | "enrol" | "reply";
+export type Tab = "overview" | "live" | "workstations";
 
 export interface Route {
   view: View;
   id: string | null;
 }
 
-const VIEWS: ReadonlySet<string> = new Set([
-  "overview",
-  "live",
-  "approval",
-  "workstations",
-  "enrol",
-  "policy",
-  "reply",
-]);
+const VIEWS: ReadonlySet<string> = new Set(["overview", "live", "workstations", "enrol", "reply"]);
 
 export const TAB_OF: Record<View, Tab> = {
   overview: "overview",
   reply: "overview",
   live: "live",
-  approval: "approval",
   workstations: "workstations",
   enrol: "workstations",
-  policy: "workstations",
 };
 
 export function parseRoute(hash: string): Route {

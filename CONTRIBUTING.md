@@ -22,15 +22,14 @@ task setup
 
 The code is TypeScript, run by Bun directly: there is no build step. Each package under [`packages/`](packages) exports its `src/index.ts`:
 
-| Package                           | Holds                                                                  |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| [`protocol`](packages/protocol)   | message schemas shared by the hub, the worker and the web client       |
-| [`hub`](packages/hub)             | the hub process                                                        |
-| [`worker`](packages/worker)       | the workstation service                                                |
-| [`extension`](packages/extension) | the Pi extension that sends every tool call of a session to the worker |
-| [`terminal`](packages/terminal)   | the terminal client that follows a session and sends it messages       |
-| [`web`](packages/web)             | the web interface the hub serves                                       |
-| [`browser`](packages/browser)     | the Chromium tests of the web interface                                |
+| Package                         | Holds                                                            |
+| ------------------------------- | ---------------------------------------------------------------- |
+| [`protocol`](packages/protocol) | message schemas shared by the hub, the worker and the web client |
+| [`hub`](packages/hub)           | the hub process                                                  |
+| [`worker`](packages/worker)     | the workstation service                                          |
+| [`terminal`](packages/terminal) | the terminal client that follows a session and sends it messages |
+| [`web`](packages/web)           | the web interface the hub serves                                 |
+| [`browser`](packages/browser)   | the Chromium tests of the web interface                          |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how they fit together.
 
@@ -57,11 +56,11 @@ task test -- -t "malformed JSON"
 Tests live in each package's `test/` directory and use `bun:test`. None needs a network or an LLM key:
 
 - the hub's tests sign in with a software passkey ([`authenticator.ts`](packages/hub/test/authenticator.ts)) that builds real WebAuthn attestations and assertions, so the hub's verification runs unchanged;
-- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that asks the approvals endpoint through the real extension and reports tool calls, assistant text, a written file and context use as Pi does;
-- the server tests also break a link on purpose: a full queue to an offline workstation, and a worker that restarts with an approval pending ([`server.test.ts`](packages/hub/test/server.test.ts));
+- the hub's tests script the LLM with Pi's `faux` provider, and its server test runs a real worker against a fake `pi` ([`fake-pi.ts`](packages/worker/test/fixtures/fake-pi.ts)) that reports tool calls, assistant text, a written file and context use as Pi does;
+- the server tests also break a link on purpose: a full queue to an offline workstation, and an event sent while the hub is down ([`server.test.ts`](packages/hub/test/server.test.ts));
 - the Discord adapter's tests drive it through a fake gateway in place of discord.js ([`discord.test.ts`](packages/hub/test/discord.test.ts)), so no test reaches Discord or needs a bot token;
 - voice messages are heard and spoken by a fake speech API that answers from memory, and the Mistral client's requests go to a recording `fetch` ([`voice.test.ts`](packages/hub/test/voice.test.ts)), so no test reaches Mistral or needs its key;
-- the worker tests that start the `pi` mise installs are skipped when no `pi` is on the `PATH`: one talks RPC to it, the others give it a local fake OpenAI-compatible model that calls `bash`, to check the extension holds the call until an answer, and that a `pi -p` the session runs from `bash` loads it through the wrapper and asks as that session ([`pi-extension.test.ts`](packages/worker/test/pi-extension.test.ts));
+- the worker's RPC test, which starts the `pi` mise installs, is skipped when no `pi` is on the `PATH` ([`rpc.test.ts`](packages/worker/test/rpc.test.ts));
 - the terminal client's tests run it against a stand-in for the hub's `/terminal` endpoint ([`run.test.ts`](packages/terminal/test/run.test.ts)), and the hub's server tests send a terminal every input a browser may send, to check only following and messaging a session go through ([`server.test.ts`](packages/hub/test/server.test.ts));
 - the worker's session tests and the hub's memory tests create throwaway git repositories, so `git` must be installed.
 
@@ -71,7 +70,7 @@ The pages are also driven in a real browser, which `task test` does not run:
 task test:browser
 ```
 
-It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, an approval answer, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a grant revoked from **Machines**, a second passkey added then removed, and a terminal token created with a passkey then revoked, which disconnects its terminal, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
+It downloads the Chromium that the pinned `playwright-core` expects, then plays setup, sign-in, sign-out, a workstation approval, a chat message that starts a session on the workstation, the navigation between the sections at desktop and phone widths, a message steering a session from **Live**, a session's tool calls, text and changed files shown in **Live**, a second passkey added then removed, and a terminal token created with a passkey then revoked, which disconnects its terminal, through Chromium's virtual WebAuthn authenticator, against an in-process hub with a scripted model and a real worker on the fake `pi` ([`flows.browser.ts`](packages/browser/test/flows.browser.ts)). The file is not named `*.test.ts`, so `bun test` skips it. A change to a screen in `packages/web` comes with a step there when it adds a flow.
 
 A new behaviour comes with its tests, and a fix with a test that fails without it.
 

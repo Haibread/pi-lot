@@ -8,8 +8,7 @@
     ".": "./src/index.ts",
     "./identity": "./src/identity.ts",
     "./link": "./src/link.ts",
-    "./pi": "./src/pi.ts",
-    "./policy-hash": "./src/policy-hash.ts"
+    "./pi": "./src/pi.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

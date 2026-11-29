@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { delimiter, isAbsolute, relative } from "node:path";
+import { isAbsolute, relative } from "node:path";
 import type { RpcCommand, RpcResponse } from "@earendil-works/pi-coding-agent";
 import {
   type ContextUse,
@@ -11,9 +11,7 @@ import {
   type WorkerEvent,
 } from "@pi-lot/protocol";
 import { SessionActivity } from "./activity.ts";
-import type { Approvals } from "./approvals.ts";
 import { log } from "./log.ts";
-import { extensionArgs, writePiWrapper } from "./pi-wrapper.ts";
 import { PiRpc, type PiRpcOptions } from "./rpc.ts";
 import type { WorkerStore } from "./store.ts";
 import { changedFiles, createWorktree } from "./worktrees.ts";
@@ -24,10 +22,6 @@ export interface SessionsOptions {
   piBin: string;
   allowedDirs: string[];
   worktreeRoot: string;
-  extensionPath: string;
-  // Holds the `pi` wrapper put first on every session's PATH.
-  binDir: string;
-  approvals: Approvals;
   store: WorkerStore;
   emit: (event: WorkerEvent) => void;
   // False while activity should wait in memory rather than go to the link queue.
@@ -40,9 +34,6 @@ interface Session {
   // Null while the session is dormant: known, with its Pi transcript on disk, but no process.
   rpc: PiRpc | null;
   cwd: string;
-  // The directory the hub asked for, symbolic links resolved, whose policy profile applies;
-  // null when unknown, which gets the strictest profile.
-  dir: string | null;
   label: string | null;
   readOnly: boolean;
   status: SessionStatus;
@@ -80,11 +71,6 @@ export class Sessions {
   // interrupted, since its turn died with the old process.
   constructor(options: SessionsOptions) {
     this.#options = options;
-    writePiWrapper({
-      dir: options.binDir,
-      piBin: options.piBin,
-      extensionPath: options.extensionPath,
-    });
     this.#roots = options.allowedDirs
       .map((dir) => realpathOrNull(dir))
       .filter((dir): dir is string => dir !== null);
@@ -97,7 +83,6 @@ export class Sessions {
         this.#session({
           sessionId: stored.sessionId,
           cwd: stored.cwd,
-          dir: stored.dir,
           label: stored.label,
           readOnly: stored.readOnly,
           baseCommit: stored.baseCommit,
@@ -173,7 +158,6 @@ export class Sessions {
     const session = this.#session({
       sessionId,
       cwd,
-      dir: requested,
       label: body.label ?? null,
       readOnly: body.readOnly === true,
       baseCommit,
@@ -182,7 +166,6 @@ export class Sessions {
     this.#options.store.addSession({
       sessionId,
       cwd,
-      dir: requested,
       label: session.label,
       readOnly: session.readOnly,
       status: "idle",
@@ -215,7 +198,6 @@ export class Sessions {
     if (!session) {
       return;
     }
-    this.#options.approvals.cancelSession(body.sessionId);
     if (session.rpc === null) {
       return;
     }
@@ -255,7 +237,7 @@ export class Sessions {
   }
 
   #session(
-    fields: Pick<Session, "sessionId" | "cwd" | "dir" | "label" | "readOnly" | "baseCommit">,
+    fields: Pick<Session, "sessionId" | "cwd" | "label" | "readOnly" | "baseCommit">,
   ): Session {
     const session: Session = {
       ...fields,
@@ -295,21 +277,16 @@ export class Sessions {
     if (session.readOnly) {
       args.push("--tools", READ_ONLY_TOOLS.join(","));
     }
-    args.push(...extensionArgs(this.#options.extensionPath));
+    // Project-local Pi files are ignored: the repository a session works in cannot configure its Pi.
+    args.push("--no-approve");
     if (session.label) {
       args.push("--name", session.label);
     }
-    const gate = this.#options.approvals.register(session.sessionId, session.cwd, session.dir);
     const start = this.#options.startPi ?? PiRpc.start;
     const rpc = start({
       bin: this.#options.piBin,
       cwd: session.cwd,
       args,
-      env: {
-        PATH: [this.#options.binDir, process.env.PATH].filter(Boolean).join(delimiter),
-        PI_LOT_APPROVAL_URL: gate.url,
-        PI_LOT_APPROVAL_TOKEN: gate.token,
-      },
     });
     session.rpc = rpc;
     rpc.onEvent((event) => {
@@ -323,7 +300,6 @@ export class Sessions {
       }
     });
     void rpc.exited.then((code) => {
-      this.#options.approvals.unregister(session.sessionId);
       if (this.#stopping) {
         return;
       }

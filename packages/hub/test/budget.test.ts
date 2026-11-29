@@ -9,7 +9,7 @@ import { WEB_CAPABILITIES } from "../src/channels/web.ts";
 import { Hub } from "../src/hub.ts";
 import { Router } from "../src/routing.ts";
 import { Store } from "../src/store.ts";
-import { approvalRequest, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
+import { fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
 
 const PARIS: Limits = {
   timezone: "Europe/Paris",
@@ -135,11 +135,7 @@ function client(id = "c1"): Recorded {
     send: (output) => {
       if (output.type === "budget") {
         budgets.push(output);
-      } else if (
-        output.type !== "sessions" &&
-        output.type !== "waiting" &&
-        output.type !== "policies"
-      ) {
+      } else if (output.type !== "sessions" && output.type !== "waiting") {
         received.push(output);
       }
     },
@@ -293,12 +289,6 @@ describe("quiet hours in the hub", () => {
       expect.stringContaining("Discord is unavailable"),
       "Session s-1 on dev-1 finished.",
     ]);
-  });
-
-  test("approvals pass during quiet hours", async () => {
-    const { hub, c } = await quietSetup();
-    hub.workerEvent("dev-1", { type: "approval.requested", body: approvalRequest() });
-    expect(c.received.map((o) => o.type)).toEqual(["approval", "notice"]);
   });
 
   test("notices pass outside quiet hours", async () => {

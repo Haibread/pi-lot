@@ -12,7 +12,6 @@ import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
 import { configureLogging, log } from "./log.ts";
 import { Memory } from "./memory.ts";
-import { POLICY_FILE } from "./policy.ts";
 import { Registry } from "./registry.ts";
 import { Router } from "./routing.ts";
 import { startServer } from "./server.ts";
@@ -94,11 +93,6 @@ const hub = new Hub({
   memory,
   configFile: config.configFile,
   ...(voice ? { voice } : {}),
-  policy: {
-    file: settings.policy,
-    projects: settings.projects,
-    version: await memory.version(POLICY_FILE),
-  },
   settings,
 });
 // Quiet hours end by the clock: nothing else tells the hub to deliver what they held.

@@ -1,14 +1,4 @@
-import type {
-  ApprovalAnswer,
-  ApprovalOutcome,
-  ApprovalRequest,
-  ApprovalRevoke,
-  ClientActivity,
-  ClientSession,
-  Delivery,
-  PolicyApproval,
-  WorkerEvent,
-} from "@pi-lot/protocol";
+import type { ClientActivity, ClientSession, Delivery, WorkerEvent } from "@pi-lot/protocol";
 import type { QueueLevel } from "@pi-lot/protocol/link";
 import { ActivityLog } from "./activity.ts";
 import type { Agent } from "./agent.ts";
@@ -23,10 +13,9 @@ import type {
 } from "./channel.ts";
 import { log } from "./log.ts";
 import type { Memory, MemoryEvent } from "./memory.ts";
-import { POLICY_FILE, Policies, type PolicyFile } from "./policy.ts";
 import { ENDED, type Registry, type SessionRecord } from "./registry.ts";
 import { parseDesignation, type Router } from "./routing.ts";
-import type { Project, Settings } from "./settings.ts";
+import type { Settings } from "./settings.ts";
 import { ACCEPTED_RULES_FILE, loadRules, loadSettings } from "./settings.ts";
 import { untrusted } from "./untrusted.ts";
 import { TRANSCRIBED, type Voice } from "./voice.ts";
@@ -63,14 +52,8 @@ function sameJson(a: unknown, b: unknown): boolean {
 // code. The LLM's tool only proposes; nothing else writes RULES.md.
 const RULE_COMMAND = /^\/rule(?:\s+(accept|reject)\s+([0-9a-f]{6}))?\s*$/i;
 
-interface PendingApproval {
-  request: ApprovalRequest;
-  worker: string;
-  shownIn: Set<string>;
-}
-
 function unavailableText(channel: string): string {
-  return `${channel} is unavailable: replies and approvals do not reach it until it reconnects.`;
+  return `${channel} is unavailable: replies do not reach it until it reconnects.`;
 }
 
 function sessionName(session: SessionRecord): string {
@@ -98,13 +81,6 @@ function memoryNotice(event: MemoryEvent): string {
   return proposalNotice(event.id, event.text);
 }
 
-function policyText(policyFile: string | null, version: string | null): string {
-  if (policyFile === null) {
-    return "the built-in policy";
-  }
-  return version === null ? `${POLICY_FILE}, not committed` : `${POLICY_FILE} at ${version}`;
-}
-
 export function queueAlert(name: string, level: QueueLevel, size: number, limit: number): string {
   if (level === "full") {
     return `The queue to ${name} is full (${limit} messages): it refuses new sessions and messages until the workstation catches up.`;
@@ -120,7 +96,6 @@ export class Hub implements ChannelHub {
   readonly router: Router;
   readonly budget: Budget;
   readonly waiting: WaitingRequests;
-  readonly policies: Policies;
   #agent: Agent;
   #memory: Memory;
   #configFile: string | undefined;
@@ -130,7 +105,6 @@ export class Hub implements ChannelHub {
   #queue: Turn[] = [];
   #busy = false;
   #pending: string[] = [];
-  #approvals = new Map<string, PendingApproval>();
   #idle: Promise<void> = Promise.resolve();
   #markIdle: () => void = () => {};
   #sessionsDirty = false;
@@ -155,7 +129,6 @@ export class Hub implements ChannelHub {
     configFile?: string;
     sessionsEveryMs?: number;
     voice?: Voice;
-    policy?: { file: PolicyFile; projects: readonly Project[]; version: string | null };
     settings?: Settings;
   }) {
     this.#voice = options.voice;
@@ -167,11 +140,6 @@ export class Hub implements ChannelHub {
     this.budget = options.router.budget;
     this.waiting = options.router.waiting;
     this.waiting.onChange(() => this.#toLive(this.waitingOutput()));
-    this.policies = new Policies({ registry: this.registry, alert: (text) => this.alert(text) });
-    this.policies.onChange(() => this.#toLive(this.policiesOutput()));
-    if (options.policy) {
-      this.policies.configure(options.policy.file, options.policy.projects, options.policy.version);
-    }
     this.#agent = options.agent;
     this.#memory = options.memory;
     this.#configFile = options.configFile;
@@ -222,19 +190,6 @@ export class Hub implements ChannelHub {
     return { type: "sessions", sessions: this.sessionSummaries() };
   }
 
-  policiesOutput(): Output {
-    return { type: "policies", changes: this.policies.pending() };
-  }
-
-  // The owner's click on a loosening, from a browser that confirmed with a passkey: the same
-  // path as an approval answer, past the LLM.
-  approvePolicy(conversation: Conversation, workstation: string, approval: PolicyApproval): void {
-    const result = this.policies.approve(workstation, approval);
-    if (!result.ok) {
-      conversation.send({ type: "error", text: result.error });
-    }
-  }
-
   waitingOutput(): Output {
     return { type: "waiting", requests: this.waiting.summaries() };
   }
@@ -259,13 +214,9 @@ export class Hub implements ChannelHub {
     }
     conversation.send(this.sessionsOutput());
     conversation.send(this.waitingOutput());
-    conversation.send(this.policiesOutput());
     conversation.send(this.#budgetOutput());
     for (const channel of this.#unavailable) {
       conversation.send({ type: "notice", text: unavailableText(channel) });
-    }
-    for (const pending of this.#approvals.values()) {
-      this.#showApproval(conversation, pending);
     }
   }
 
@@ -309,11 +260,6 @@ export class Hub implements ChannelHub {
 
   receive(conversation: Conversation, message: Inbound): void {
     this.#lastActive = conversation.id;
-    for (const pending of this.#approvals.values()) {
-      if (!pending.shownIn.has(conversation.id)) {
-        this.#showApproval(conversation, pending);
-      }
-    }
     const [voice, ...more] = message.attachments.filter((a) => a.kind === "voice");
     const others = message.attachments.length - (voice ? 1 : 0) - more.length;
     if (others > 0 || more.length > 0) {
@@ -453,7 +399,7 @@ export class Hub implements ChannelHub {
     }
   }
 
-  // From the owner's browser, past the LLM, like an approval answer.
+  // From the owner's browser, past the LLM.
   cancelWaiting(conversation: Conversation, id: string): void {
     const request = this.waiting.remove(id);
     if (!request) {
@@ -468,99 +414,7 @@ export class Hub implements ChannelHub {
     });
   }
 
-  // Approval answers go from the channel straight to the workstation: the hub's LLM never
-  // sees them and has no tool that could produce one.
-  answerApproval(conversation: Conversation, answer: ApprovalAnswer): void {
-    const pending = this.#approvals.get(answer.requestId);
-    if (!pending) {
-      conversation.send({
-        type: "error",
-        text: `Approval ${answer.requestId} is no longer pending.`,
-      });
-      return;
-    }
-    if (pending.request.commandHash !== answer.commandHash) {
-      log.warning("approval.answer.hash_mismatch", { requestId: answer.requestId });
-      conversation.send({
-        type: "error",
-        text: `Approval ${answer.requestId} does not match its command.`,
-      });
-      return;
-    }
-    const worker = this.registry.workers.get(pending.worker);
-    if (!worker?.online) {
-      conversation.send({
-        type: "error",
-        text: `${pending.worker} is offline; the approval waits.`,
-      });
-      return;
-    }
-    worker.send({ type: "approval.answer", body: answer });
-    log.info("approval.answer.sent", {
-      requestId: answer.requestId,
-      worker: pending.worker,
-      channel: conversation.channel,
-      decision: answer.decision,
-      scope: answer.scope,
-    });
-  }
-
-  // A revocation takes the same path as an approval answer, past the LLM. It only hardens, so it
-  // needs no confirmation, and it waits in the workstation's queue while that is offline.
-  revokeGrant(conversation: Conversation, worker: string, revoke: ApprovalRevoke): void {
-    const record = this.registry.workers.get(worker);
-    const held = record?.grants.some(
-      (grant) => grant.rule.id === revoke.ruleId && grant.sessionId === revoke.sessionId,
-    );
-    if (!record || !held) {
-      conversation.send({ type: "error", text: `${worker} holds no such grant.` });
-      return;
-    }
-    if (!record.send({ type: "approval.revoke", body: revoke })) {
-      conversation.send({
-        type: "error",
-        text: `${worker}'s queue is full: the grant stays until it drains.`,
-      });
-      return;
-    }
-    log.info("approval.revoke.sent", {
-      worker,
-      rule: revoke.ruleId,
-      sessionId: revoke.sessionId,
-      channel: conversation.channel,
-    });
-    if (!record.online) {
-      conversation.send({
-        type: "notice",
-        text: `${worker} is offline: the grant is revoked when it reconnects.`,
-      });
-    }
-  }
-
   workerEvent(worker: string, event: WorkerEvent): void {
-    if (event.type === "policy.applied") {
-      this.policies.reported(worker, event.body);
-      return;
-    }
-    if (event.type === "policy.refused") {
-      this.policies.refused(worker, event.body);
-      return;
-    }
-    if (event.type === "approval.grants") {
-      const record = this.registry.workers.get(worker);
-      if (record) {
-        record.grants = event.body.grants;
-      }
-      return;
-    }
-    if (event.type === "approval.requested") {
-      this.#approvalRequested(worker, event.body);
-      return;
-    }
-    if (event.type === "approval.resolved") {
-      this.#approvalResolved(worker, event.body);
-      return;
-    }
     if (event.type === "session.activity") {
       this.#relayActivity(worker, event.body);
       return;
@@ -634,95 +488,8 @@ export class Hub implements ChannelHub {
     }
   }
 
-  // An approval shows in every live conversation and in the one the owner last wrote from,
-  // or everywhere when there is none; a conversation that is not live gets no other notice.
-  #approvalRequested(worker: string, request: ApprovalRequest): void {
-    if (this.#approvals.has(request.requestId)) {
-      return;
-    }
-    const pending: PendingApproval = { request, worker, shownIn: new Set() };
-    this.#approvals.set(request.requestId, pending);
-    const last = this.#last();
-    for (const conversation of this.#conversations.values()) {
-      if (conversation.capabilities.live || !last || conversation === last) {
-        this.#showApproval(conversation, pending);
-      }
-    }
-    const text = `Approval needed: ${request.sessionId} on ${worker}, ${request.rule.description} (${request.requestId}).`;
-    for (const conversation of last ? [last] : this.#conversations.values()) {
-      if (conversation.capabilities.live) {
-        conversation.send({ type: "notice", text });
-      }
-    }
-  }
-
-  #showApproval(conversation: Conversation, pending: PendingApproval): void {
-    pending.shownIn.add(conversation.id);
-    conversation.send({
-      type: "approval",
-      approval: { ...pending.request, workstation: pending.worker },
-    });
-  }
-
-  // A worker's hello lists the requests it still holds. The hub adds the ones it lost in a
-  // restart, and drops the ones the worker no longer has (it restarted too, or the resolution
-  // was never delivered).
-  syncApprovals(worker: string, requests: ApprovalRequest[]): void {
-    const held = new Set(requests.map((request) => request.requestId));
-    for (const [requestId, pending] of [...this.#approvals]) {
-      if (pending.worker === worker && !held.has(requestId)) {
-        this.#settle(requestId, pending, "interrupted");
-      }
-    }
-    for (const request of requests) {
-      if (!this.#approvals.has(request.requestId)) {
-        this.#approvalRequested(worker, request);
-      }
-    }
-  }
-
-  #approvalResolved(worker: string, body: WorkerEvent<"approval.resolved">["body"]): void {
-    const pending = this.#approvals.get(body.requestId);
-    if (!pending || pending.worker !== worker) {
-      return;
-    }
-    this.#settle(body.requestId, pending, body.outcome);
-  }
-
-  #settle(requestId: string, pending: PendingApproval, outcome: ApprovalOutcome): void {
-    this.#approvals.delete(requestId);
-    for (const id of pending.shownIn) {
-      this.#conversations.get(id)?.send({ type: "approval.resolved", requestId, outcome });
-    }
-  }
-
   #last(): Conversation | undefined {
     return this.#lastActive ? this.#conversations.get(this.#lastActive) : undefined;
-  }
-
-  // What each waiting approval is for, never the command it would run.
-  pendingApprovals(): Array<{
-    requestId: string;
-    sessionId: string;
-    worker: string;
-    rule: string;
-  }> {
-    return [...this.#approvals.values()].map(({ request, worker }) => ({
-      requestId: request.requestId,
-      sessionId: request.sessionId,
-      worker,
-      rule: request.rule.description,
-    }));
-  }
-
-  #describeApprovals(): string {
-    const lines = [...this.#approvals.values()].map(
-      ({ request, worker }) =>
-        `- ${request.requestId} for ${request.sessionId} on ${worker}: ${request.rule.description}`,
-    );
-    return ["Approvals waiting for the user:", ...(lines.length > 0 ? lines : ["- none"])].join(
-      "\n",
-    );
   }
 
   // A one-line notice from the hub's code, never from the LLM.
@@ -739,8 +506,7 @@ export class Hub implements ChannelHub {
     this.#deliver({ text, to: "last", ...session });
   }
 
-  // During quiet hours a notice waits in memory for their end; approvals never come through
-  // here. A restart drops what waits.
+  // During quiet hours a notice waits in memory for their end. A restart drops what waits.
   #deliver(notice: HeldNotice): void {
     if (this.budget.quiet()) {
       this.#held.push(notice);
@@ -801,7 +567,6 @@ export class Hub implements ChannelHub {
       this.router.describe(),
       this.waiting.describe(),
       ...(budget === null ? [] : [budget]),
-      this.#describeApprovals(),
       notes.summary,
       `Rule proposals waiting for the user: ${proposals.length > 0 ? proposals.map((p) => p.id).join(", ") : "none"}`,
     ];
@@ -888,16 +653,14 @@ export class Hub implements ChannelHub {
     this.router.setProjects(projects);
     this.budget.configure(limits);
     this.#agent.setRules(rules);
-    const policyVersion = await this.#memory.version(POLICY_FILE);
-    this.policies.configure(result.settings.policy, projects, policyVersion);
-    log.info("config.reloaded", { projects: projects.length, rulesFile, policyVersion });
+    log.info("config.reloaded", { projects: projects.length, rulesFile });
     this.#toLive(this.#budgetOutput());
     this.releaseNotices();
     this.checkWaiting();
     const count = `${projects.length} project${projects.length === 1 ? "" : "s"}`;
     conversation.send({
       type: "notice",
-      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}, ${policyText(result.settings.policyFile, policyVersion)}.`,
+      text: `Reloaded: ${count}, ${rulesFile === null ? "the built-in rules" : "RULES.md"}.`,
     });
   }
 

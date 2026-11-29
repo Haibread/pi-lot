@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SYSTEM_PROMPT } from "../src/agent.ts";
 import { NO_LIMITS } from "../src/budget.ts";
-import { EMPTY_POLICY_FILE } from "../src/policy.ts";
 import { loadSettings } from "../src/settings.ts";
 import { DEFAULT_WAIT_HOURS } from "../src/waiting.ts";
 
@@ -36,8 +35,6 @@ describe("loadSettings", () => {
         rules: SYSTEM_PROMPT,
         rulesFile: null,
         accepted: null,
-        policy: EMPTY_POLICY_FILE,
-        policyFile: null,
       },
     });
   });

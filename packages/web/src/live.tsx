@@ -1,7 +1,6 @@
 import type {
   Changes,
   ClientActivity,
-  ClientApproval,
   ClientSession,
   ClientTurn,
   ContextUse,
@@ -280,7 +279,6 @@ function Composer({
 export function LiveView({
   id,
   sessions,
-  approvals,
   activity: relayed,
   connected,
   send,
@@ -288,7 +286,6 @@ export function LiveView({
 }: {
   id: string | null;
   sessions: ClientSession[];
-  approvals: ClientApproval[];
   activity: ClientActivity | null;
   connected: boolean;
   send: SendToSession;
@@ -312,8 +309,7 @@ export function LiveView({
       </section>
     );
   }
-  const status = sessionStatus(session, approvals);
-  const approval = approvals.find((a) => a.sessionId === session.sessionId);
+  const status = sessionStatus(session);
   const activity = relayed?.sessionId === session.sessionId ? relayed : null;
   const changes = activity?.changes ?? null;
   return (
@@ -379,14 +375,6 @@ export function LiveView({
           ))}
         </div>
         <div className="live-stream" role="tabpanel" aria-label="Stream">
-          {approval ? (
-            <p className="live-wait">
-              <span className="amber">Waiting for your approval</span> ·{" "}
-              <a className="link" href={href("approval", approval.requestId)}>
-                Review
-              </a>
-            </p>
-          ) : null}
           <Untrusted end={<Word status={status} />}>
             <Stream session={session} activity={activity} />
           </Untrusted>
