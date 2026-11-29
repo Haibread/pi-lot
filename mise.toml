@@ -3,7 +3,6 @@ min_version = "2026.11.14"
 [tools]
 actionlint = "1.7.12"
 bun = "1.4.5"
-caddy = "2.11.9"
 "npm:@earendil-works/pi-coding-agent" = "1.7.0"
 pre-commit = "4.7.0"
 task = "3.54.0"
