@@ -287,7 +287,14 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       });
       return;
     }
-    if (input.data.type === "session.follow") {
+    if (input.data.type === "message") {
+      hub.receive(conversation, {
+        channel: "terminal",
+        user: "owner",
+        text: input.data.text,
+        attachments: [],
+      });
+    } else if (input.data.type === "session.follow") {
       hub.follow(conversation, input.data.sessionId);
     } else if (input.data.type === "session.send") {
       const { sessionId, text, delivery } = input.data;

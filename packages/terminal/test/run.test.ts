@@ -169,6 +169,40 @@ describe("terminal client", () => {
     expect(lines).toContain("── turn started 10:01:00, from the terminal");
   });
 
+  test("chats with the hub: each line typed is a message, its replies quoted and escaped", async () => {
+    const hub = fakeHub((input, reply) => {
+      if (input.type === "message") {
+        reply({ type: "queued", position: 1 });
+        reply({ type: "reply", text: `Started s-2.\n\u001b[2Jdone with ${input.text}` });
+        reply({ type: "notice", text: "Session s-2 on dev-1 finished." });
+      }
+    });
+    const keyboard = typed();
+    const lines: string[] = [];
+    const done = run({
+      url: hub.url,
+      token: TOKEN,
+      command: { kind: "chat" },
+      delivery: "steer",
+      input: keyboard.input,
+      write: (line) => lines.push(line),
+    });
+    await until(() => lines.length > 0);
+    keyboard.push(" ");
+    keyboard.push("list the files");
+    await until(() => lines.includes("notice: Session s-2 on dev-1 finished."));
+    keyboard.push(null);
+    expect(await done).toBe(0);
+    expect(hub.inputs).toEqual([{ type: "message", text: "list the files" }]);
+    expect(lines).toEqual([
+      "Talking to the hub. Each line you type is sent to it; Ctrl-D quits.",
+      "queued: position 1",
+      "hub │ Started s-2.",
+      "hub │ \\x1b[2Jdone with list the files",
+      "notice: Session s-2 on dev-1 finished.",
+    ]);
+  });
+
   test("says when the token is refused, revoked, or the session unknown", async () => {
     const hub = fakeHub((input, reply) => {
       if (input.type === "session.send") {

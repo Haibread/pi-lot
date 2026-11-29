@@ -79,3 +79,10 @@ export function activityLines(
   }
   return lines;
 }
+
+// The hub's reply carries text a session wrote, so it is quoted like session output.
+export function replyLines(text: string): string[] {
+  return printable(text)
+    .split("\n")
+    .map((line) => `hub │ ${line}`);
+}

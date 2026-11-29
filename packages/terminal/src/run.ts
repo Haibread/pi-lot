@@ -5,7 +5,7 @@ import {
   TerminalOutput,
 } from "@pi-lot/protocol";
 import type { Command } from "./config.ts";
-import { activityLines, printable, sessionLines } from "./render.ts";
+import { activityLines, printable, replyLines, sessionLines } from "./render.ts";
 
 export const CLOSE_REVOKED = 4403;
 
@@ -14,7 +14,7 @@ export interface RunOptions {
   token: string;
   command: Command;
   delivery: Delivery;
-  // The lines the owner types, sent to the followed session.
+  // The lines the owner types, sent to the followed session or, in a chat, to the hub.
   input: AsyncIterable<string>;
   write: (line: string) => void;
 }
@@ -34,6 +34,18 @@ export function run(options: RunOptions): Promise<number> {
     leaving = true;
     socket.close(1000);
   };
+  // Ctrl-D ends the input, and the client with it.
+  const sendLines = async (toInput: (text: string) => unknown) => {
+    for await (const line of options.input) {
+      const text = line.trim();
+      if (text !== "" && socket.readyState === WebSocket.OPEN) {
+        send(toInput(text));
+      }
+    }
+    if (socket.readyState === WebSocket.OPEN) {
+      leave();
+    }
+  };
 
   return new Promise((resolve) => {
     let code = 0;
@@ -42,22 +54,15 @@ export function run(options: RunOptions): Promise<number> {
       if (command.kind === "follow") {
         send({ type: "session.follow", sessionId: command.sessionId });
         write(`Following ${command.sessionId}. Each line you type is sent to it; Ctrl-D quits.`);
-        void (async () => {
-          for await (const line of options.input) {
-            const text = line.trim();
-            if (text !== "" && socket.readyState === WebSocket.OPEN) {
-              send({
-                type: "session.send",
-                sessionId: command.sessionId,
-                text,
-                delivery: options.delivery,
-              });
-            }
-          }
-          if (socket.readyState === WebSocket.OPEN) {
-            leave();
-          }
-        })();
+        void sendLines((text) => ({
+          type: "session.send",
+          sessionId: command.sessionId,
+          text,
+          delivery: options.delivery,
+        }));
+      } else if (command.kind === "chat") {
+        write("Talking to the hub. Each line you type is sent to it; Ctrl-D quits.");
+        void sendLines((text) => ({ type: "message", text }));
       }
     });
     socket.addEventListener("message", (message) => {
@@ -74,6 +79,14 @@ export function run(options: RunOptions): Promise<number> {
       const output = parsed.data;
       if (output.type === "notice" || output.type === "error") {
         write(`${output.type}: ${printable(output.text)}`);
+      } else if (output.type === "reply") {
+        for (const line of replyLines(output.text)) {
+          write(line);
+        }
+      } else if (output.type === "queued") {
+        write(`queued: position ${output.position}`);
+      } else if (command.kind === "chat") {
+        return;
       } else if (output.type === "sessions") {
         if (command.kind === "list") {
           for (const line of sessionLines(output.sessions)) {

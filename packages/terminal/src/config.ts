@@ -20,13 +20,15 @@ export const TerminalConfig = z.object({
 });
 export type TerminalConfig = z.infer<typeof TerminalConfig>;
 
-export type Command = { kind: "list" } | { kind: "follow"; sessionId: string };
+export type Command = { kind: "list" } | { kind: "follow"; sessionId: string } | { kind: "chat" };
 
 export const USAGE = `Usage: pi-lot-terminal list [options]
        pi-lot-terminal follow <session> [options]
+       pi-lot-terminal chat [options]
 
 list prints the hub's sessions. follow shows what a session does as it runs, and sends it each
-line you type.
+line you type. chat sends each line you type to the hub, as the web chat does, and prints its
+replies and notices.
 
 Options (each one also reads the environment variable in brackets):
   --public-url <url>      The hub's address, as the browser opens it [PI_LOT_PUBLIC_URL]
@@ -70,10 +72,12 @@ export function loadTerminalConfig(
   let command: Command;
   if (name === "list" && sessionId === undefined) {
     command = { kind: "list" };
+  } else if (name === "chat" && sessionId === undefined) {
+    command = { kind: "chat" };
   } else if (name === "follow" && sessionId !== undefined && rest.length === 0) {
     command = { kind: "follow", sessionId };
   } else {
-    return { kind: "error", message: "Expected `list` or `follow <session>`." };
+    return { kind: "error", message: "Expected `list`, `follow <session>` or `chat`." };
   }
   const config = TerminalConfig.safeParse({
     publicUrl: values["public-url"] ?? env.PI_LOT_PUBLIC_URL,

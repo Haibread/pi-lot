@@ -169,7 +169,7 @@ Mistral receives the audio of your voice messages and the text of the replies it
 
 ### Terminal
 
-At a workstation, the terminal client follows a session and sends it messages, without a browser. It cannot enrol workstations, or change passkeys or terminal tokens.
+At a workstation, the terminal client talks to the hub, and follows a session and sends it messages, without a browser. It cannot enrol workstations, or change passkeys or terminal tokens.
 
 1. Under **Machines → Terminals**, **Create a token**, name it after the machine, and confirm with your passkey: each confirmation creates one token. The token is shown once.
 2. Save it on the workstation, typed at a prompt that does not echo it, in a file only you can read (bash or zsh):
@@ -182,7 +182,11 @@ mkdir -p ~/.config/pi-lot
 (umask 077 && read -rs token && printf '%s\n' "$token" > ~/.config/pi-lot/terminal-token)
 ```
 
-3. List the sessions, then follow one:
+3. Talk to the hub, list the sessions, or follow one:
+
+```sh
+PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts chat
+```
 
 ```sh
 PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts list
@@ -192,7 +196,7 @@ PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts li
 PI_LOT_PUBLIC_URL=https://pilot.example.com bun packages/terminal/src/main.ts follow <session>
 ```
 
-`follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. Session output is printed with its control characters as codes, under a `│` margin.
+`chat` sends each line you type to the hub, as the web chat does, and prints its replies under a `hub │` margin, its queue position and its notices, among them the end of the sessions it starts; Ctrl-D quits. `follow` prints the session's tool calls and messages as they happen, and sends each line you type as a steer, or as a follow-up with `--follow-up`; Ctrl-D quits. A turn your message starts or steers is marked "from the terminal", there, in **Live** and on **Overview**. Session output and the hub's replies are printed with their control characters as codes, under a `│` margin.
 
 **Machines → Terminals** lists each token with when it was created and last used, and whether its terminal is connected. **Revoke…** disconnects it at once and refuses the token from then on; create a new one to connect again. The client does not reconnect after the hub restarts: run it again.
 
