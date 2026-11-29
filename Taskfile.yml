@@ -43,7 +43,7 @@ tasks:
         env -u PI_LOT_DISCORD_TOKEN -u PI_LOT_DISCORD_OWNER_ID
         bun packages/hub/src/main.ts --model {{.MODEL}} --port 8485
         --public-url http://localhost:8485
-        --state-dir {{.HOME}}/.local/state/pi-lot-dev --log-level debug
+        --state-dir {{.HOME}}/.local/state/pi-lot-dev --log-level debug --dev-no-auth
 
   dev:worker:
     internal: true
@@ -70,11 +70,11 @@ tasks:
     interactive: true
     env:
       PI_LOT_PUBLIC_URL: http://localhost:8485
-      PI_LOT_TERMINAL_TOKEN_FILE: "{{.HOME}}/.config/pi-lot/terminal-token-dev"
+      PI_LOT_TERMINAL_NO_TOKEN: "true"
     cmds:
       - bun packages/terminal/src/main.ts chat
 
   dev:reset:
-    desc: Delete everything the dev hub and worker keep, and the dev terminal token
+    desc: Delete everything the dev hub and worker keep
     cmds:
-      - rm -rf {{.HOME}}/.local/state/pi-lot-dev {{.HOME}}/.local/state/pi-lot-worker-dev {{.HOME}}/.cache/pi-lot-dev {{.HOME}}/.config/pi-lot/terminal-token-dev
+      - rm -rf {{.HOME}}/.local/state/pi-lot-dev {{.HOME}}/.local/state/pi-lot-worker-dev {{.HOME}}/.cache/pi-lot-dev

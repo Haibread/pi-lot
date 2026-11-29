@@ -21,14 +21,15 @@ export async function until(check: () => boolean, timeoutMs = 10_000): Promise<v
   }
 }
 
-export async function startTestHub() {
+export async function startTestHub(options: { devNoAuth?: boolean } = {}) {
   const cleanups: Array<() => void | Promise<void>> = [];
   const registry = new Registry();
   const scripted = await scriptedAgent(registry);
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const port = probe.port;
   probe.stop(true);
-  const origin = `http://localhost:${port}`;
+  // Without authentication the hub serves its public URL's host only, which the page opens.
+  const origin = `http://${options.devNoAuth ? "127.0.0.1" : "localhost"}:${port}`;
   const store = new Store(":memory:");
   const hub = new Hub({
     registry: scripted.registry,
@@ -46,6 +47,7 @@ export async function startTestHub() {
     workstations,
     terminals,
     link: store.link,
+    devNoAuth: options.devNoAuth ?? false,
   });
   cleanups.push(() => {
     server.stop(true);

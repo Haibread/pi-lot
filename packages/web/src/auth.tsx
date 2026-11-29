@@ -2,7 +2,11 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { useEffect, useState } from "react";
 import { z } from "zod";
 
-export const AuthState = z.object({ registered: z.boolean(), authenticated: z.boolean() });
+export const AuthState = z.object({
+  registered: z.boolean(),
+  authenticated: z.boolean(),
+  devNoAuth: z.boolean(),
+});
 export type AuthState = z.infer<typeof AuthState>;
 
 const ErrorBody = z.object({ error: z.string() });
