@@ -1,6 +1,4 @@
 #!/usr/bin/env bun
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createHubAgent } from "./agent.ts";
@@ -9,7 +7,9 @@ import { DiscordChannel } from "./channels/discord.ts";
 import { DiscordJsGateway } from "./channels/discord-js.ts";
 import { loadHubConfig, USAGE } from "./config.ts";
 import { Hub } from "./hub.ts";
+import { isolateHubProcess } from "./isolation.ts";
 import { configureLogging, log } from "./log.ts";
+import { CHECKED_BRIDGE, isUncheckedBridge, loadProviderExtensions } from "./providers.ts";
 import { Registry } from "./registry.ts";
 import { startServer } from "./server.ts";
 import { MistralSpeech } from "./speech.ts";
@@ -30,7 +30,30 @@ if (result.kind === "error") {
 const { config } = result;
 await configureLogging(config.logLevel, config.logFormat);
 
+// The hub session reads no files: it runs in an empty directory of its own.
+const cwd = isolateHubProcess(config.claudeConfigDir);
+
 const modelRuntime = await ModelRuntime.create();
+const extensions = await loadProviderExtensions(config.providerExtensions, modelRuntime, cwd);
+if (!extensions.ok) {
+  log.fatal("extension.refused", { error: extensions.error });
+  process.exit(2);
+}
+for (const extension of extensions.value) {
+  log.info("extension.loaded", { ...extension });
+  if (isUncheckedBridge(extension)) {
+    log.warning("extension.unchecked", {
+      path: extension.path,
+      version: extension.package?.version,
+      checked: CHECKED_BRIDGE.version,
+      message:
+        "the hub's isolation of Claude Code is checked against another pi-claude-bridge version",
+    });
+  }
+}
+if (config.claudeConfigDir !== null) {
+  log.info("extension.claude_config_dir", { dir: config.claudeConfigDir });
+}
 const [provider = "", ...rest] = config.model.split("/");
 const model = modelRuntime.getModel(provider, rest.join("/"));
 if (!model) {
@@ -38,8 +61,6 @@ if (!model) {
   process.exit(2);
 }
 
-// The hub session reads no files: it runs in an empty directory of its own.
-const cwd = mkdtempSync(join(tmpdir(), "pi-lot-hub-"));
 const store = new Store(join(config.stateDir, "hub.db"));
 const registry = new Registry({ persistence: store });
 const agent = await createHubAgent({ registry, cwd, modelRuntime, model });
