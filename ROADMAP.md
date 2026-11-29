@@ -11,9 +11,10 @@ chat at the centre, a sessions tree, a session stream and live session cards.
 
 Today the owner reads dashboards and fills forms. The vision is a conversation
 with the hub agent: the owner asks for something, the hub starts the sessions,
-and changes its own configuration when asked. The hub proposes a typed diff of
-`hub.yaml`, one click applies it, a passkey is required when the change widens
-what agents may do, and every change can be undone. Tracked in
+and changes its own configuration when asked. The hub proposes a typed change
+to its configuration, which code applies after the owner's click (a passkey is
+required when the change widens what agents may do), and every change can be
+undone. Tracked in
 [#70](https://github.com/Haibread/pi-lot/issues/70).
 
 ## Long-lived agents and where sessions run
@@ -67,7 +68,8 @@ interface gains a command palette
 
 ## Web redesign
 
-The chat with the hub moves to the centre of the interface. Workers give way
-to a tree of sessions, each opening onto a stream of what it does, and live
-session cards appear in the chat as work starts and finishes. The
+The chat with the hub moves to the centre of the interface. A tree of
+workers, sessions and sub-sessions lets each session open onto a stream of
+what it does, and live session cards appear in the chat as work starts and
+finishes. The dashboard stays as a view of its own beside the chat. The
 [mockups](design/vision/index.html) are the visual reference.
