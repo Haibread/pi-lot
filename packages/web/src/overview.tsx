@@ -201,7 +201,9 @@ export function OverviewView({
                   .slice(0, 5)
                   .map(({ text, index }) => (
                     <a className="row" key={index} href={href("reply", index + 1)}>
-                      <FileText className="icon c-ic" aria-hidden="true" />
+                      <span className="tile tile-session c-ic">
+                        <FileText className="icon" aria-hidden="true" />
+                      </span>
                       <span className="cell c-t">{firstLine(text)}</span>
                       <span className="cell c-s sub2 num">
                         Reply {index + 1} · {count(text.split(/\s+/).length, "word")}

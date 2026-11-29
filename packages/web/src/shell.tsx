@@ -1,11 +1,12 @@
 import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import {
   Activity,
+  Coins,
   Contrast,
   LayoutGrid,
   LogOut,
   MessageSquare,
-  Send,
+  SendHorizontal,
   Server,
   X,
 } from "lucide-react";
@@ -93,6 +94,7 @@ export function Header({
           <span className="s-word">{link.word}</span>
         </span>
         <a className="s-item s-spend" href={href("overview")}>
+          <Coins className="icon-sm" aria-hidden="true" />
           <span className="s-word">Spend</span> <b>{spent}</b>
         </a>
       </div>
@@ -106,7 +108,7 @@ export function Header({
         >
           <MessageSquare className="icon" aria-hidden="true" />
           <span className="lbl">Chat</span>
-          <Badge n={state.unread} />
+          <Badge n={state.unread} tone="dot" />
         </button>
         <button
           type="button"
@@ -338,10 +340,10 @@ export function ChatDrawer({
         />
         <button
           type="submit"
-          className="btn btn-secondary"
+          className="btn btn-primary"
           disabled={!state.connected || draft.trim().length === 0}
         >
-          <Send className="icon" aria-hidden="true" />
+          <SendHorizontal className="icon" aria-hidden="true" />
           Send
         </button>
       </form>
