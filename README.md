@@ -110,23 +110,74 @@ The web interface asks for a passkey. A browser only offers passkeys on `localho
 
 ### Usage
 
-Start the hub:
+These steps take a fresh clone, on one machine, to a message answered by a Pi session, from the web interface and then from the terminal. The hub and the worker each run in a terminal of their own.
+
+1. Make a throwaway repository for the sessions to work in: nothing asks before a session runs a command (see below).
+
+```sh
+mkdir -p ~/pilot-demo
+```
+
+```sh
+git -C ~/pilot-demo init -q -b main
+```
+
+```sh
+git -C ~/pilot-demo commit -q --allow-empty -m init
+```
+
+2. Start the hub, with any model Pi knows and has credentials for:
 
 ```sh
 bun packages/hub/src/main.ts --model anthropic/claude-sonnet-5-5
 ```
 
-Start a worker on a workstation:
+On its first start it logs a setup link, `http://localhost:8484/#setup=…`.
+
+3. In a second terminal, start a worker that lets sessions run in the throwaway repository:
 
 ```sh
-bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/git
+bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8484/worker --allowed-dirs ~/pilot-demo
 ```
 
-On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…`. Open it and register a passkey: that link works once, and from then on passkeys are the only way in. It is the only one: when it is lost, stop the hub, delete `hub.db` (with `hub.db-wal` and `hub.db-shm`) from its state directory and start it again: it logs a new setup link, and every workstation waits for your approval again.
+On its first start it creates its key and logs a code such as `83T5-9E1M`.
 
-On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
+4. Open the setup link and register a passkey. The link works once; from then on the passkey is the only way in.
+5. Under **Needs you**, open **Enrol <hostname>**, check that the code matches the worker's, then **Approve**. **Machines** shows the workstation online; it connects on its own from then on.
+6. Open **Chat** and send `List the files of /home/<you>/pilot-demo`, with the directory as an absolute path. The hub replies that it started a session; **Overview** lists it, and **Live** shows its tool calls and messages as they come. A notice tells you when it has finished: ask `What did the session find?`, and the hub answers from its result.
+7. Create a terminal token and save it, as steps 1 and 2 of [Terminal](#terminal) say, then talk to the hub from the terminal:
 
-Open <http://localhost:8484>, sign in, open **Chat** and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
+```sh
+PI_LOT_PUBLIC_URL=http://localhost:8484 bun packages/terminal/src/main.ts chat
+```
+
+Send `Summarise the README of /home/<you>/pilot-demo`: the reply prints under `hub │`, then the notice of the session's end. Ctrl-D quits.
+
+8. List the sessions, then follow one and steer it with a line:
+
+```sh
+PI_LOT_PUBLIC_URL=http://localhost:8484 bun packages/terminal/src/main.ts list
+```
+
+```sh
+PI_LOT_PUBLIC_URL=http://localhost:8484 bun packages/terminal/src/main.ts follow <session>
+```
+
+Type `Now count the lines`: the session's tool calls and messages print as they happen, and the turn shows "from the terminal". Ctrl-D quits.
+
+When the chat answers "The hub could not answer this message.", the hub's model has no credentials: run `pi auth` on the hub's machine, then restart the hub. A session that fails at once on the workstation means the same for the workstation's `pi`.
+
+To start over, stop the hub and the worker with Ctrl-C, then delete what they keep, in the default directories, and the throwaway repository with its worktrees:
+
+```sh
+rm -rf ~/.local/state/pi-lot ~/.local/state/pi-lot-worker ~/.config/pi-lot/terminal-token
+```
+
+```sh
+rm -rf ~/pilot-demo ~/.cache/pi-lot/worktrees/pilot-demo
+```
+
+The hub has one passkey. When it is lost, stop the hub, delete `hub.db` (with `hub.db-wal` and `hub.db-shm`) from its state directory and start it again: it logs a new setup link, and every workstation waits for your approval again. Revoking a workstation under **Machines** disconnects it and refuses its key from then on.
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`. Nothing asks for your approval before a session runs a command: it can push to any branch, delete files and read whatever the worker's user can, inside and outside its worktree. `--allowed-dirs` only bounds the directories a session starts in. Point it at repositories you can afford a session to damage, and protect the branches that matter on the forge (a GitHub ruleset, for instance).
 
