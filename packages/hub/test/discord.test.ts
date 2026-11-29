@@ -12,8 +12,7 @@ import {
 } from "../src/channels/discord.ts";
 import { messageOptions } from "../src/channels/discord-js.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, proposalNotice } from "../src/hub.ts";
-import { RULE_MAX_CHARS } from "../src/memory.ts";
+import { Hub } from "../src/hub.ts";
 import { Store } from "../src/store.ts";
 import type { Voice } from "../src/voice.ts";
 import { fakeVoice, fakeWorker, Registry, scriptedAgent, sequentialIds } from "./support.ts";
@@ -100,8 +99,8 @@ const settle = () => Bun.sleep(5);
 
 async function setup(voice?: Voice) {
   const registry = new Registry({ newId: sequentialIds() });
-  const { agent, router, memory, script, prompts } = await scriptedAgent(registry);
-  const hub = new Hub({ router, agent, memory, ...(voice ? { voice } : {}) });
+  const { agent, script, prompts } = await scriptedAgent(registry);
+  const hub = new Hub({ registry, agent, ...(voice ? { voice } : {}) });
   const workerCommands = fakeWorker(registry);
   const gateway = new FakeGateway();
   const discord = new DiscordChannel({ hub, gateway, ownerId: OWNER, channelIds: [ALLOWED] });
@@ -120,7 +119,6 @@ async function setup(voice?: Voice) {
   return {
     hub,
     gateway,
-    memory,
     script,
     prompts,
     workerCommands,
@@ -232,44 +230,11 @@ describe("DiscordChannel, voice messages", () => {
   });
 });
 
-describe("DiscordChannel, rule proposals", () => {
-  // Every character escaped, every line quoted: the rule still shows whole, in one message.
-  const worstCases = [
-    `a${"\n".repeat(RULE_MAX_CHARS - 2)}a`,
-    "-".repeat(RULE_MAX_CHARS),
-    "-\n".repeat(RULE_MAX_CHARS / 2).trim(),
-    "\\`*_~|>#[]()<-".repeat(RULE_MAX_CHARS).slice(0, RULE_MAX_CHARS),
-  ];
-
-  test("shows the longest proposal in full in one message, escaped, when proposed and listed", async () => {
-    const { gateway, memory, turn, ownerWrites } = await setup();
-    await ownerWrites();
-    for (const text of worstCases) {
-      const proposed = memory.propose(text);
-      if (!proposed.ok) {
-        throw new Error(proposed.error);
-      }
-      await settle();
-      const expected = escapeMarkdown(proposalNotice(proposed.value, text.trim()));
-      expect(expected.length).toBeLessThanOrEqual(DISCORD_CAPABILITIES.maxLength);
-      expect(gateway.sent.at(-1)?.message).toEqual({ content: expected, buttons: [], files: [] });
-    }
-    const before = gateway.sent.length;
-    gateway.message(OWNER, "/rule");
-    await turn();
-    const listed = gateway.sent.slice(before).map(({ message }) => message.content);
-    expect(listed).toEqual(
-      memory.proposals().map((p) => escapeMarkdown(proposalNotice(p.id, p.text))),
-    );
-    expect(listed).toHaveLength(worstCases.length);
-  });
-});
-
 describe("DiscordChannel.connect", () => {
   async function unreachable(failStarts: number) {
     const registry = new Registry({ newId: sequentialIds() });
-    const { agent, router, memory } = await scriptedAgent(registry);
-    const hub = new Hub({ router, agent, memory });
+    const { agent } = await scriptedAgent(registry);
+    const hub = new Hub({ registry, agent });
     const gateway = new FakeGateway();
     gateway.failStarts = failStarts;
     const statuses: boolean[] = [];
@@ -318,7 +283,7 @@ describe("DiscordChannel.connect", () => {
       capabilities: WEB_CAPABILITIES,
       send: (output) => late.push(output),
     });
-    expect(late.map((o) => o.type)).toEqual(["sessions", "waiting", "budget", "notice"]);
+    expect(late.map((o) => o.type)).toEqual(["sessions", "notice"]);
   });
 
   test("stops retrying once the channel is stopped", async () => {
@@ -376,8 +341,8 @@ describe("session threads", () => {
       sessions: { sessionId: string; cwd: string; status: "running" | "exited" }[],
     ) => {
       const registry = new Registry({ newId: sequentialIds(), persistence: store });
-      const { agent, router, memory, script } = await scriptedAgent(registry);
-      const hub = new Hub({ router, agent, memory });
+      const { agent, script } = await scriptedAgent(registry);
+      const hub = new Hub({ registry, agent });
       const workerCommands = fakeWorker(registry, { sessions });
       const gateway = new FakeGateway();
       const discord = new DiscordChannel({
@@ -395,8 +360,8 @@ describe("session threads", () => {
 
     const firstRun = async (store: Store) => {
       const registry = new Registry({ newId: sequentialIds(), persistence: store });
-      const { agent, router, memory, script } = await scriptedAgent(registry);
-      const hub = new Hub({ router, agent, memory });
+      const { agent, script } = await scriptedAgent(registry);
+      const hub = new Hub({ registry, agent });
       fakeWorker(registry);
       const gateway = new FakeGateway();
       await new DiscordChannel({

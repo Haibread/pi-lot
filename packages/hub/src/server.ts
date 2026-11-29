@@ -616,8 +616,6 @@ export function startServer(options: ServerOptions): Server<SocketData> {
             }
           } else if (input.data.type === "session.follow") {
             hub.follow(conversation, input.data.sessionId);
-          } else if (input.data.type === "waiting.cancel") {
-            hub.cancelWaiting(conversation, input.data.id);
           } else {
             hub.receive(conversation, {
               channel: "web",

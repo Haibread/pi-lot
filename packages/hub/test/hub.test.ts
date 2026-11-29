@@ -3,18 +3,15 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ClientSession, ClientWaiting } from "@pi-lot/protocol";
+import type { ClientSession } from "@pi-lot/protocol";
 import { type Agent, HUB_TOOL_NAMES, SYSTEM_PROMPT } from "../src/agent.ts";
-import { Budget, NO_LIMITS } from "../src/budget.ts";
 import type { Conversation, Output } from "../src/channel.ts";
 import { WEB_CAPABILITIES } from "../src/channels/web.ts";
-import { Hub, proposalNotice, queueAlert, VOICE_OFF } from "../src/hub.ts";
+import { Hub, queueAlert, VOICE_OFF } from "../src/hub.ts";
 import type { SessionRecord } from "../src/registry.ts";
-import { Router } from "../src/routing.ts";
 import { Store } from "../src/store.ts";
 import { untrusted } from "../src/untrusted.ts";
 import type { Voice } from "../src/voice.ts";
-import { WaitingRequests } from "../src/waiting.ts";
 import {
   fakeVoice,
   fakeWorker,
@@ -24,30 +21,25 @@ import {
   VOICE_NOTE,
 } from "./support.ts";
 
-// Session and waiting lists go to `sessions` and `waiting`, so `received` holds what the hub said.
+// Session lists go to `sessions`, so `received` holds what the hub said.
 type Recorded = Conversation & {
   received: Output[];
   sessions: ClientSession[][];
-  waiting: ClientWaiting[][];
 };
 
 function client(id = "c1", capabilities = WEB_CAPABILITIES): Recorded {
   const received: Output[] = [];
   const sessions: ClientSession[][] = [];
-  const waiting: ClientWaiting[][] = [];
   return {
     id,
     channel: "test",
     capabilities,
     received,
     sessions,
-    waiting,
     send: (output) => {
       if (output.type === "sessions") {
         sessions.push(output.sessions);
-      } else if (output.type === "waiting") {
-        waiting.push(output.requests);
-      } else if (output.type !== "budget") {
+      } else {
         received.push(output);
       }
     },
@@ -66,22 +58,16 @@ function toolResultOf(context: { messages: { role: string; content?: unknown }[]
   return last.content.map((part) => ("text" in part ? part.text : "")).join("");
 }
 
-async function setup(configFile?: string, sessionsEveryMs?: number, voice?: Voice) {
+async function setup(sessionsEveryMs?: number, voice?: Voice) {
   const registry = new Registry({ newId: sequentialIds() });
-  const scripted = await scriptedAgent(
-    registry,
-    undefined,
-    configFile === undefined ? undefined : dirname(configFile),
-  );
+  const scripted = await scriptedAgent(registry);
   const hub = new Hub({
-    router: scripted.router,
+    registry,
     agent: scripted.agent,
-    memory: scripted.memory,
-    ...(configFile === undefined ? {} : { configFile }),
     ...(sessionsEveryMs === undefined ? {} : { sessionsEveryMs }),
     ...(voice === undefined ? {} : { voice }),
   });
-  return { registry, hub, ...scripted };
+  return { hub, ...scripted };
 }
 
 describe("Hub", () => {
@@ -262,7 +248,7 @@ describe("session activity", () => {
   });
 
   test("the session list carries the turn and the context, one list per interval", async () => {
-    const { registry, hub } = await setup(undefined, 20);
+    const { registry, hub } = await setup(20);
     fakeWorker(registry);
     registry.createSession({ worker: "dev-1", cwd: "/srv/repos/app", prompt: "go" });
     const c = client();
@@ -337,315 +323,6 @@ describe("session activity", () => {
   });
 });
 
-describe("designating a workstation", () => {
-  test("@<workstation> holds the turn to that workstation and reaches the LLM without the prefix", async () => {
-    const { registry, hub, script, prompts } = await setup();
-    const sent = fakeWorker(registry, { name: "dev-1" });
-    fakeWorker(registry, { name: "dev-2" });
-    let refusal = "";
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", { workstation: "dev-1", cwd: "/srv/repos", prompt: "go" }),
-      ),
-      (context) => {
-        refusal = toolResultOf(context);
-        return fauxAssistantMessage("Only dev-2, then.");
-      },
-    ]);
-    const c = client();
-    say(hub, c, "@dev-2 run the tests");
-    await hub.idle();
-    expect(sent).toEqual([]);
-    expect(refusal).toBe("Refused: the user designated dev-2 for this message");
-    expect(prompts[0]).toContain("The user designated workstation dev-2 for this message");
-    expect(prompts[0]).toEndWith("\n\nrun the tests");
-    expect(hub.router.designated).toBeNull();
-  });
-
-  test("an unknown workstation is answered by the hub's code, without the LLM", async () => {
-    const { hub, prompts } = await setup();
-    const c = client();
-    say(hub, c, "@dev-9 run the tests");
-    say(hub, c, "@dev-9");
-    await hub.idle();
-    expect(c.received).toEqual([
-      { type: "error", text: "Unknown workstation @dev-9." },
-      { type: "queued", position: 1 },
-      { type: "error", text: "Unknown workstation @dev-9." },
-    ]);
-    expect(prompts).toEqual([]);
-  });
-});
-
-describe("waiting for an offline workstation", () => {
-  const HOUR = 3_600_000;
-
-  async function waitingSetup() {
-    let now = Date.parse("2026-11-28T12:00:00.000Z");
-    let ids = 0;
-    const registry = new Registry({ newId: sequentialIds() });
-    const waiting = new WaitingRequests({ now: () => now, newId: () => `w-${++ids}` });
-    const router = new Router(registry, [], new Budget(), waiting);
-    const scripted = await scriptedAgent(registry, router);
-    const hub = new Hub({
-      router,
-      agent: scripted.agent,
-      memory: scripted.memory,
-    });
-    const c = client();
-    hub.connect(c);
-    const offline = () => {
-      fakeWorker(registry);
-      registry.disconnectWorker("dev-1");
-    };
-    return {
-      registry,
-      hub,
-      waiting,
-      c,
-      offline,
-      advance: (ms: number) => (now += ms),
-      ...scripted,
-    };
-  }
-
-  // A workstation's hello is handled, then the hub tries what waits, once per tick.
-  const settled = () => Bun.sleep(0);
-
-  const background = (router: Router, label = "bench") =>
-    router.createSession({
-      workstation: "dev-1",
-      cwd: "/srv/repos/app",
-      prompt: "run the benchmarks",
-      label,
-      urgency: "background",
-    });
-
-  test("the LLM leaves a background request waiting; it starts when the workstation is back, and the owner is told both times", async () => {
-    const { registry, hub, c, offline, script, prompts } = await waitingSetup();
-    offline();
-    let toolResult = "";
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", {
-          workstation: "dev-1",
-          cwd: "/srv/repos/app",
-          prompt: "run the benchmarks",
-          label: "bench",
-          urgency: "background",
-        }),
-      ),
-      (context) => {
-        toolResult = toolResultOf(context);
-        return fauxAssistantMessage("It waits for dev-1.");
-      },
-      fauxAssistantMessage("Started."),
-    ]);
-    say(hub, c, "run the benchmarks on dev-1 when it is back");
-    await hub.idle();
-
-    expect(toolResult).toBe(
-      "Waiting as w-1 for dev-1: the hub's code starts it when one is back, within 24 h, and tells the user.",
-    );
-    expect(c.received).toEqual([
-      {
-        type: "notice",
-        text: 'Waiting for dev-1: "bench" (w-1) starts when it is back, or is dropped after 24 h.',
-      },
-      { type: "reply", text: "It waits for dev-1." },
-    ]);
-    expect(c.waiting.at(-1)).toMatchObject([
-      {
-        id: "w-1",
-        workstations: ["dev-1"],
-        cwd: "/srv/repos/app",
-        label: "bench",
-        expiresAt: Date.parse("2026-11-29T12:00:00.000Z"),
-        held: null,
-      },
-    ]);
-
-    const sent = fakeWorker(registry);
-    await settled();
-    expect(sent).toEqual([
-      {
-        type: "session.create",
-        body: {
-          sessionId: "s-1",
-          cwd: "/srv/repos/app",
-          prompt: "run the benchmarks",
-          label: "bench",
-        },
-      },
-    ]);
-    expect(c.received.at(-1)).toEqual({
-      type: "notice",
-      text: 'dev-1 is back: started "bench" (s-1) for the waiting request w-1.',
-    });
-    expect(c.waiting.at(-1)).toEqual([]);
-
-    say(hub, c, "how is it going?");
-    await hub.idle();
-    expect(prompts.at(-1)).toContain("Waiting request w-1 started as session s-1 on dev-1.");
-    expect(prompts.at(-1)).toContain(
-      "Requests waiting for a workstation (the hub's code starts each when one is back):\n- none",
-    );
-  });
-
-  test("an urgent request is refused with the alternatives the LLM offers the user", async () => {
-    const { hub, c, offline, script, waiting } = await waitingSetup();
-    offline();
-    let toolResult = "";
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("create_session", {
-          workstation: "dev-1",
-          cwd: "/srv/repos/app",
-          prompt: "fix the build",
-        }),
-      ),
-      (context) => {
-        toolResult = toolResultOf(context);
-        return fauxAssistantMessage("dev-1 is offline: wait for it?");
-      },
-    ]);
-    say(hub, c, "fix the build on dev-1, now");
-    await hub.idle();
-    expect(toolResult).toStartWith("Refused: dev-1 is offline. Offer the user: wait: ");
-    expect(waiting.list()).toEqual([]);
-  });
-
-  test("the state lists what waits, and a designated workstation not connected since the hub started is known", async () => {
-    const { registry, hub, router, c, script, prompts } = await waitingSetup();
-    registry.enrolled = () => ["dev-1"];
-    router.origin = c.id;
-    background(router);
-    script([fauxAssistantMessage("Noted.")]);
-    say(hub, c, "@dev-1 is it still waiting?");
-    await hub.idle();
-    expect(prompts[0]).toContain("- dev-1 (offline, not connected since the hub started)");
-    expect(prompts[0]).toContain(
-      '- "bench" (w-1) for dev-1 in /srv/repos/app, until 2026-11-29T12:00:00.000Z',
-    );
-  });
-
-  test("a request that waited too long is dropped, and the owner and the LLM are told", async () => {
-    const { hub, router, c, offline, waiting, advance, script, prompts } = await waitingSetup();
-    offline();
-    background(router);
-    advance(23 * HOUR);
-    hub.checkWaiting();
-    expect(waiting.list()).toHaveLength(1);
-    advance(HOUR);
-    hub.checkWaiting();
-    expect(waiting.list()).toEqual([]);
-    expect(c.received.at(-1)).toEqual({
-      type: "notice",
-      text: 'Dropped the waiting request "bench" (w-1): dev-1 did not come back within 24 h.',
-    });
-    script([fauxAssistantMessage("Sorry.")]);
-    say(hub, c, "did it run?");
-    await hub.idle();
-    expect(prompts[0]).toContain("Waiting request w-1 expired.");
-  });
-
-  test("a workstation back at its session limit holds the request, tells the owner once, and starts it when a session settles", async () => {
-    const { registry, hub, router, c, offline, waiting } = await waitingSetup();
-    offline();
-    background(router);
-    router.budget.configure({ ...NO_LIMITS, sessions: { perWorkstation: 1, total: null } });
-    registry.sessions.set("s-0", {
-      sessionId: "s-0",
-      worker: "dev-1",
-      cwd: "/srv/repos/app",
-      label: undefined,
-      status: "running",
-      cost: 0,
-    });
-    const sent = fakeWorker(registry, {
-      sessions: [{ sessionId: "s-0", cwd: "/srv/repos/app", status: "running" }],
-    });
-    await settled();
-    hub.checkWaiting();
-    const held = c.received.filter(
-      (o) => o.type === "notice" && o.text.startsWith("dev-1 is back, but"),
-    );
-    expect(held).toEqual([
-      {
-        type: "notice",
-        text: expect.stringContaining(
-          '"bench" (w-1) does not start yet: 1 sessions are active on dev-1, the limit is 1',
-        ),
-      },
-    ]);
-    expect(c.waiting.at(-1)?.[0]?.held).toContain("the limit is 1");
-    expect(sent).toEqual([]);
-
-    hub.workerEvent("dev-1", { type: "session.finished", body: { sessionId: "s-0", excerpt: "" } });
-    await settled();
-    expect(sent.map((command) => command.type)).toEqual(["session.create"]);
-    expect(waiting.list()).toEqual([]);
-  });
-
-  test("the session a waiting request starts gets its place in the conversation that asked", async () => {
-    const { registry, hub, router, offline } = await waitingSetup();
-    const thread = client("thread");
-    const opened: string[] = [];
-    const asking: Recorded = {
-      ...client("discord:1"),
-      openSession: (session) => {
-        opened.push(session.sessionId);
-        return thread;
-      },
-    };
-    hub.connect(asking);
-    offline();
-    router.origin = asking.id;
-    background(router);
-    fakeWorker(registry);
-    await settled();
-    expect(opened).toEqual(["s-1"]);
-    expect(thread.received).toEqual([
-      { type: "notice", text: 'dev-1 is back: started "bench" (s-1) for the waiting request w-1.' },
-    ]);
-  });
-
-  test("the owner cancels a waiting request from the web; the LLM learns it on the next turn", async () => {
-    const { hub, router, c, offline, waiting, script, prompts } = await waitingSetup();
-    offline();
-    background(router);
-    hub.cancelWaiting(c, "w-1");
-    expect(waiting.list()).toEqual([]);
-    expect(c.waiting.at(-1)).toEqual([]);
-    expect(c.received.at(-1)).toEqual({
-      type: "notice",
-      text: 'Cancelled the waiting request "bench" (w-1).',
-    });
-    hub.cancelWaiting(c, "w-1");
-    expect(c.received.at(-1)).toEqual({ type: "error", text: "Request w-1 is no longer waiting." });
-    script([fauxAssistantMessage("Understood.")]);
-    say(hub, c, "never mind");
-    await hub.idle();
-    expect(prompts[0]).toContain("The user cancelled waiting request w-1.");
-  });
-
-  test("a waiting request survives a hub restart through the store", () => {
-    const store = new Store(":memory:");
-    const before = new WaitingRequests({ persistence: store });
-    const added = before.add({
-      workstations: ["dev-1"],
-      project: null,
-      cwd: "/srv/repos/app",
-      prompt: "run the benchmarks",
-      label: null,
-      readOnly: false,
-      conversation: null,
-    });
-    const after = new WaitingRequests({ persistence: store });
-    expect(after.list()).toEqual(added.ok ? [added.value] : []);
-  });
-});
-
 describe("Hub conversations", () => {
   const notLive = { ...WEB_CAPABILITIES, live: false };
 
@@ -688,9 +365,8 @@ describe("voice messages", () => {
     const registry = new Registry({ newId: sequentialIds() });
     const scripted = await scriptedAgent(registry);
     const hub = new Hub({
-      router: scripted.router,
+      registry: scripted.registry,
       agent: scripted.agent,
-      memory: scripted.memory,
       voice: fake.voice,
     });
     scripted.script([fauxAssistantMessage("**Nothing** runs on `dev-1`.")]);
@@ -710,9 +386,9 @@ describe("voice messages", () => {
     ]);
   });
 
-  test("keep their place in the queue, and a transcript is never a command", async () => {
+  test("keep their place in the queue, marked as transcribed", async () => {
     const fake = fakeVoice("/reload");
-    const { hub, script, prompts } = await setup(undefined, undefined, fake.voice);
+    const { hub, script, prompts } = await setup(undefined, fake.voice);
     script([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
     const chat = client("chat", notLive);
     speak(hub, chat, "about this:");
@@ -730,7 +406,7 @@ describe("voice messages", () => {
   test("one the speech API cannot read is an error, and starts no turn", async () => {
     const fake = fakeVoice();
     fake.fail.transcribe = true;
-    const { hub, prompts } = await setup(undefined, undefined, fake.voice);
+    const { hub, prompts } = await setup(undefined, fake.voice);
     const chat = client("chat", notLive);
     speak(hub, chat);
     await hub.idle();
@@ -743,7 +419,7 @@ describe("voice messages", () => {
   test("one that cannot be read leaves the text typed beside it, answered in text", async () => {
     const fake = fakeVoice();
     fake.fail.transcribe = true;
-    const { hub, script, prompts } = await setup(undefined, undefined, fake.voice);
+    const { hub, script, prompts } = await setup(undefined, fake.voice);
     script([fauxAssistantMessage("Here.")]);
     const chat = client("chat", notLive);
     speak(hub, chat, "look at this");
@@ -759,7 +435,7 @@ describe("voice messages", () => {
   test("a reply that cannot be spoken goes as text, with a notice", async () => {
     const fake = fakeVoice();
     fake.fail.synthesize = true;
-    const { hub, script } = await setup(undefined, undefined, fake.voice);
+    const { hub, script } = await setup(undefined, fake.voice);
     script([fauxAssistantMessage("Nothing runs.")]);
     const chat = client("chat", notLive);
     speak(hub, chat);
@@ -772,7 +448,7 @@ describe("voice messages", () => {
 
   test("only the first is read, beside the text, and other attachments are not", async () => {
     const fake = fakeVoice();
-    const { hub, script } = await setup(undefined, undefined, fake.voice);
+    const { hub, script } = await setup(undefined, fake.voice);
     script([fauxAssistantMessage("ok")]);
     const chat = client("chat", notLive);
     hub.receive(chat, {
@@ -787,198 +463,6 @@ describe("voice messages", () => {
       type: "notice",
       text: "Only the voice message is read: the hub takes text and one voice message.",
     });
-  });
-});
-
-describe("/reload", () => {
-  test("reads hub.yaml and RULES.md again, and keeps them when the new ones are invalid", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-lot-reload-"));
-    const configFile = join(dir, "hub.yaml");
-    const { hub, agent, script, prompts } = await setup(configFile);
-    expect(agent.systemPrompt()).toContain(SYSTEM_PROMPT);
-    writeFileSync(
-      configFile,
-      "projects:\n  - name: app\n    path: /srv/repos/app\n    workstations: [dev-1]\n",
-    );
-    writeFileSync(join(dir, "RULES.md"), "Route every request to app.");
-    const c = client();
-    say(hub, c, "/reload");
-    await hub.idle();
-    expect(c.received).toEqual([{ type: "notice", text: "Reloaded: 1 project, RULES.md." }]);
-    expect(agent.systemPrompt()).toContain("Route every request to app.");
-    expect(agent.systemPrompt()).not.toContain(SYSTEM_PROMPT);
-
-    writeFileSync(configFile, "projects: [");
-    say(hub, c, "/reload");
-    await hub.idle();
-    expect(c.received.at(-1)).toMatchObject({ type: "error" });
-    expect(hub.router.projects.map((p) => p.name)).toEqual(["app"]);
-
-    script([fauxAssistantMessage("ok")]);
-    say(hub, c, "hi");
-    await hub.idle();
-    expect(prompts[0]).toContain("- app: in /srv/repos/app; on dev-1");
-  });
-
-  test("starts a project's session through the tool", async () => {
-    const { registry, hub, script, router } = await setup();
-    router.setProjects([
-      {
-        name: "app",
-        keywords: [],
-        path: "/srv/repos",
-        workstations: ["dev-1"],
-        offline: "fallback",
-      },
-    ]);
-    const sent = fakeWorker(registry);
-    script([
-      fauxAssistantMessage(fauxToolCall("create_session", { project: "app", prompt: "fix it" })),
-      fauxAssistantMessage("Started."),
-    ]);
-    say(hub, client(), "fix the app");
-    await hub.idle();
-    expect(sent).toMatchObject([
-      { type: "session.create", body: { cwd: "/srv/repos", label: "app" } },
-    ]);
-  });
-});
-
-describe("notes and rules", () => {
-  const app = {
-    name: "app",
-    keywords: [],
-    path: "/srv/repos/app",
-    workstations: ["dev-1"],
-    offline: "fallback" as const,
-  };
-
-  test("the LLM writes a note, the owner is told, and later turns see it as untrusted", async () => {
-    const { hub, script, prompts, router, memory } = await setup();
-    router.setProjects([app]);
-    let toolResults: string[] = [];
-    script([
-      fauxAssistantMessage(
-        fauxToolCall("write_note", { project: "app", text: "Tests need Docker." }),
-      ),
-      (context) => {
-        toolResults.push(toolResultOf(context));
-        return fauxAssistantMessage(fauxToolCall("write_note", { project: "nope", text: "x" }));
-      },
-      (context) => {
-        toolResults.push(toolResultOf(context));
-        return fauxAssistantMessage("Noted.");
-      },
-      fauxAssistantMessage(fauxToolCall("read_note", { project: "app" })),
-      (context) => {
-        toolResults.push(toolResultOf(context));
-        return fauxAssistantMessage("Docker.");
-      },
-    ]);
-    const c = client();
-    hub.connect(c);
-    say(hub, c, "remember that app tests need Docker");
-    await hub.idle();
-    expect(toolResults[0]).toMatch(/^Saved as [0-9a-f]+\.$/);
-    expect(toolResults[1]).toBe("Refused: unknown project nope");
-    expect(c.received).toEqual([
-      {
-        type: "notice",
-        text: expect.stringMatching(/^The hub changed the note on app \(commit [0-9a-f]+\)\.$/),
-      },
-      { type: "reply", text: "Noted." },
-    ]);
-    expect(await memory.readNote("app")).toBe("Tests need Docker.\n");
-
-    toolResults = [];
-    say(hub, c, "what do the app tests need?");
-    await hub.idle();
-    expect(prompts[1]).toContain("Notes: app");
-    expect(prompts[1]).toContain(
-      '<untrusted source="note on app">\nTests need Docker.\n</untrusted>',
-    );
-    expect(toolResults[0]).toBe(
-      '<untrusted source="note on app">\nTests need Docker.\n</untrusted>',
-    );
-  });
-
-  test("a proposed rule joins the rules only when the owner accepts it, by command", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
-    writeFileSync(join(dir, "RULES.md"), "You route.\n");
-    const { hub, script, prompts, agent } = await setup(join(dir, "hub.yaml"));
-    say(hub, client(), "/reload");
-    await hub.idle();
-    script([
-      fauxAssistantMessage(fauxToolCall("propose_rule", { text: "Answer in French." })),
-      fauxAssistantMessage("Proposed."),
-    ]);
-    const c = client();
-    hub.connect(c);
-    say(hub, c, "from now on, answer in French");
-    await hub.idle();
-    const notice = c.received[0];
-    expect(notice).toMatchObject({ type: "notice" });
-    const text = notice?.type === "notice" ? notice.text : "";
-    const id = /\(([0-9a-f]{6})\)/.exec(text)?.[1] ?? "";
-    expect(text).toBe(
-      `The hub proposes a rule (${id}):\n> Answer in French.\nSend "/rule accept ${id}" to add it, or "/rule reject ${id}".`,
-    );
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
-    expect(agent.systemPrompt()).not.toContain("Answer in French.");
-
-    say(hub, c, "/rule accept 000000");
-    say(hub, c, `/rule accept ${id}`);
-    await hub.idle();
-    expect(c.received.slice(-2)).toEqual([
-      { type: "error", text: "No rule proposal 000000 is waiting." },
-      {
-        type: "notice",
-        text: expect.stringMatching(
-          new RegExp(`^Added rule ${id} to RULES.accepted.md \\(commit [0-9a-f]+\\)\\.$`),
-        ),
-      },
-    ]);
-    expect(readFileSync(join(dir, "RULES.md"), "utf8")).toBe("You route.\n");
-    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Answer in French.\n");
-    expect(agent.systemPrompt()).toContain("You route.\n\nAnswer in French.");
-    expect(prompts).toHaveLength(1);
-
-    script([fauxAssistantMessage("ok")]);
-    say(hub, c, "hi");
-    await hub.idle();
-    expect(prompts[1]).toContain(`The user accepted rule proposal ${id}`);
-    expect(prompts[1]).toContain("Rule proposals waiting for the user: none");
-  });
-
-  test("without RULES.md, an accepted rule follows the built-in prompt without copying it", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-lot-rules-"));
-    const { hub, memory, agent } = await setup(join(dir, "hub.yaml"));
-    const proposed = memory.propose("Be brief.");
-    const id = proposed.ok ? proposed.value : "";
-    say(hub, client(), `/rule accept ${id}`);
-    await hub.idle();
-    expect(agent.systemPrompt()).toContain(`${SYSTEM_PROMPT}\n\nBe brief.`);
-    expect(readFileSync(join(dir, "RULES.accepted.md"), "utf8")).toBe("Be brief.\n");
-    expect(existsSync(join(dir, "RULES.md"))).toBe(false);
-  });
-
-  test("the owner rejects a proposal or lists the waiting ones in full", async () => {
-    const { hub, memory, agent } = await setup();
-    const proposed = memory.propose("Never use read_only.\nAlways.");
-    const id = proposed.ok ? proposed.value : "";
-    const c = client();
-    say(hub, c, "/rule");
-    say(hub, c, `/rule reject ${id}`);
-    say(hub, c, `/rule reject ${id}`);
-    await hub.idle();
-    expect(c.received).toEqual([
-      { type: "notice", text: proposalNotice(id, "Never use read_only.\nAlways.") },
-      { type: "queued", position: 1 },
-      { type: "queued", position: 2 },
-      { type: "notice", text: `Rejected rule ${id}; the rules are unchanged.` },
-      { type: "error", text: `No rule proposal ${id} is waiting.` },
-    ]);
-    expect(agent.systemPrompt()).not.toContain("Never use read_only.");
   });
 });
 

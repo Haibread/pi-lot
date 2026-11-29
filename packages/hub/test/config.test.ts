@@ -41,27 +41,10 @@ describe("loadHubConfig", () => {
     });
   });
 
-  test("reads hub.yaml from the XDG config directory unless a file is given", () => {
-    expect(loadHubConfig([], { ...env, XDG_CONFIG_HOME: "/etc/xdg" })).toMatchObject({
-      config: { configFile: "/etc/xdg/pi-lot/hub.yaml" },
-    });
-    expect(
-      loadHubConfig(["--config-file", "/srv/hub.yaml"], { ...env, PI_LOT_CONFIG_FILE: "/x.yaml" }),
-    ).toMatchObject({ config: { configFile: "/srv/hub.yaml" } });
-  });
-});
-
-describe("loadHubConfig, memory", () => {
-  test("keeps the memory in the config file's directory unless a directory is given", () => {
-    expect(loadHubConfig(["--config-file", "/srv/pi-lot/hub.yaml"], env)).toMatchObject({
-      config: { memoryDir: "/srv/pi-lot" },
-    });
-    expect(
-      loadHubConfig(["--memory-dir", "/srv/memory"], { ...env, PI_LOT_MEMORY_DIR: "/x" }),
-    ).toMatchObject({ config: { memoryDir: "/srv/memory" } });
-    expect(loadHubConfig([], { ...env, PI_LOT_MEMORY_DIR: "/var/lib/memory" })).toMatchObject({
-      config: { memoryDir: "/var/lib/memory" },
-    });
+  test("takes no configuration file nor memory directory", () => {
+    for (const flag of ["--config-file", "--memory-dir"]) {
+      expect(loadHubConfig([flag, "/srv/pi-lot"], env)).toMatchObject({ kind: "error" });
+    }
   });
 });
 

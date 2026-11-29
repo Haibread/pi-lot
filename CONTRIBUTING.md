@@ -62,7 +62,7 @@ Tests live in each package's `test/` directory and use `bun:test`. None needs a 
 - voice messages are heard and spoken by a fake speech API that answers from memory, and the Mistral client's requests go to a recording `fetch` ([`voice.test.ts`](packages/hub/test/voice.test.ts)), so no test reaches Mistral or needs its key;
 - the worker's RPC test, which starts the `pi` mise installs, is skipped when no `pi` is on the `PATH` ([`rpc.test.ts`](packages/worker/test/rpc.test.ts));
 - the terminal client's tests run it against a stand-in for the hub's `/terminal` endpoint ([`run.test.ts`](packages/terminal/test/run.test.ts)), and the hub's server tests send a terminal every input a browser may send, to check only following and messaging a session go through ([`server.test.ts`](packages/hub/test/server.test.ts));
-- the worker's session tests and the hub's memory tests create throwaway git repositories, so `git` must be installed.
+- the worker's session tests create throwaway git repositories, so `git` must be installed.
 
 The pages are also driven in a real browser, which `task test` does not run:
 

@@ -59,24 +59,22 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 
 **Hub** (`packages/hub/src/main.ts`)
 
-| Variable                     | Flag                    | Required       | Default                            | Description                                                                                                              |
-| ---------------------------- | ----------------------- | -------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `PI_LOT_MODEL`               | `--model`               | yes            | —                                  | Model of the hub session, as Pi names it: `<provider>/<model id>`                                                        |
-| `PI_LOT_HOST`                | `--host`                | no             | `127.0.0.1`                        | Address to listen on                                                                                                     |
-| `PI_LOT_PORT`                | `--port`                | no             | `8484`                             | Port to listen on                                                                                                        |
-| `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>`          | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                                |
-| `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`           | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                                      |
-| `PI_LOT_CONFIG_FILE`         | `--config-file`         | no             | `$XDG_CONFIG_HOME/pi-lot/hub.yaml` | The hub's projects, budget, quiet hours and waiting requests                                                             |
-| `PI_LOT_MEMORY_DIR`          | `--memory-dir`          | no             | the config file's directory        | Git repository of the hub's rules and notes, created when missing                                                        |
-| `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                             | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                                  |
-| `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                             | `text` (logfmt) or `json`                                                                                                |
-| `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                                  | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID`             |
-| `PI_LOT_DISCORD_OWNER_ID`    | `--discord-owner-id`    | with the token | —                                  | Your Discord user id: the only user the bot answers                                                                      |
-| `PI_LOT_DISCORD_CHANNEL_IDS` | `--discord-channel-ids` | no             | —                                  | Comma-separated server channel ids the bot answers you in, besides direct messages                                       |
-| `PI_LOT_MISTRAL_API_KEY`     | —                       | no             | —                                  | Key of the Mistral API that transcribes voice messages and speaks the replies; environment only. Turns voice messages on |
-| `PI_LOT_TRANSCRIPTION_MODEL` | `--transcription-model` | no             | `voxtral-mini-latest`              | Mistral model that transcribes voice messages                                                                            |
-| `PI_LOT_SPEECH_MODEL`        | `--speech-model`        | no             | `voxtral-mini-tts-3-0`             | Mistral model that speaks the replies to them                                                                            |
-| `PI_LOT_SPEECH_VOICE`        | `--speech-voice`        | no             | `fr_marie_neutral`                 | Mistral voice of those replies                                                                                           |
+| Variable                     | Flag                    | Required       | Default                   | Description                                                                                                              |
+| ---------------------------- | ----------------------- | -------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `PI_LOT_MODEL`               | `--model`               | yes            | —                         | Model of the hub session, as Pi names it: `<provider>/<model id>`                                                        |
+| `PI_LOT_HOST`                | `--host`                | no             | `127.0.0.1`               | Address to listen on                                                                                                     |
+| `PI_LOT_PORT`                | `--port`                | no             | `8484`                    | Port to listen on                                                                                                        |
+| `PI_LOT_PUBLIC_URL`          | `--public-url`          | no             | `http://localhost:<port>` | URL the browser opens; passkeys are bound to its host name, which cannot be an IP address                                |
+| `PI_LOT_STATE_DIR`           | `--state-dir`           | no             | `$XDG_STATE_HOME/pi-lot`  | Where the hub keeps its database (passkeys, workstations, sessions, message queues)                                      |
+| `PI_LOT_LOG_LEVEL`           | `--log-level`           | no             | `info`                    | `trace`, `debug`, `info`, `warning`, `error` or `fatal`                                                                  |
+| `PI_LOT_LOG_FORMAT`          | `--log-format`          | no             | `text`                    | `text` (logfmt) or `json`                                                                                                |
+| `PI_LOT_DISCORD_TOKEN`       | —                       | no             | —                         | Token of the Discord bot the hub runs as; environment only. Turns Discord on, with `PI_LOT_DISCORD_OWNER_ID`             |
+| `PI_LOT_DISCORD_OWNER_ID`    | `--discord-owner-id`    | with the token | —                         | Your Discord user id: the only user the bot answers                                                                      |
+| `PI_LOT_DISCORD_CHANNEL_IDS` | `--discord-channel-ids` | no             | —                         | Comma-separated server channel ids the bot answers you in, besides direct messages                                       |
+| `PI_LOT_MISTRAL_API_KEY`     | —                       | no             | —                         | Key of the Mistral API that transcribes voice messages and speaks the replies; environment only. Turns voice messages on |
+| `PI_LOT_TRANSCRIPTION_MODEL` | `--transcription-model` | no             | `voxtral-mini-latest`     | Mistral model that transcribes voice messages                                                                            |
+| `PI_LOT_SPEECH_MODEL`        | `--speech-model`        | no             | `voxtral-mini-tts-3-0`    | Mistral model that speaks the replies to them                                                                            |
+| `PI_LOT_SPEECH_VOICE`        | `--speech-voice`        | no             | `fr_marie_neutral`        | Mistral voice of those replies                                                                                           |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -100,80 +98,6 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_TERMINAL_TOKEN_FILE` | `--token-file` | no       | `$XDG_CONFIG_HOME/pi-lot/terminal-token` | File holding the terminal token; refused when others can read it               |
 | `PI_LOT_TERMINAL_TOKEN`      | —              | no       | —                                        | The terminal token itself; environment only. Used instead of the file when set |
 | —                            | `--follow-up`  | no       | off                                      | Deliver each line when the session settles, not after its current tool calls   |
-
-**Projects, limits, rules and notes** (`hub.yaml`, `RULES.md`, `RULES.accepted.md`, `notes/`)
-
-`hub.yaml` declares the projects the hub routes to, and optionally a daily budget, session limits, quiet hours and how long a request waits for an offline workstation. Without it, the hub knows no project and starts sessions in the directories it is given.
-
-```yaml
-projects:
-  - name: pi-lot
-    description: the hub and its workers
-    keywords: [hub, routing]
-    repository: https://github.com/Haibread/pi-lot
-    path: /home/me/git/pi-lot
-    workstations: [laptop, desktop]
-    baseBranch: main
-    offline: fallback
-```
-
-| Key            | Required | Description                                                                                         |
-| -------------- | -------- | --------------------------------------------------------------------------------------------------- |
-| `name`         | yes      | How the hub and you refer to the project                                                            |
-| `path`         | yes      | Absolute directory of the project, the same on each of its workstations                             |
-| `workstations` | yes      | Preferred workstations, first choice first                                                          |
-| `description`  | no       | What the project is, for the hub to recognise a request about it                                    |
-| `keywords`     | no       | Words that point to the project                                                                     |
-| `repository`   | no       | The project's repository URL                                                                        |
-| `baseBranch`   | no       | Branch a session's worktree is cut from (default: the remote's default branch)                      |
-| `offline`      | no       | `fallback` (default) takes the next online workstation of the list; `refuse` only runs on the first |
-
-**Daily budget, session limits and quiet hours**
-
-```yaml
-timezone: Europe/Paris
-budget:
-  daily: 20
-sessions:
-  perWorkstation: 3
-  total: 8
-quietHours:
-  from: "22:00"
-  to: "07:00"
-```
-
-| Key                       | Description                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `timezone`                | IANA zone the day and the quiet hours are read in; required with `budget` or `quietHours`               |
-| `budget.daily`            | Dollars a day: once the day's spend reaches it, the hub refuses to start a session until local midnight |
-| `sessions.perWorkstation` | Most sessions starting or running at once on one workstation                                            |
-| `sessions.total`          | Most sessions starting or running at once, over all workstations                                        |
-| `quietHours`              | `from` and `to`, `HH:MM`, 24-hour; the window may cross midnight                                        |
-
-The hub adds up what sessions cost per local day. Past the budget, or when the session limits are reached, `create_session` is refused by the hub's code with the reason, which the hub relays; a session waiting for a message does not count against the limits, and messages to sessions are not refused. During quiet hours the hub holds its notices (a finished session, a full queue, a channel that is down) and delivers them in order when they end. Held notices live in memory: a restart drops them. The header and **Overview** show the day's spend against the budget and whether quiet hours are on. `/reload` reads these keys again.
-
-**Offline workstations**
-
-```yaml
-waiting:
-  hours: 24
-```
-
-A request can need a workstation that is offline: the one you named with `@<workstation>`, the first of a project under `offline: refuse`, every workstation of a project, or the one a request without a project names. The hub's LLM only says whether the work can wait. Work that can wait is kept in the hub's database, and the hub's code starts it as soon as one of those workstations is back; you get a notice when it starts waiting and when it starts. Urgent work does not wait: the hub tells you the workstation is offline and offers another workstation of the project when one is online, or to wait. A request waits at most `waiting.hours` (24 by default, a fraction allowed, at most 720), then is dropped with a notice; at most 20 wait at once. The session limits and the daily budget apply when it starts, not when it starts waiting: a request whose workstation is back while they refuse it is held, with a notice, and starts once they allow it. **Overview** lists the waiting requests, each with **Cancel**; they survive a hub restart. `/reload` reads this key again.
-
-`RULES.md`, in the memory directory, replaces the hub's built-in system prompt; the rules you accepted from the hub, in `RULES.accepted.md` beside it, follow it, or follow the built-in prompt when there is no `RULES.md`. Send `/reload` in the chat to read `hub.yaml` and the rules again: an invalid file is reported and the previous configuration stays.
-
-The memory directory is a git repository the hub creates on its first start when it is not one already. The hub keeps notes there: `notes/hub.md` for itself and `notes/projects/<project>.md` per project. It writes them as it learns how you work, tells you in one line with the commit of each change, and shows its own note and those of the projects a message names to its LLM. `git log` and `git show` in that directory show every change. You can edit the notes and both rule files by hand: the hub commits your edits as `record the owner's changes` when it starts, on `/reload` and before each of its own writes. It commits `RULES.md`, `RULES.accepted.md`, `notes/` and `hub.yaml` when it lives there, nothing else in the directory, with the identity `pi-lot hub`, without your global git configuration, and without running any hook, fsmonitor, filter or signing program the repository configures: its commits are unsigned. A git command that takes more than five seconds is stopped. When the repository cannot be used (git missing, a lock left by a crash), the hub logs the error and starts anyway: it reads the notes, and refuses to write a note or a rule until the repository is fixed.
-
-The hub never writes `RULES.md`, and adds a rule only when you accept it. When you ask for a lasting rule, it proposes the text, at most 400 characters, which you get word for word with an id:
-
-```text
-The hub proposes a rule (3f9a1c):
-> Answer in French.
-Send "/rule accept 3f9a1c" to add it, or "/rule reject 3f9a1c".
-```
-
-`/rule accept <id>` adds it at the end of `RULES.accepted.md`, commits it and applies it from the next message; `/rule reject <id>` drops it; `/rule` shows each waiting one again in full. The hub's code reads these commands, never its LLM. Proposals that wait are lost when the hub restarts.
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
 
@@ -203,8 +127,6 @@ On its first start, the hub logs a setup link, `http://localhost:8484/#setup=…
 On its first start, the worker creates its key and logs a code such as `83T5-9E1M`. The web interface shows the same workstation waiting, with its code: check the two match, then approve it. It joins at once, and connects on its own from then on. **Machines** in the web interface lists the enrolled ones; revoking one disconnects it and refuses its key from then on.
 
 Open <http://localhost:8484>, sign in, open **Chat** and ask something about a repository under an allowed directory, for example "summarise the README of ~/git/pi-lot". The hub starts a Pi session on the workstation, and announces when it finishes; ask the hub what the session found.
-
-Start a message with `@<workstation>`, as in `@desktop run the tests of pi-lot`, to hold it to that workstation: the hub's code refuses any session started or messaged elsewhere for that message.
 
 A session that changes code works on a branch `pi-lot/<session id>` in its own worktree under `PI_LOT_WORKTREE_DIR`. Nothing asks for your approval before a session runs a command: it can push to any branch, delete files and read whatever the worker's user can, inside and outside its worktree. `--allowed-dirs` only bounds the directories a session starts in. Point it at repositories you can afford a session to damage, and protect the branches that matter on the forge (a GitHub ruleset, for instance).
 
@@ -241,7 +163,7 @@ With a [Mistral API key](https://console.mistral.ai/api-keys) in the hub's envir
 read -rs PI_LOT_MISTRAL_API_KEY && export PI_LOT_MISTRAL_API_KEY
 ```
 
-The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message, and a transcript is never read as a command (`/reload`, `/rule`, `@<workstation>`). Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
+The hub fetches the audio, has Mistral transcribe it, shows you what it heard and answers it as your message, marked `(transcribed)` in the conversation. The reply comes as text with a short spoken version attached as `reply.mp3`: the first sentences, read without code, links or formatting. A voice message is read up to 5 minutes or 5 MB, one per message. Without the key, a voice message gets a notice that voice is off. In a session's thread a voice message is not read: the session takes text.
 
 Mistral receives the audio of your voice messages and the text of the replies it speaks, under [its terms](https://mistral.ai/terms); see [ADR 0002](docs/adr/0002-transcribe-and-speak-voice-messages-through-mistral.md).
 

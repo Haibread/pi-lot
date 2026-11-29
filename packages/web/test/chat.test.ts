@@ -68,23 +68,6 @@ describe("chatReducer", () => {
   });
 });
 
-describe("budget", () => {
-  test("the hub's budget replaces the previous one", () => {
-    const budget = {
-      spent: 3.2,
-      daily: 20,
-      quietHours: { on: true, from: "22:00", to: "07:00" },
-      timezone: "Europe/Paris",
-    };
-    const state = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "budget", budget },
-    });
-    expect(state.budget).toEqual(budget);
-    expect(state.entries).toEqual([]);
-  });
-});
-
 describe("workstations", () => {
   test("the latest list from the hub replaces the previous one", () => {
     const pending = {
@@ -169,31 +152,5 @@ describe("sessions", () => {
       output: { type: "sessions", sessions: [session] },
     });
     expect(state.sessions).toEqual([session]);
-  });
-});
-
-describe("waiting requests", () => {
-  test("the latest list from the hub replaces the previous one", () => {
-    const request = {
-      id: "w-1",
-      workstations: ["dev-1"],
-      project: null,
-      cwd: "/repo",
-      label: "bench",
-      prompt: "run the benchmarks",
-      createdAt: 0,
-      expiresAt: 1,
-      held: null,
-    };
-    const listed = chatReducer(initialChat, {
-      type: "received",
-      output: { type: "waiting", requests: [request] },
-    });
-    expect(listed.waitingRequests).toEqual([request]);
-    const cleared = chatReducer(listed, {
-      type: "received",
-      output: { type: "waiting", requests: [] },
-    });
-    expect(cleared.waitingRequests).toEqual([]);
   });
 });

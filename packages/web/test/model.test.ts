@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ClientSession, ClientWaiting, ClientWorkstation } from "@pi-lot/protocol";
+import type { ClientSession, ClientWorkstation } from "@pi-lot/protocol";
 import {
   duration,
   elapsedMs,
@@ -7,14 +7,9 @@ import {
   followed,
   lineTotals,
   money,
-  overBudget,
-  quietHoursWords,
   sessionStatus,
-  spendAgainstBudget,
   splitPath,
   tokenCount,
-  waitingStatus,
-  waitingTitle,
   workstationStatus,
 } from "../src/model.ts";
 import { href, parseRoute } from "../src/route.ts";
@@ -86,33 +81,6 @@ describe("statuses", () => {
   });
 });
 
-describe("waiting requests", () => {
-  const request: ClientWaiting = {
-    id: "w-1",
-    workstations: ["dev-1"],
-    project: "app",
-    cwd: null,
-    label: null,
-    prompt: "\nrun the benchmarks\nand report",
-    createdAt: 0,
-    expiresAt: 1,
-    held: null,
-  };
-
-  test("a held request is amber, a waiting one is not", () => {
-    expect(waitingStatus(request)).toMatchObject({ word: "Waiting", tone: null });
-    expect(waitingStatus({ ...request, held: "the limit is 1" })).toMatchObject({
-      word: "Held",
-      tone: "amber",
-    });
-  });
-
-  test("a request reads as its label, else the first line of its prompt", () => {
-    expect(waitingTitle(request)).toBe("run the benchmarks");
-    expect(waitingTitle({ ...request, label: "bench" })).toBe("bench");
-  });
-});
-
 describe("Live", () => {
   test("follows the session asked for, else the first running, else the first active", () => {
     const sessions = [session("s-1", "exited"), session("s-2", "idle"), session("s-3", "running")];
@@ -126,36 +94,6 @@ describe("Live", () => {
 test("formats money and the first line of a result", () => {
   expect(money(0.5)).toBe("$0.50");
   expect(firstLine("\n  Done: 3 files\nmore")).toBe("Done: 3 files");
-});
-
-describe("budget words", () => {
-  const budget = {
-    spent: 3.2,
-    daily: 20,
-    quietHours: { on: true, from: "22:00", to: "07:00" },
-    timezone: "Europe/Paris",
-  };
-
-  test("spend shows against the budget, and is plain without one", () => {
-    expect(spendAgainstBudget(budget, [])).toBe("$3.20 / $20.00");
-    expect(spendAgainstBudget({ ...budget, daily: null }, [])).toBe("$3.20");
-    expect(spendAgainstBudget(null, [])).toBe("$0.00");
-  });
-
-  test("a spend that reaches the budget is over it", () => {
-    expect(overBudget(budget)).toBe(false);
-    expect(overBudget({ ...budget, spent: 20 })).toBe(true);
-    expect(overBudget({ ...budget, daily: null, spent: 99 })).toBe(false);
-    expect(overBudget(null)).toBe(false);
-  });
-
-  test("quiet hours read on or off", () => {
-    expect(quietHoursWords(budget)).toBe("On until 07:00");
-    expect(
-      quietHoursWords({ ...budget, quietHours: { on: false, from: "22:00", to: "07:00" } }),
-    ).toBe("Off, 22:00 to 07:00");
-    expect(quietHoursWords({ ...budget, quietHours: null })).toBe("None");
-  });
 });
 
 describe("activity words", () => {

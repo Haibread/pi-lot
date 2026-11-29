@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 
-describe("archive tables", () => {
+describe("tables of removed features", () => {
   test("are dropped from a database that had them, with what they held", () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
     const path = join(dir, "hub.db");
@@ -16,8 +16,10 @@ describe("archive tables", () => {
             CREATE TABLE results (id INTEGER PRIMARY KEY, text TEXT);
             CREATE VIRTUAL TABLE messages_fts USING fts5(text);
             CREATE VIRTUAL TABLE results_fts USING fts5(text);
+            CREATE TABLE spend (at INTEGER, amount REAL);
+            CREATE TABLE waiting (id TEXT PRIMARY KEY);
             INSERT INTO messages (text) VALUES ('kept cobalt');
-            PRAGMA user_version = ${(version?.user_version ?? 0) - 1};`);
+            PRAGMA user_version = ${(version?.user_version ?? 0) - 2};`);
     db.close();
     new Store(path).close();
     const reopened = new Database(path);
@@ -26,34 +28,7 @@ describe("archive tables", () => {
       .all()
       .map((row) => row.name);
     reopened.close();
-    expect(tables.filter((name) => /^(messages|results)/.test(name))).toEqual([]);
-    rmSync(dir, { recursive: true, force: true });
-  });
-});
-
-describe("waiting requests", () => {
-  test("survive a restart until removed", () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-lot-store-"));
-    const path = join(dir, "hub.db");
-    const request = {
-      id: "w-1",
-      createdAt: 1000,
-      workstations: ["dev-1", "dev-2"],
-      project: null,
-      cwd: "/srv/repos/app",
-      prompt: "run the benchmarks",
-      label: null,
-      readOnly: true,
-      conversation: "web:c1",
-    };
-    const first = new Store(path);
-    first.addWaiting(request);
-    first.close();
-    const second = new Store(path);
-    expect(second.waiting()).toEqual([request]);
-    second.removeWaiting("w-1");
-    expect(second.waiting()).toEqual([]);
-    second.close();
+    expect(tables.filter((name) => /^(messages|results|spend|waiting)/.test(name))).toEqual([]);
     rmSync(dir, { recursive: true, force: true });
   });
 });
@@ -111,7 +86,8 @@ describe("passkeys", () => {
     const db = new Database(path);
     db.run(`ALTER TABLE passkeys DROP COLUMN last_used_at;
             ALTER TABLE web_sessions DROP COLUMN passkey_id; DROP TABLE discord_threads;
-            DROP TABLE waiting; DROP TABLE terminal_tokens;
+            DROP TABLE terminal_tokens;
+            CREATE TABLE spend (at INTEGER, amount REAL);
             CREATE TABLE messages (id INTEGER PRIMARY KEY, text TEXT);
             CREATE TABLE results (id INTEGER PRIMARY KEY, text TEXT);
             CREATE VIRTUAL TABLE messages_fts USING fts5(text);

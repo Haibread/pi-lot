@@ -45,9 +45,8 @@ async function startHub() {
   const scripted = await scriptedAgent(registry);
   const store = new Store(":memory:");
   let hub = new Hub({
-    router: scripted.router,
+    registry: scripted.registry,
     agent: scripted.agent,
-    memory: scripted.memory,
   });
   const port = freePort();
   const origin = `http://localhost:${port}`;
@@ -76,9 +75,8 @@ async function startHub() {
   };
   const restartHub = () => {
     hub = new Hub({
-      router: scripted.router,
+      registry: scripted.registry,
       agent: scripted.agent,
-      memory: scripted.memory,
     });
     server = serve();
   };
@@ -146,7 +144,6 @@ async function startHub() {
     return { worker, identity, relaunch: launch };
   };
   return {
-    registry,
     hub,
     server,
     auth,
@@ -466,13 +463,7 @@ describe("hub server", () => {
 
     await until(() => received.some((output) => output.type === "notice"));
     expect(
-      received.filter(
-        (output) =>
-          output.type !== "workstations" &&
-          output.type !== "sessions" &&
-          output.type !== "budget" &&
-          output.type !== "waiting",
-      ),
+      received.filter((output) => output.type !== "workstations" && output.type !== "sessions"),
     ).toEqual([
       { type: "reply", text: "Started s-1 on dev-1." },
       { type: "notice", text: "Session s-1 on dev-1 finished." },
@@ -662,7 +653,6 @@ const EVERY_INPUT: { [K in ClientInput["type"]]: Extract<ClientInput, { type: K 
   "session.send": { type: "session.send", sessionId: "s-1", text: "hi", delivery: "steer" },
   "session.abort": { type: "session.abort", sessionId: "s-1" },
   "session.follow": { type: "session.follow", sessionId: "s-1" },
-  "waiting.cancel": { type: "waiting.cancel", id: "w-1" },
 };
 
 describe("terminal", () => {
@@ -803,7 +793,6 @@ describe("terminal", () => {
     const { body } = await createTerminal(hub, cookie);
     const calls: string[] = [];
     hub.hub.receive = () => calls.push("receive");
-    hub.hub.cancelWaiting = () => calls.push("cancelWaiting");
     hub.hub.follow = () => calls.push("follow");
     hub.hub.sendToSession = () => calls.push("sendToSession");
     hub.registry.abortSession = () => {

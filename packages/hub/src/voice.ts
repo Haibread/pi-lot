@@ -12,7 +12,6 @@ export const VOICE_LIMITS = {
 };
 
 // Marks the owner's words as heard rather than typed, in the prompt and in the conversation.
-// It also keeps a transcript from ever reading as a command.
 export const TRANSCRIBED = "(transcribed)";
 
 const DOWNLOAD_TIMEOUT_MS = 30_000;

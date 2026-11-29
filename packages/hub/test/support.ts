@@ -6,27 +6,19 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { HubCommand, WorkerEvent } from "@pi-lot/protocol";
 import { type Agent, createHubAgent } from "../src/agent.ts";
 import type { Attachment } from "../src/channel.ts";
-import { Memory } from "../src/memory.ts";
 import { Registry } from "../src/registry.ts";
-import { Router } from "../src/routing.ts";
 import type { AudioClip, Speech } from "../src/speech.ts";
 import { Voice } from "../src/voice.ts";
 
 export interface ScriptedAgent {
   agent: Agent;
-  memory: Memory;
   prompts: string[];
-  router: Router;
+  registry: Registry;
   script: (steps: FauxResponseStep[]) => void;
 }
 
-export async function scriptedAgent(
-  registry: Registry,
-  router = new Router(registry),
-  memoryDir?: string,
-): Promise<ScriptedAgent> {
+export async function scriptedAgent(registry: Registry): Promise<ScriptedAgent> {
   const dir = mkdtempSync(join(tmpdir(), "pi-lot-hub-test-"));
-  const memory = await Memory.open(memoryDir ?? join(dir, "memory"));
   const faux = fauxProvider();
   const modelRuntime = await ModelRuntime.create({
     authPath: join(dir, "auth.json"),
@@ -34,17 +26,15 @@ export async function scriptedAgent(
   });
   modelRuntime.registerNativeProvider(faux.provider);
   const agent = await createHubAgent({
-    router,
-    memory,
+    registry,
     cwd: dir,
     modelRuntime,
     model: faux.getModel(),
   });
   const prompts: string[] = [];
   return {
-    memory,
     prompts,
-    router,
+    registry,
     script: (steps) =>
       faux.setResponses(
         steps.map((step) => (context, options, state, model) => {

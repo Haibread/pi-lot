@@ -1,14 +1,7 @@
 // The contract between the hub and the channels the owner talks to it from. An adapter
 // translates both ways and holds no logic of its own: the hub never knows which channel
 // it is talking to beyond the capabilities the conversation declares.
-import type {
-  ClientActivity,
-  ClientBudget,
-  ClientSession,
-  ClientWaiting,
-  Delivery,
-  TurnFrom,
-} from "@pi-lot/protocol";
+import type { ClientActivity, ClientSession, Delivery, TurnFrom } from "@pi-lot/protocol";
 
 export interface Capabilities {
   buttons: boolean;
@@ -60,8 +53,6 @@ export type Output =
   | { type: "queued"; position: number }
   | { type: "error"; text: string }
   | { type: "sessions"; sessions: ClientSession[] }
-  | { type: "budget"; budget: ClientBudget }
-  | { type: "waiting"; requests: ClientWaiting[] }
   | { type: "activity"; reset: boolean; activity: ClientActivity };
 
 // A session just started on behalf of a conversation, as an adapter that can give it a
