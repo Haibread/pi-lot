@@ -7,29 +7,62 @@ import { MISTRAL_DEFAULTS } from "./speech.ts";
 const LogLevel = z.enum(["trace", "debug", "info", "warning", "error", "fatal"]);
 const LogFormat = z.enum(["text", "json"]);
 
-export const HubConfig = z.object({
-  host: z.string().min(1),
-  port: z.coerce.number().int().min(0).max(65535),
-  model: z.string().regex(/^[^/]+\/.+$/, "expected <provider>/<model id>"),
-  publicUrl: z
-    .url({ protocol: /^https?$/ })
-    .refine((url) => !/^\[|^\d+\.\d+\.\d+\.\d+$/.test(new URL(url).hostname), {
-      message: "passkeys need a host name, not an IP address: use localhost or a domain",
-    }),
-  stateDir: z.string().min(1),
-  logLevel: LogLevel,
-  logFormat: LogFormat,
-  discordOwnerId: z
-    .string()
-    .regex(/^\d{17,20}$/, "expected a Discord user id")
-    .optional(),
-  discordChannelIds: z
-    .array(z.string().regex(/^\d{17,20}$/, "expected Discord channel ids"))
-    .optional(),
-  transcriptionModel: z.string().min(1),
-  speechModel: z.string().min(1),
-  speechVoice: z.string().min(1),
-});
+// Without authentication, anyone who reaches the hub runs commands on the workstations: the
+// hub then listens on, and is opened from, this machine only.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1"]);
+const LOOPBACK_URL_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+export const HubConfig = z
+  .object({
+    host: z.string().min(1),
+    port: z.coerce.number().int().min(0).max(65535),
+    model: z.string().regex(/^[^/]+\/.+$/, "expected <provider>/<model id>"),
+    publicUrl: z.url({ protocol: /^https?$/ }),
+    stateDir: z.string().min(1),
+    logLevel: LogLevel,
+    logFormat: LogFormat,
+    discordOwnerId: z
+      .string()
+      .regex(/^\d{17,20}$/, "expected a Discord user id")
+      .optional(),
+    discordChannelIds: z
+      .array(z.string().regex(/^\d{17,20}$/, "expected Discord channel ids"))
+      .optional(),
+    transcriptionModel: z.string().min(1),
+    speechModel: z.string().min(1),
+    speechVoice: z.string().min(1),
+    devNoAuth: z.stringbool(),
+  })
+  .superRefine((config, context) => {
+    if (!URL.canParse(config.publicUrl)) {
+      return;
+    }
+    const url = new URL(config.publicUrl);
+    if (!config.devNoAuth) {
+      if (/^\[|^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
+        context.addIssue({
+          code: "custom",
+          path: ["publicUrl"],
+          message: "passkeys need a host name, not an IP address: use localhost or a domain",
+        });
+      }
+      return;
+    }
+    if (!LOOPBACK_HOSTS.has(config.host)) {
+      context.addIssue({
+        code: "custom",
+        path: ["host"],
+        message: "--dev-no-auth listens on a loopback address only: 127.0.0.1 or ::1",
+      });
+    }
+    if (url.protocol !== "http:" || !LOOPBACK_URL_HOSTS.has(url.hostname)) {
+      context.addIssue({
+        code: "custom",
+        path: ["publicUrl"],
+        message: "--dev-no-auth takes a public URL on http://localhost or http://127.0.0.1 only",
+      });
+    }
+  });
 
 type SpeechKeys = "transcriptionModel" | "speechModel" | "speechVoice";
 
@@ -65,6 +98,10 @@ Options (each one also reads the environment variable in brackets):
                           (default: $XDG_STATE_HOME/pi-lot) [PI_LOT_STATE_DIR]
   --log-level <level>     trace, debug, info, warning, error or fatal (default: info) [PI_LOT_LOG_LEVEL]
   --log-format <format>   text or json (default: text) [PI_LOT_LOG_FORMAT]
+  --dev-no-auth           For development: no passkey in the web interface, no token in the
+                          terminal, so any program on this machine drives the hub; needs a
+                          loopback --host, a localhost --public-url and a --state-dir
+                          other than the default [PI_LOT_DEV_NO_AUTH]
   --discord-owner-id <id> The only Discord user the hub answers; needs
                           PI_LOT_DISCORD_TOKEN [PI_LOT_DISCORD_OWNER_ID]
   --discord-channel-ids <ids>
@@ -108,6 +145,7 @@ export function loadHubConfig(
         "transcription-model": { type: "string" },
         "speech-model": { type: "string" },
         "speech-voice": { type: "string" },
+        "dev-no-auth": { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
       strict: true,
@@ -145,9 +183,18 @@ export function loadHubConfig(
       MISTRAL_DEFAULTS.transcriptionModel,
     speechModel: flag("speech-model") ?? env.PI_LOT_SPEECH_MODEL ?? MISTRAL_DEFAULTS.speechModel,
     speechVoice: flag("speech-voice") ?? env.PI_LOT_SPEECH_VOICE ?? MISTRAL_DEFAULTS.voice,
+    devNoAuth: values["dev-no-auth"] === true ? "true" : (env.PI_LOT_DEV_NO_AUTH ?? "false"),
   });
   if (!parsed.success) {
     return { kind: "error", message: z.prettifyError(parsed.error) };
+  }
+  // A PI_LOT_DEV_NO_AUTH left exported must not turn off the passkeys of the hub kept in the
+  // default state directory.
+  if (parsed.data.devNoAuth && parsed.data.stateDir === resolve(defaultStateDir(env))) {
+    return {
+      kind: "error",
+      message: "--dev-no-auth takes a --state-dir of its own, never the default one",
+    };
   }
   // The token stays out of the schema, so no validation message can ever print it.
   const token = env.PI_LOT_DISCORD_TOKEN ?? "";

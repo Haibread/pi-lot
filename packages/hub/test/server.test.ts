@@ -40,7 +40,9 @@ function freePort(): number {
   return port;
 }
 
-async function startHub() {
+// A hub without authentication is opened on 127.0.0.1, the address the tests connect to: its
+// Host check refuses any other.
+async function startHub(options: { devNoAuth?: boolean } = {}) {
   const registry = new Registry({ newId: sequentialIds() });
   const scripted = await scriptedAgent(registry);
   const store = new Store(":memory:");
@@ -49,7 +51,7 @@ async function startHub() {
     agent: scripted.agent,
   });
   const port = freePort();
-  const origin = `http://localhost:${port}`;
+  const origin = `http://${options.devNoAuth ? "127.0.0.1" : "localhost"}:${port}`;
   const auth = new Auth({ store, origin, rpID: "localhost" });
   const workstations = new Workstations(store);
   const terminals = new Terminals({ store });
@@ -63,6 +65,7 @@ async function startHub() {
       workstations,
       terminals,
       link: store.link,
+      devNoAuth: options.devNoAuth ?? false,
     });
   let server = serve();
   cleanups.push(() => {
@@ -219,10 +222,14 @@ describe("hub server", () => {
       fetch(new URL("/auth/state", server.url), cookie ? { headers: { Cookie: cookie } } : {}).then(
         (response) => response.json(),
       );
-    expect(await state()).toEqual({ registered: false, authenticated: false });
+    expect(await state()).toEqual({ registered: false, authenticated: false, devNoAuth: false });
     const cookie = await signIn();
-    expect(await state(cookie)).toEqual({ registered: true, authenticated: true });
-    expect(await state()).toEqual({ registered: true, authenticated: false });
+    expect(await state(cookie)).toEqual({
+      registered: true,
+      authenticated: true,
+      devNoAuth: false,
+    });
+    expect(await state()).toEqual({ registered: true, authenticated: false, devNoAuth: false });
   });
 
   test("a new workstation waits until the user approves it, then connects", async () => {
@@ -513,9 +520,9 @@ async function createTerminal(hub: Hub_, cookie: string, name = "laptop") {
   };
 }
 
-function openTerminal(port: number, token: string) {
+function openTerminal(port: number, token: string | null) {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/terminal`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: token === null ? {} : { Authorization: `Bearer ${token}` },
   });
   const received: TerminalOutput[] = [];
   socket.addEventListener("message", (message) => received.push(JSON.parse(String(message.data))));
@@ -601,6 +608,8 @@ describe("terminal", () => {
     const { body } = await createTerminal(hub, cookie);
     const refused = openTerminal(hub.port, "pilot_t_wrong");
     expect(await refused.closed).not.toBe(1000);
+    const tokenless = openTerminal(hub.port, null);
+    expect(await tokenless.closed).not.toBe(1000);
     const inUrl = new WebSocket(`ws://127.0.0.1:${hub.port}/terminal?token=${body.token}`);
     expect(
       await new Promise<boolean>((resolve) => {
@@ -776,5 +785,131 @@ describe("terminal", () => {
     const again = openTerminal(hub.port, body.token);
     expect(await again.closed).not.toBe(1000);
     expect(hub.terminals.list()).toEqual([]);
+  });
+});
+
+describe("without authentication, for development", () => {
+  const upgrade = (hub: Hub_, path: string, headers: Record<string, string>) =>
+    fetch(new URL(path, hub.server.url), { headers: { Upgrade: "websocket", ...headers } });
+
+  test("the web interface works with no passkey and keeps no sign-in to offer", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const state = await (await fetch(new URL("/auth/state", hub.server.url))).json();
+    expect(state).toEqual({ registered: false, authenticated: true, devNoAuth: true });
+    const client = new WebSocket(`ws://127.0.0.1:${hub.port}/client`, {
+      headers: { Origin: hub.origin },
+    });
+    cleanups.push(() => client.close());
+    const received: ClientOutput[] = [];
+    client.addEventListener("message", (message) =>
+      received.push(JSON.parse(String(message.data))),
+    );
+    await until(() => received.some((output) => output.type === "workstations"));
+    for (const path of [
+      "/auth/register/options",
+      "/auth/login/options",
+      "/auth/confirm/options",
+      "/auth/login",
+      "/auth/confirm",
+    ]) {
+      expect((await hub.post(path, {})).status).toBe(403);
+    }
+    expect(
+      (await hub.post("/auth/register", { setupToken: hub.auth.setupToken, response: {} })).status,
+    ).toBe(403);
+    expect((await hub.post("/auth/terminals", { name: "laptop" })).status).toBe(403);
+    expect(hub.terminals.list()).toEqual([]);
+    expect((await fetch(new URL("/auth/terminals", hub.server.url))).status).toBe(200);
+  });
+
+  test("refuses another origin, no origin and another host, against pages and DNS rebinding", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    expect((await upgrade(hub, "/client", {})).status).toBe(403);
+    expect((await upgrade(hub, "/client", { Origin: "https://evil.example" })).status).toBe(403);
+    expect((await upgrade(hub, "/client", { Origin: `http://localhost:${hub.port}` })).status).toBe(
+      403,
+    );
+    const rebound = { Origin: `http://evil.example:${hub.port}`, Host: `evil.example:${hub.port}` };
+    expect((await upgrade(hub, "/client", rebound)).status).toBe(403);
+    expect(
+      (await upgrade(hub, "/client", { Origin: hub.origin, Host: `evil.example:${hub.port}` }))
+        .status,
+    ).toBe(403);
+    expect((await hub.post("/auth/logout", {}, { Origin: "https://evil.example" })).status).toBe(
+      403,
+    );
+    expect((await hub.post("/auth/logout", {}, { Host: `evil.example:${hub.port}` })).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await fetch(new URL("/auth/state", hub.server.url), {
+          headers: { Host: `evil.example:${hub.port}` },
+        })
+      ).status,
+    ).toBe(403);
+  });
+
+  test("serves only the public URL's exact host, port included", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const state = (host: string) =>
+      fetch(new URL("/auth/state", hub.server.url), { headers: { Host: host } });
+    expect((await state(`127.0.0.1:${hub.port}`)).status).toBe(200);
+    for (const host of ["127.0.0.1", `localhost:${hub.port}`, `127.0.0.1:${hub.port + 1}`]) {
+      expect((await state(host)).status).toBe(403);
+      expect((await upgrade(hub, "/client", { Origin: hub.origin, Host: host })).status).toBe(403);
+      expect((await upgrade(hub, "/terminal", { Host: host })).status).toBe(403);
+    }
+  });
+
+  test("revoking a terminal token checks the origin and the host too", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const revoke = (headers: Record<string, string>) =>
+      fetch(new URL("/auth/terminals/unknown", hub.server.url), { method: "DELETE", headers });
+    expect((await revoke({})).status).toBe(403);
+    expect((await revoke({ Origin: "https://evil.example" })).status).toBe(403);
+    expect((await revoke({ Origin: hub.origin, Host: `evil.example:${hub.port}` })).status).toBe(
+      403,
+    );
+    expect((await revoke({ Origin: hub.origin })).status).toBe(404);
+  });
+
+  test("a terminal chats with no token, and a request with an Origin is still refused", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    expect((await upgrade(hub, "/terminal", { Origin: hub.origin })).status).toBe(403);
+    expect((await upgrade(hub, "/terminal", { Host: `evil.example:${hub.port}` })).status).toBe(
+      403,
+    );
+    hub.script([fauxAssistantMessage("All quiet.")]);
+    const terminal = openTerminal(hub.port, null);
+    cleanups.push(() => terminal.socket.close());
+    await terminal.opened;
+    terminal.socket.send(JSON.stringify({ type: "message", text: "anything running?" }));
+    await until(() => terminal.received.some((output) => output.type === "reply"));
+    expect(hub.prompts.at(-1)).toEndWith("anything running?");
+    terminal.socket.send(JSON.stringify(EVERY_INPUT["workstation.decide"]));
+    await until(() => terminal.received.some((output) => output.type === "error"));
+  });
+
+  test("a workstation still waits for its approval in the web interface", async () => {
+    const hub = await startHub({ devNoAuth: true });
+    const repo = mkdtempSync(join(tmpdir(), "pi-lot-dev-no-auth-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const client = new WebSocket(`ws://127.0.0.1:${hub.port}/client`, {
+      headers: { Origin: hub.origin },
+    });
+    cleanups.push(() => client.close());
+    await new Promise((resolve) => client.addEventListener("open", resolve));
+    const { identity } = await hub.startWorker(repo, { approve: false });
+    expect(hub.registry.workers.get("dev-1")).toBeUndefined();
+    expect(hub.workstations.list()).toMatchObject([{ name: "dev-1", status: "pending" }]);
+    client.send(
+      JSON.stringify({
+        type: "workstation.decide",
+        publicKey: identity.publicKey,
+        decision: "approve",
+      }),
+    );
+    await until(() => hub.registry.workers.get("dev-1")?.online === true, 10_000);
   });
 });

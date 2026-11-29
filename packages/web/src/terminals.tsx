@@ -103,7 +103,7 @@ function RevokeConfirm({
   );
 }
 
-export function TerminalsSection() {
+export function TerminalsSection({ devNoAuth }: { devNoAuth: boolean }) {
   const [terminals, setTerminals] = useState<TerminalView[]>([]);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
@@ -153,18 +153,20 @@ export function TerminalsSection() {
         title="Terminals"
         count={terminals.length}
         end={
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={creating || busy}
-            aria-expanded={creating}
-            onClick={() => {
-              setCreated(null);
-              setCreating(true);
-            }}
-          >
-            Create a token
-          </button>
+          devNoAuth ? null : (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={creating || busy}
+              aria-expanded={creating}
+              onClick={() => {
+                setCreated(null);
+                setCreating(true);
+              }}
+            >
+              Create a token
+            </button>
+          )
         }
       />
       {creating ? (
@@ -220,6 +222,9 @@ export function TerminalsSection() {
       </div>
       <p className="sub2 sec-note">
         A terminal follows a session and sends it messages. It cannot change anything here.
+        {devNoAuth
+          ? " This hub runs without authentication: a terminal connects with no token."
+          : ""}
       </p>
       {error ? (
         <p className="sec-note sec-error" role="alert">

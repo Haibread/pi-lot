@@ -11,7 +11,8 @@ export const CLOSE_REVOKED = 4403;
 
 export interface RunOptions {
   url: string;
-  token: string;
+  // Null for a hub that runs without authentication.
+  token: string | null;
   command: Command;
   delivery: Delivery;
   // The lines the owner types, sent to the followed session or, in a chat, to the hub.
@@ -24,7 +25,7 @@ export function run(options: RunOptions): Promise<number> {
   const { command, write } = options;
   // The token goes in a header: a URL ends up in proxy and server logs.
   const socket = new WebSocket(options.url, {
-    headers: { Authorization: `Bearer ${options.token}` },
+    headers: options.token === null ? {} : { Authorization: `Bearer ${options.token}` },
   });
   let opened = false;
   let leaving = false;

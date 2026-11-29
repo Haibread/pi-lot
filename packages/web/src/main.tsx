@@ -45,7 +45,7 @@ function useRoute(): Route {
   return route;
 }
 
-function Console({ onSignedOut }: { onSignedOut: () => void }) {
+function Console({ devNoAuth, onSignedOut }: { devNoAuth: boolean; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(chatReducer, initialChat);
   const socket = useRef<WebSocket | null>(null);
   const route = useRoute();
@@ -148,7 +148,12 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
       break;
     case "workstations":
       view = (
-        <MachinesView workstations={state.workstations} sessions={state.sessions} decide={decide} />
+        <MachinesView
+          workstations={state.workstations}
+          sessions={state.sessions}
+          decide={decide}
+          devNoAuth={devNoAuth}
+        />
       );
       break;
     case "enrol":
@@ -169,6 +174,7 @@ function Console({ onSignedOut }: { onSignedOut: () => void }) {
         <Header
           route={route}
           state={state}
+          devNoAuth={devNoAuth}
           onChat={() => dispatch({ type: "chat", open: !state.chatOpen })}
           onTheme={toggleTheme}
           onSignOut={async () => {
@@ -197,7 +203,7 @@ function App() {
   }, [refresh]);
 
   if (auth?.authenticated) {
-    return <Console onSignedOut={refresh} />;
+    return <Console devNoAuth={auth.devNoAuth} onSignedOut={refresh} />;
   }
   return (
     <div className="signed-out">
@@ -212,8 +218,23 @@ function App() {
   );
 }
 
+// Bun serves the page with no header that forbids framing, so the page refuses it itself: a
+// page that framed the hub could lure clicks onto Approve or Abort.
+function Framed() {
+  return (
+    <div className="signed-out">
+      <p className="empty">
+        pi-lot opens in a tab of its own, never inside another page.{" "}
+        <a href={location.href} target="_top">
+          Open it
+        </a>
+      </p>
+    </div>
+  );
+}
+
 applyTheme(localStorage.getItem(THEME_KEY));
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(<App />);
+  createRoot(root).render(window.top === window.self ? <App /> : <Framed />);
 }

@@ -75,6 +75,7 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_TRANSCRIPTION_MODEL` | `--transcription-model` | no             | `voxtral-mini-latest`     | Mistral model that transcribes voice messages                                                                            |
 | `PI_LOT_SPEECH_MODEL`        | `--speech-model`        | no             | `voxtral-mini-tts-3-0`    | Mistral model that speaks the replies to them                                                                            |
 | `PI_LOT_SPEECH_VOICE`        | `--speech-voice`        | no             | `fr_marie_neutral`        | Mistral voice of those replies                                                                                           |
+| `PI_LOT_DEV_NO_AUTH`         | `--dev-no-auth`         | no             | off                       | For development: no passkey and no terminal token, see [Without authentication](#without-authentication)                 |
 
 **Worker** (`packages/worker/src/main.ts`)
 
@@ -97,9 +98,20 @@ Every flag also reads the environment variable listed; a flag wins over its vari
 | `PI_LOT_PUBLIC_URL`          | `--public-url` | yes      | —                                        | The hub's address as the browser opens it; `http://` for localhost only        |
 | `PI_LOT_TERMINAL_TOKEN_FILE` | `--token-file` | no       | `$XDG_CONFIG_HOME/pi-lot/terminal-token` | File holding the terminal token; refused when others can read it               |
 | `PI_LOT_TERMINAL_TOKEN`      | —              | no       | —                                        | The terminal token itself; environment only. Used instead of the file when set |
+| `PI_LOT_TERMINAL_NO_TOKEN`   | `--no-token`   | no       | off                                      | Connect with no token, to a hub on this machine run with `--dev-no-auth`       |
 | —                            | `--follow-up`  | no       | off                                      | Deliver each line when the session settles, not after its current tool calls   |
 
 The web interface asks for a passkey. A browser only offers passkeys on `localhost` or over `https`: from another machine, either open a tunnel (`ssh -L 8484:127.0.0.1:8484 <hub host>`, then `http://localhost:8484`) or put the hub behind a reverse proxy that terminates TLS.
+
+#### Without authentication
+
+`--dev-no-auth` (`PI_LOT_DEV_NO_AUTH=true`) is for development on a single-user machine, never behind a reverse proxy nor a tunnel: a proxy that sets `Host` to the public URL's, as `proxy_pass http://127.0.0.1:8485` does with a public URL of `http://127.0.0.1:8485`, opens `/terminal` with no token to whoever reaches the proxy. The web interface opens with no passkey and a terminal connects with no token (`pi-lot-terminal --no-token`), so **any program running on this machine can drive the hub, and through it run commands on every approved workstation**. The hub logs a warning at start and the web interface shows **Dev · no sign-in** in its header.
+
+- The hub refuses to start unless it listens on `127.0.0.1` or `::1`, its public URL is `http://localhost:<port>` or `http://127.0.0.1:<port>`, and its state directory is not the default one, so a variable left exported never opens the hub kept there.
+- The web interface accepts a `/client` upgrade or an `/auth` request only with the public URL's origin, so a page open in the browser cannot drive the hub; every `/client` and `/terminal` upgrade and every `/auth` request must also name the public URL's host and port in its `Host` header, against DNS rebinding. The page itself, its assets and `/health` are served to any `Host`; the page renders nothing and opens no connection inside a frame, so another page cannot lure clicks onto it.
+- `/terminal` still refuses a request that carries an `Origin`, as a browser's does.
+- Nothing uses a passkey: registering, signing in, signing out and creating a terminal token are refused or absent.
+- Workstations pair as usual: each waits until it is approved in the web interface.
 
 #### Behind a reverse proxy
 

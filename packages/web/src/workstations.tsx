@@ -167,10 +167,12 @@ export function MachinesView({
   workstations,
   sessions,
   decide,
+  devNoAuth,
 }: {
   workstations: ClientWorkstation[];
   sessions: ClientSession[];
   decide: Decide;
+  devNoAuth: boolean;
 }) {
   const known = [...enrolled(workstations), ...pendingEnrolments(workstations)];
   const online = enrolled(workstations).filter((w) => w.online).length;
@@ -205,7 +207,7 @@ export function MachinesView({
             </div>
           )}
         </section>
-        <TerminalsSection />
+        <TerminalsSection devNoAuth={devNoAuth} />
         <section className="sec" aria-labelledby="h-wss">
           <SectionHead id="h-wss" title="Sessions" count={sessions.length} />
           {sessions.length === 0 ? (
