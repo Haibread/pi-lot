@@ -1,0 +1,43 @@
+services:
+  synapse:
+    image: matrixdotorg/synapse:v1.166.0@sha256:2cdc84f1de4687af89e4b7b1fe7b5f93e0ee7913243b63f79b05319cb6a8f525
+    restart: unless-stopped
+    volumes:
+      - synapse-data:/data
+    ports:
+      - "8008:8008"
+
+  element:
+    image: vectorim/element-web:v1.12.36@sha256:8812792403c7b9f94c0cd433bd2eb8dd9f1eb8a7908261aece71c1d5e2540561
+    restart: unless-stopped
+    volumes:
+      - ./element/config.json:/app/config.json:ro
+    ports:
+      - "8080:80"
+
+  pi-bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      synapse:
+        condition: service_healthy
+    environment:
+      MATRIX_HOMESERVER_URL: http://synapse:8008
+      MATRIX_USER_ID: "@pi:localhost"
+      MATRIX_PASSWORD: ${MATRIX_PASSWORD:-}
+      MATRIX_ALLOWED_USERS: ${MATRIX_ALLOWED_USERS:-}
+      MATRIX_ALLOWED_SPACES: ${MATRIX_ALLOWED_SPACES:-}
+      MATRIX_LOBBY_ROOM: ${MATRIX_LOBBY_ROOM:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      PI_PROVIDER: ${PI_PROVIDER:-claude-bridge}
+      PI_MODEL: ${PI_MODEL:-claude-opus-5-5}
+      STATUS_DELAY_SECONDS: ${STATUS_DELAY_SECONDS:-20}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    volumes:
+      - pi-bot-home:/var/lib/pi-bot
+    stop_grace_period: 30s
+
+volumes:
+  synapse-data:
+  pi-bot-home:

@@ -16,7 +16,7 @@
       "groupName": "minor and patch"
     },
     {
-      "description": "The hub embeds the Pi SDK and the worker drives the pi binary over RPC, whose format changes between releases: every Pi bump is read and tested on its own",
+      "description": "The bot embeds the pi SDK, whose API changes between releases: every pi bump is read and tested on its own",
       "matchPackageNames": ["@earendil-works/*"],
       "groupName": "pi"
     },
