@@ -1,13 +1,18 @@
-min_version = "2026.11.14"
+min_version = "2026.12.0"
 
 [tools]
-actionlint = "1.7.12"
-bun = "1.4.5"
-"npm:@earendil-works/pi-coding-agent" = "1.7.0"
+node = "26.14.0"
+task = "3.55.0"
 pre-commit = "4.7.0"
-task = "3.54.0"
-trivy = "0.76.2"
+hadolint = "2.15.1"
+trivy = "0.77.0"
 
 [settings]
 lockfile = true
 disable_backends = ["asdf", "vfox"]
+
+[hooks]
+enter = "task setup"
+
+[env]
+_.file = ".env"

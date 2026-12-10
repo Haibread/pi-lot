@@ -13,9 +13,9 @@ tasks:
     silent: true
 
   setup:
-    desc: Install the workspace dependencies and the git hooks
+    desc: Install the project dependencies and the git hooks
     cmds:
-      - bun install --frozen-lockfile
+      - npm install --no-audit --no-fund
       - pre-commit install
 
   lint:
@@ -26,55 +26,81 @@ tasks:
   test:
     desc: Run the test suite
     cmds:
-      - bun test {{.CLI_ARGS}}
+      - npx vitest run {{.CLI_ARGS}}
 
-  test:browser:
-    desc: Drive the web interface in Chromium against a test hub
+  matrix:setup:
+    desc: Generate the Synapse config and register the admin and bot accounts
+    preconditions:
+      - sh: test -n "${MATRIX_ADMIN_PASSWORD:-}" && test -n "${MATRIX_PASSWORD:-}"
+        msg: Set MATRIX_ADMIN_PASSWORD and MATRIX_PASSWORD in .env (see .env.example)
     cmds:
-      - bun x playwright-core install {{if eq .CI "true"}}--with-deps {{end}}chromium
-      - bun test ./packages/browser/test/flows.browser.ts
+      - task: matrix:generate
+      - task: matrix:polls
+      - docker compose up --detach --wait synapse
+      - task: matrix:register
+        vars:
+          USER: admin
+          PASSWORD_VAR: MATRIX_ADMIN_PASSWORD
+          ROLE: --admin
+      - task: matrix:register
+        vars:
+          USER: pi
+          PASSWORD_VAR: MATRIX_PASSWORD
+          ROLE: --no-admin
 
-  dev:hub:
+  matrix:generate:
     internal: true
-    vars:
-      MODEL: '{{.MODEL | default (env "PI_LOT_MODEL") | default "anthropic/claude-sonnet-5-5"}}'
+    status:
+      - docker compose run --rm --no-deps --entrypoint test synapse -f /data/homeserver.yaml
+    cmds:
+      - docker compose run --rm --no-deps -e SYNAPSE_SERVER_NAME=localhost -e SYNAPSE_REPORT_STATS=no synapse generate
+
+  # Without the MSC3930 push rules this enables, a poll, and so a question
+  # with options, notifies nobody.
+  matrix:polls:
+    internal: true
+    status:
+      - docker compose run --rm --no-deps --entrypoint grep synapse -q msc3381_polls_enabled /data/homeserver.yaml
     cmds:
       - >-
-        env -u PI_LOT_DISCORD_TOKEN -u PI_LOT_DISCORD_OWNER_ID
-        bun packages/hub/src/main.ts --model {{.MODEL}} --port 8485
-        --public-url http://localhost:8485
-        --state-dir {{.HOME}}/.local/state/pi-lot-dev --log-level debug --dev-no-auth
+        docker compose run --rm --no-deps --entrypoint sh synapse -c
+        'printf "\nexperimental_features:\n  msc3381_polls_enabled: true\n" >> /data/homeserver.yaml'
+      - docker compose restart synapse
 
-  dev:worker:
+  matrix:register:
     internal: true
-    vars:
-      DIRS: '{{.DIRS | default (printf "%s/pilot-demo" .HOME)}}'
+    status:
+      - docker compose exec -T synapse curl -fsS -o /dev/null http://localhost:8008/_matrix/client/v3/profile/@{{.USER}}:localhost
     cmds:
-      - mkdir -p {{.DIRS}}
-      - "[ -d {{.DIRS}}/.git ] || git -C {{.DIRS}} init -q -b main"
-      - '[ -n "$(git -C {{.DIRS}} rev-parse -q --verify HEAD || true)" ] || git -C {{.DIRS}} commit -q --allow-empty -m init'
-      - >-
-        bun packages/worker/src/main.ts --hub-url ws://127.0.0.1:8485/worker
-        --name dev-$(hostname) --allowed-dirs {{.DIRS}}
-        --state-dir {{.HOME}}/.local/state/pi-lot-worker-dev
-        --worktree-dir {{.HOME}}/.cache/pi-lot-dev/worktrees
+      - docker compose exec -T synapse register_new_matrix_user -c /data/homeserver.yaml -u {{.USER}} -p "${{.PASSWORD_VAR}}" {{.ROLE}} http://localhost:8008
 
   dev:
-    desc: Start a dev hub on port 8485 and a worker, with state of their own (MODEL=, DIRS=)
-    deps:
-      - dev:hub
-      - dev:worker
-
-  dev:chat:
-    desc: Chat with the dev hub from the terminal
-    interactive: true
-    env:
-      PI_LOT_PUBLIC_URL: http://localhost:8485
-      PI_LOT_TERMINAL_NO_TOKEN: "true"
+    desc: Set up the whole dev environment (accounts, the pi-lab space and its rooms) and start the stack
     cmds:
-      - bun packages/terminal/src/main.ts chat
+      - task: matrix:setup
+      - node scripts/dev-env.ts seed
+      # The bot resolves the allowlisted space addresses at start-up, so it
+      # restarts once the space exists.
+      - docker compose up --detach --build --wait --force-recreate pi-bot
+      - docker compose up --detach --wait
+      - node scripts/dev-env.ts wait
 
   dev:reset:
-    desc: Delete everything the dev hub and worker keep
+    desc: Delete every account, room and the agent's workspace, after confirmation
     cmds:
-      - rm -rf {{.HOME}}/.local/state/pi-lot-dev {{.HOME}}/.local/state/pi-lot-worker-dev {{.HOME}}/.cache/pi-lot-dev
+      - node scripts/dev-env.ts reset
+
+  up:
+    desc: Build and start the whole stack
+    cmds:
+      - docker compose up --detach --build --wait
+
+  down:
+    desc: Stop the stack, keeping its data
+    cmds:
+      - docker compose down
+
+  logs:
+    desc: Follow the bot's logs
+    cmds:
+      - docker compose logs --follow pi-bot

@@ -20,13 +20,14 @@ The default branch is the only supported version.
 
 In scope, pi-lot's own code:
 
-- the hub: its channel adapters, its web interface, its WebSocket endpoint for workers, and anything that lets a message or a page lead the hub's LLM to act on a workstation;
-- the worker service: workstation enrolment and authentication, and the directories it lets sessions start in.
+- the bot: how it decides whose messages to obey, which rooms and spaces it joins, and what it hands to the agent;
+- anything that lets a message, an image, a room topic or a poll answer lead the agent past the rules in `agent/AGENTS.md`, or out of its room's working directory;
+- the bot's container image, built from the `Dockerfile`, and the Compose stack's defaults.
 
 Out of scope:
 
 - a vulnerability in a dependency that is already public upstream: report it there;
-- a finding that needs an already-compromised hub host, workstation or user account;
+- a finding that needs an already-compromised host, homeserver or Matrix account;
 - scanner output with no path to exploitation.
 
 ## What happens next
