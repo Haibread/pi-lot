@@ -128,7 +128,8 @@ followed only when `MATRIX_ALLOWED_SPACES` lists it, as `.env.example` does.
 Then:
 
 1. Open <http://localhost:8080> and sign in as `admin` with
-   `MATRIX_ADMIN_PASSWORD`.
+   `MATRIX_ADMIN_PASSWORD`. Element and Synapse listen on the host's loopback
+   only: open them from the machine that runs the stack.
 2. Open the `pi lab` space and write in `general`, the lobby, or `sandbox`.
    Ask the lobby for something substantial, or for a dedicated channel, and pi
    opens one in the space, invites you, and carries on there. The bot shows

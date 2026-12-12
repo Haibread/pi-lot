@@ -267,7 +267,15 @@ pending message: a start replays it before the room's pending messages.
   after the bot starts: a later change applies after a restart.
 - **The agent runs inside the bot's container.** pi's tools include `bash`, so
   whoever can talk to the agent can run commands; the container boundary and
-  the allowlist are what limit that.
+  the allowlist are what limit that. The container drops every Linux
+  capability, sets `no-new-privileges` and mounts its root filesystem
+  read-only, so a command can change nothing in the image. It writes to the
+  `pi-bot-home` volume and to a tmpfs `/tmp` only: the heartbeat file, Node's
+  compile cache, pi's truncated tool output and Claude Code's scratch files.
+- **Synapse and Element are published on the host's loopback only.** Docker
+  writes its own rules for published ports, ahead of the host firewall, and
+  the homeserver has no TLS: bound to `127.0.0.1`, neither is reachable from
+  the network.
 
 ## Invariants and constraints
 

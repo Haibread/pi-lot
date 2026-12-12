@@ -5,7 +5,7 @@ services:
     volumes:
       - synapse-data:/data
     ports:
-      - "8008:8008"
+      - "127.0.0.1:8008:8008"
 
   element:
     image: vectorim/element-web:v1.12.36@sha256:8812792403c7b9f94c0cd433bd2eb8dd9f1eb8a7908261aece71c1d5e2540561
@@ -13,7 +13,7 @@ services:
     volumes:
       - ./element/config.json:/app/config.json:ro
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
 
   pi-bot:
     build: .
@@ -36,6 +36,13 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-text}
     volumes:
       - pi-bot-home:/var/lib/pi-bot
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     stop_grace_period: 30s
 
 volumes:

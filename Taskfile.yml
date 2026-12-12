@@ -72,7 +72,11 @@ tasks:
     status:
       - docker compose exec -T synapse curl -fsS -o /dev/null http://localhost:8008/_matrix/client/v3/profile/@{{.USER}}:localhost
     cmds:
-      - docker compose exec -T synapse register_new_matrix_user -c /data/homeserver.yaml -u {{.USER}} -p "${{.PASSWORD_VAR}}" {{.ROLE}} http://localhost:8008
+      # On stdin rather than -p, which would show the password in ps.
+      - >-
+        printf '%s\n' "${{.PASSWORD_VAR}}" |
+        docker compose exec -T synapse register_new_matrix_user -c /data/homeserver.yaml
+        -u {{.USER}} --password-file /dev/stdin {{.ROLE}} http://localhost:8008
 
   dev:
     desc: Set up the whole dev environment (accounts, the pi-lab space and its rooms) and start the stack
