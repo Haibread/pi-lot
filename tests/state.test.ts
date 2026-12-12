@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
@@ -36,6 +36,7 @@ describe("BotState", () => {
     state.complete(ROOM, ["$a"]);
     state.startRun(ROOM);
     state.updateRun(ROOM, { statusEventId: "$status", statusBody: "⏳" });
+    state.setBrief("!channel:localhost", { text: "Do it", sender: "@a:x" });
     await state.flush();
 
     const loaded = await BotState.load(file, log);
@@ -46,6 +47,22 @@ describe("BotState", () => {
     expect(loaded.runs()).toEqual([
       [ROOM, { statusEventId: "$status", statusBody: "⏳" }],
     ]);
+    expect(loaded.briefs()).toEqual(["!channel:localhost"]);
+    expect(loaded.brief("!channel:localhost")).toEqual({
+      text: "Do it",
+      sender: "@a:x",
+    });
+  });
+
+  it("writes again once the cause of a failed write is gone", async () => {
+    const state = await BotState.load(file, log);
+    await mkdir(file, { recursive: true });
+    state.setSyncToken("s1");
+    await expect(state.flush()).rejects.toThrow();
+
+    await rm(file, { recursive: true });
+    await state.flush();
+    expect((await BotState.load(file, log)).syncToken).toBe("s1");
   });
 
   it("starts afresh from a file it cannot read", async () => {

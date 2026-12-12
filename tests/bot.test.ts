@@ -8,6 +8,7 @@ import {
   IMAGE_TOO_LARGE_NOTICE,
   INTERRUPTED_NOTICE,
   MAX_IMAGE_BYTES,
+  NEW_SESSION_ABANDON,
   NEW_SESSION_NOTICE,
   POLL_END,
   POLL_RESPONSE,
@@ -19,7 +20,11 @@ import {
   stripReplyFallback,
   UNSUPPORTED_IMAGE_NOTICE,
 } from "../src/bot.ts";
-import type { MatrixEvent, SyncResponse } from "../src/matrix.ts";
+import {
+  type MatrixEvent,
+  MediaTooLargeError,
+  type SyncResponse,
+} from "../src/matrix.ts";
 import { BotState } from "../src/state.ts";
 import type { StatusOptions } from "../src/status.ts";
 import { fakeChat } from "./fakes.ts";
@@ -292,7 +297,10 @@ describe("Bot images", () => {
         sender: ALICE,
       },
     ]);
-    expect(chat.downloadMedia).toHaveBeenCalledWith("mxc://localhost/abc");
+    expect(chat.downloadMedia).toHaveBeenCalledWith(
+      "mxc://localhost/abc",
+      MAX_IMAGE_BYTES,
+    );
 
     bot.handleSync(timeline(text(ALICE, "and now?")), false);
     await bot.drain();
@@ -329,8 +337,8 @@ describe("Bot images", () => {
 
   it("refuses an image over the size limit", async () => {
     const { bot, chat } = setup();
-    chat.downloadMedia.mockResolvedValueOnce(
-      new Uint8Array(MAX_IMAGE_BYTES + 1),
+    chat.downloadMedia.mockRejectedValueOnce(
+      new MediaTooLargeError(MAX_IMAGE_BYTES),
     );
     bot.handleSync(timeline(image()), false);
     await bot.drain();
@@ -407,6 +415,29 @@ describe("Bot lobby", () => {
     expect(lobby?.topic).toBe("Front desk");
     expect(lobby?.createChannel).toBeTypeOf("function");
     expect(other?.createChannel).toBeUndefined();
+  });
+
+  it("reads a topic only when an allowed user or the bot set it", async () => {
+    const { agent, contexts } = contextAgent();
+    const { bot, chat } = lobbyBot(agent);
+    const topic = (sender: string): MatrixEvent[] => [
+      {
+        type: "m.room.topic",
+        sender,
+        state_key: "",
+        content: { topic: `set by ${sender}` },
+      },
+    ];
+    for (const sender of [MALLORY, BOT, ALICE]) {
+      chat.getRoomState.mockResolvedValueOnce(topic(sender));
+      bot.handleSync(timeline(text(ALICE, "hi")), false);
+      await bot.drain();
+    }
+    expect(contexts.map((context) => context.topic)).toEqual([
+      undefined,
+      `set by ${BOT}`,
+      `set by ${ALICE}`,
+    ]);
   });
 
   it("hands a new channel its brief and starts the agent on it", async () => {
@@ -657,6 +688,100 @@ describe("Bot questions", () => {
   });
 });
 
+describe("Bot channel briefs across restarts", () => {
+  const LOBBY = ROOM;
+  const CHANNEL = "!new:localhost";
+
+  function bot(agent: Pick<Agent, "reply">, state: BotState) {
+    const chat = fakeChat();
+    const instance = new Bot({
+      userId: BOT,
+      allowedUsers: new Set([ALICE]),
+      lobbyRoomId: LOBBY,
+      chat,
+      agent: { reset: async () => {}, ...agent },
+      log: pino({ level: "silent" }),
+      state,
+    });
+    return { bot: instance, chat };
+  }
+
+  it("keeps a brief opened during the stop for the next start", async () => {
+    const state = BotState.inMemory();
+    const { promise: stopping, resolve: stopRequested } =
+      Promise.withResolvers<void>();
+    const prompts: [string, Prompt][] = [];
+    const agent: Pick<Agent, "reply"> = {
+      reply: async (roomId, prompt, { room }) => {
+        prompts.push([roomId, prompt]);
+        if (roomId === LOBBY) {
+          await stopping;
+          await room.createChannel?.({
+            name: "postgres",
+            topic: "Migrate",
+            brief: "Move the app to Postgres 18",
+          });
+        }
+        return "ok";
+      },
+    };
+    const first = bot(agent, state);
+    await first.bot.handleSync(timeline(text(ALICE, "migrate")), false);
+    const stopped = first.bot.stop(1_000);
+    stopRequested();
+    await stopped;
+    expect(first.chat.createRoom).toHaveBeenCalledTimes(1);
+    expect(
+      first.chat.sendText.mock.calls.some(([roomId]) => roomId === CHANNEL),
+    ).toBe(false);
+    expect(state.briefs()).toEqual([CHANNEL]);
+
+    const second = bot(agent, state);
+    await second.bot.start();
+    await second.bot.drain();
+    expect(second.chat.sendText.mock.calls[0]?.[0]).toBe(CHANNEL);
+    expect(second.chat.sendText.mock.calls[0]?.[1]).toContain(
+      "Move the app to Postgres 18",
+    );
+    expect(prompts.at(-1)).toEqual([
+      CHANNEL,
+      { text: "Move the app to Postgres 18", images: [], sender: ALICE },
+    ]);
+    expect(state.briefs()).toEqual([]);
+  });
+});
+
+describe("Bot questions and !new", () => {
+  it("abandons the waiting question on !new, then starts the new conversation", async () => {
+    let outcome: unknown;
+    const reset = vi.fn<Agent["reset"]>(async () => {});
+    const { bot, chat } = setup({
+      reply: async (_room, prompt, { room }) => {
+        if (prompt.text !== "deploy") {
+          return `echo: ${prompt.text}`;
+        }
+        outcome = await room
+          .askUser("Which environment?", ENVIRONMENTS)
+          .catch((error: Error) => error.message);
+        return "stopped";
+      },
+      reset,
+    });
+    chat.sendEvent.mockResolvedValueOnce("$poll");
+    bot.handleSync(timeline(text(ALICE, "deploy")), false);
+    await vi.waitFor(() => expect(chat.sendEvent).toHaveBeenCalled());
+
+    bot.handleSync(timeline(text(ALICE, "!new")), false);
+    await bot.drain();
+    expect(outcome).toBe(NEW_SESSION_ABANDON);
+    expect(reset).toHaveBeenCalledWith(ROOM);
+    expect(chat.sendText.mock.calls.map(([, body]) => body)).toEqual([
+      "stopped",
+      NEW_SESSION_NOTICE,
+    ]);
+  });
+});
+
 describe("Bot across restarts", () => {
   function withId(event: MatrixEvent, eventId: string): MatrixEvent {
     return { ...event, event_id: eventId };
@@ -751,6 +876,23 @@ describe("Bot across restarts", () => {
     await bot.drain();
     expect(chat.sendText).not.toHaveBeenCalled();
     expect(state.pending()).toEqual([]);
+  });
+
+  it("marks done a pending message that no longer calls for an answer", async () => {
+    const state = BotState.inMemory();
+    state.addPending(ROOM, "$redacted");
+    state.addPending(ROOM, "$revoked");
+    const { bot, chat } = setup(undefined, {}, state);
+    chat.getEvent.mockImplementation(async (_room, eventId) =>
+      eventId === "$redacted"
+        ? { type: "m.room.message", sender: ALICE, content: {} }
+        : text(MALLORY, "hello"),
+    );
+    await bot.start();
+    await bot.drain();
+    expect(chat.sendText).not.toHaveBeenCalled();
+    expect(state.pending()).toEqual([]);
+    expect(state.isKnown(ROOM, "$redacted")).toBe(true);
   });
 
   it("fetches the events a truncated timeline left out, oldest first", async () => {

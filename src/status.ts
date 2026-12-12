@@ -71,6 +71,29 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
+const SECRET_NAME =
+  "(?:password|passwd|token|secret|api[-_]?key|private[-_]?key)";
+const REDACTIONS: [RegExp, string][] = [
+  [/\b(authorization|cookie|x-api-key)(\s*[:=]\s*)[^'"\n]+/gi, "$1$2***"],
+  [/\b(bearer)\s+[^\s'"]+/gi, "$1 ***"],
+  [
+    new RegExp(`(--?[\\w-]*${SECRET_NAME}[\\w-]*)(=|\\s+)[^\\s'";&|]+`, "gi"),
+    "$1$2***",
+  ],
+  [new RegExp(`\\b(\\w*${SECRET_NAME}\\w*)=[^\\s'";&|]+`, "gi"), "$1=***"],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+@/gi, "$1***@"],
+];
+
+// The status is posted in the room: values that look like credentials in a
+// command are masked, by their usual shapes only.
+export function redactSecrets(text: string): string {
+  return REDACTIONS.reduce(
+    (redacted, [pattern, replacement]) =>
+      redacted.replace(pattern, replacement),
+    text,
+  );
+}
+
 export function describeStep(tool: string, args: unknown): string {
   const record =
     typeof args === "object" && args !== null
@@ -82,7 +105,10 @@ export function describeStep(tool: string, args: unknown): string {
   if (!raw) {
     return tool;
   }
-  const line = raw.replace(/\s+/g, " ").trim().replaceAll("`", "'");
+  const line = redactSecrets(raw.replace(/\s+/g, " ").trim()).replaceAll(
+    "`",
+    "'",
+  );
   const detail =
     line.length > MAX_DETAIL_CHARS
       ? `${line.slice(0, MAX_DETAIL_CHARS - 1)}…`

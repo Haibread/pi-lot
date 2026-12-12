@@ -15,20 +15,23 @@ export interface ChannelRef {
 
 export interface RoomDescription {
   topic?: string;
+  topicSender?: string;
   spaceId?: string;
 }
 
 export function describeRoom(state: MatrixEvent[]): RoomDescription {
-  const topic = state.find((event) => event.type === "m.room.topic")?.content
-    .topic;
+  const topicEvent = state.find((event) => event.type === "m.room.topic");
+  const topic = topicEvent?.content.topic;
   const parent = state.find(
     (event) =>
       event.type === "m.space.parent" &&
       Array.isArray(event.content.via) &&
       event.content.via.length > 0,
   );
+  const hasTopic = typeof topic === "string" && topic.trim() !== "";
   return {
-    topic: typeof topic === "string" && topic.trim() ? topic.trim() : undefined,
+    topic: hasTopic ? topic.trim() : undefined,
+    topicSender: hasTopic ? topicEvent?.sender : undefined,
     spaceId: parent?.state_key,
   };
 }

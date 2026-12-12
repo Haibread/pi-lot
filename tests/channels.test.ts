@@ -30,7 +30,11 @@ describe("describeRoom", () => {
         state("m.room.topic", "", { topic: "  Terraform only  " }),
         state("m.space.parent", SPACE, { via: ["localhost"] }),
       ]),
-    ).toEqual({ topic: "Terraform only", spaceId: SPACE });
+    ).toEqual({
+      topic: "Terraform only",
+      topicSender: "@admin:localhost",
+      spaceId: SPACE,
+    });
   });
 
   it("ignores an empty topic and a removed parent", () => {

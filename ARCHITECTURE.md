@@ -56,8 +56,8 @@ flowchart LR
     `AgentSession` per room, each with its own working directory, session
     files, instructions and tools, and relays its tool start and end events.
   - [`src/state.ts`](src/state.ts) is what the bot remembers across
-    restarts: the sync token, the messages taken in but not yet answered, and
-    the run each room has going.
+    restarts: the sync token, the messages taken in but not yet answered, the
+    briefs of channels not yet started, and the run each room has going.
   - [`src/main.ts`](src/main.ts) wires them together and runs the sync loop.
 
 ## Data flow
@@ -85,13 +85,17 @@ flowchart LR
    one queue: messages of a room are answered one at a time, in order, while
    different rooms run concurrently. A queued message is recorded as pending
    until its run starts; a start fetches the pending ones again and queues
-   them before anything new. An event already pending or answered is ignored,
+   them before anything new. One that no longer calls for an answer, because
+   it was redacted or its sender left the allowlist, is marked done instead,
+   so it is not fetched again at every start. An event already pending or
+   answered is ignored,
    so a batch synced again after a crash is not answered twice.
    An image (`m.image`) from an allowed user is downloaded in the same queue
    and sent to the agent base64-encoded, beside the text. An image with a
    caption is a prompt on its own; one without waits in memory for the room's
    next text message. Only PNG, JPEG, GIF and WebP up to the model's size limit
-   are accepted; anything else gets a notice in the room.
+   are accepted; anything else gets a notice in the room. The download stops
+   as soon as the declared length, or the bytes read so far, pass the limit.
 4. The bot sends a typing notification, refreshed every 20 s, prompts the
    room's pi session, and posts the last assistant text as one or more
    `m.text` messages, with an HTML rendering of the Markdown.
@@ -101,7 +105,10 @@ flowchart LR
    count of the hidden ones. At the end it is edited a last time to `✅ Done`
    or `❌ Failed` with the step count and duration, and stays in the room as a
    trace; the answer follows as its own message. A run that is fast, or that
-   uses no tool, only shows the typing notification.
+   uses no tool, only shows the typing notification. Each step shows at most
+   80 characters of its command or path, with values in the usual shapes of a
+   credential masked: an `Authorization` header, a bearer token, a
+   `--password`-like option, a `TOKEN=`-like variable, a password in a URL.
 6. Every session has the `ask_user` tool. A question with options is posted
    as a poll, an open question as a message; the bot pauses the typing
    notification and waits. The answer resolves the waiting tool instead of
@@ -117,7 +124,10 @@ flowchart LR
    in the room as `The agent failed: …`.
 8. `!new`, alone in a message, starts the room on a new pi session once the
    room's current run is over. The room's earlier session files move to an
-   `archive` directory beside them, which pi never continues.
+   `archive` directory beside them, which pi never continues. `!new` is never
+   taken as an answer: a question waiting in the room is abandoned, its poll
+   ended, and the tool tells the agent to stop, since its run would otherwise
+   hold the queue, and the new conversation, until someone answered.
 
 On `SIGTERM` or `SIGINT` the sync loop stops and queued messages stay pending.
 Runs in progress get 15 s to finish; the bot then aborts the others, ends
@@ -147,8 +157,13 @@ the poll and posts the notice.
 development environment. Each room's pi session is created with the rules of
 [`agent/AGENTS.md`](agent/AGENTS.md): how to write in a chat, how to triage in
 the lobby, how to open a channel and name itself. After them comes what the
-room is, the lobby or a dedicated channel, with its topic. Only the lobby's
-session has the `create_channel` tool. Last come the rules of an `AGENTS.md`
+room is, the lobby or a dedicated channel, with its topic. The topic is
+taken only when its `m.room.topic` event was sent by a user in
+`MATRIX_ALLOWED_USERS` or by the bot, which sets the topic of the channels it
+creates; any other is ignored and logged. A followed space can hold rooms that
+someone outside the allowlist created or moderates, and the topic would
+otherwise hand them the agent's instructions. Only the lobby's session has
+the `create_channel` tool. Last come the rules of an `AGENTS.md`
 in the room's working directory, when there is one, for that room alone.
 
 pi decides itself whether a request is simple, and answers it, or is a topic
@@ -160,14 +175,16 @@ topic, a brief and optionally its display name there. The bot then:
 2. sets its own per-room display name when one was given, and adds the room
    to the space as an `m.space.child`, which takes moderator rights in the
    space;
-3. posts the brief in the new room and sends it as the first prompt of that
-   room's session, so the agent starts on it there, in its own working
-   directory;
+3. records the brief in its state, and writes it, before it answers the
+   tool; then, in the new room's queue, posts the brief there and sends it as
+   the first prompt of that room's session, so the agent starts on it there,
+   in its own working directory;
 4. returns the room's `matrix.to` link to the lobby's session, which tells the
    requester the work continues there.
 
 The new room's work runs in that room's queue, so the lobby is free as soon as
-the tool returns.
+the tool returns. Until its run starts, the brief stays in the state like a
+pending message: a start replays it before the room's pending messages.
 
 ## Design decisions
 
@@ -179,6 +196,11 @@ the tool returns.
 - **The sync token and the pending messages are one file**, written after each
   batch, whole, through a rename. A crash leaves them consistent: a message is
   either still to be answered or already taken in, never lost between them.
+- **A channel's brief is kept in the state until its run starts**, rather
+  than `create_channel` being refused while the bot stops. By the time the
+  lobby hears of the channel, the brief survives a stop during the grace
+  period, which skips queued work, and a crash alike; refusing the tool would
+  cover only the first, and the lobby would still announce a room left empty.
 - **A run cut short is reported, not resumed.** A restart is often a fix or a
   deployment; replaying a run would re-run its commands unasked. The session
   holds the interrupted turn, so the next message resumes with the whole

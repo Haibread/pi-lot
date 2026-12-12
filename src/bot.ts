@@ -4,10 +4,16 @@ import {
   type ChannelRef,
   describeRoom,
   type NewChannel,
+  type RoomDescription,
 } from "./channels.ts";
 import { renderMarkdown, splitMessage } from "./format.ts";
 import type { Logger } from "./log.ts";
-import type { ChatApi, MatrixEvent, SyncResponse } from "./matrix.ts";
+import {
+  type ChatApi,
+  type MatrixEvent,
+  MediaTooLargeError,
+  type SyncResponse,
+} from "./matrix.ts";
 import { isSpaceInvite, SpaceFollower } from "./spaces.ts";
 import { BotState } from "./state.ts";
 import {
@@ -164,6 +170,17 @@ function answerTo(question: Question, event: MatrixEvent): string | undefined {
   return resolveAnswer(stripReplyFallback(body), question.options);
 }
 
+function isNewSessionCommand(event: MatrixEvent): boolean {
+  const relation = event.content["m.relates_to"] as Relation | undefined;
+  return (
+    event.type === "m.room.message" &&
+    event.content.msgtype === "m.text" &&
+    typeof event.content.body === "string" &&
+    event.content.body.trim() === NEW_SESSION_COMMAND &&
+    relation?.rel_type !== "m.replace"
+  );
+}
+
 export interface ReplyOptions {
   room: RoomContext;
   onProgress?: (progress: AgentProgress) => void;
@@ -215,6 +232,9 @@ export const INTERRUPTED_NOTICE =
 export const RESTART_OUTCOME = "The question was abandoned: the bot restarted.";
 
 export const NEW_SESSION_COMMAND = "!new";
+
+export const NEW_SESSION_ABANDON =
+  "the question was abandoned: the room starts a new conversation, so stop here";
 
 export const NEW_SESSION_NOTICE =
   "🆕 New conversation: I no longer see what was said here before.";
@@ -355,8 +375,14 @@ export class Bot {
     }
   }
 
+  // A brief goes first: its room was created for it, so it was there before
+  // any message.
   private async replayPending(): Promise<void> {
     const { chat, log } = this.options;
+    for (const roomId of this.state.briefs()) {
+      log.info({ roomId }, "replaying a channel brief");
+      this.enqueueBrief(roomId);
+    }
     for (const [roomId, eventIds] of this.state.pending()) {
       log.info(
         { roomId, events: eventIds.length },
@@ -374,7 +400,13 @@ export class Bot {
           this.state.complete(roomId, [eventId]);
           continue;
         }
-        this.handleEvent(roomId, { ...event, event_id: eventId }, true);
+        if (!this.handleEvent(roomId, { ...event, event_id: eventId }, true)) {
+          log.info(
+            { roomId, eventId },
+            "a pending message no longer calls for an answer",
+          );
+          this.state.complete(roomId, [eventId]);
+        }
       }
     }
   }
@@ -408,14 +440,15 @@ export class Bot {
   }
 
   // A replayed event is one taken in before a restart, already pending.
+  // Returns whether the event was taken in, to be answered.
   private handleEvent(
     roomId: string,
     event: MatrixEvent,
     replay = false,
-  ): void {
+  ): boolean {
     const { userId, allowedUsers, chat, log } = this.options;
     if (event.sender === userId) {
-      return;
+      return false;
     }
     if (
       !replay &&
@@ -423,14 +456,14 @@ export class Bot {
       this.state.isKnown(roomId, event.event_id)
     ) {
       log.debug({ roomId, eventId: event.event_id }, "event already taken in");
-      return;
+      return false;
     }
     if (!allowedUsers.has(event.sender)) {
       log.debug(
         { roomId, sender: event.sender, type: event.type },
         "ignoring event from a user outside the allowlist",
       );
-      return;
+      return false;
     }
     if (event.type === "m.room.encrypted") {
       if (!this.warnedEncryptedRooms.has(roomId)) {
@@ -439,38 +472,38 @@ export class Bot {
           await chat.sendText(roomId, ENCRYPTED_ROOM_NOTICE);
         });
       }
-      return;
+      return false;
+    }
+    const question = this.questions.get(roomId);
+    // A question would hold the queue, and so the new conversation, until
+    // someone answers it: it is abandoned, and the run ends without it.
+    if (isNewSessionCommand(event)) {
+      if (question) {
+        log.info({ roomId }, "abandoning the question for a new conversation");
+        this.questions.delete(roomId);
+        question.reject(new Error(NEW_SESSION_ABANDON));
+      }
+      const eventIds = this.track(roomId, event);
+      this.enqueue(roomId, () => this.startNewSession(roomId, eventIds));
+      return true;
     }
     // The room's queue is busy with the run that asked, so the answer goes
     // straight to it instead of queuing behind it.
-    const question = this.questions.get(roomId);
     const answer = question && answerTo(question, event);
     if (question && answer !== undefined) {
       log.debug({ roomId, sender: event.sender }, "event answers a question");
       this.questions.delete(roomId);
       question.resolve(answer);
-      return;
+      return false;
     }
     const body = event.content.body;
     const relation = event.content["m.relates_to"] as Relation | undefined;
-    if (
-      typeof body === "string" &&
-      body.trim() === NEW_SESSION_COMMAND &&
-      event.type === "m.room.message" &&
-      event.content.msgtype === "m.text" &&
-      relation?.rel_type !== "m.replace"
-    ) {
-      const eventIds = this.track(roomId, event);
-      this.enqueue(roomId, () => this.startNewSession(roomId, eventIds));
-      return;
-    }
     if (
       event.type === "m.room.message" &&
       event.content.msgtype === "m.image" &&
       relation?.rel_type !== "m.replace"
     ) {
-      this.handleImage(roomId, event);
-      return;
+      return this.handleImage(roomId, event);
     }
     if (
       event.type !== "m.room.message" ||
@@ -482,7 +515,7 @@ export class Bot {
         { roomId, type: event.type, eventId: event.event_id },
         "ignoring non-text event",
       );
-      return;
+      return false;
     }
     log.debug(
       { roomId, sender: event.sender, eventId: event.event_id },
@@ -497,6 +530,7 @@ export class Bot {
         [...pending.eventIds, ...eventIds],
       );
     });
+    return true;
   }
 
   // A tracked event stays pending, and is replayed after a restart, until the
@@ -523,7 +557,7 @@ export class Bot {
 
   // An image with a caption is a prompt on its own; an image without one waits
   // for the room's next text message, which carries it to the agent.
-  private handleImage(roomId: string, event: MatrixEvent): void {
+  private handleImage(roomId: string, event: MatrixEvent): boolean {
     const { chat, log } = this.options;
     const { url, body, filename, info } = event.content as {
       url?: unknown;
@@ -532,14 +566,14 @@ export class Bot {
       info?: { mimetype?: unknown };
     };
     if (typeof url !== "string") {
-      return;
+      return false;
     }
     const mimeType = info?.mimetype;
     if (typeof mimeType !== "string" || !SUPPORTED_IMAGE_TYPES.has(mimeType)) {
       this.enqueue(roomId, async () => {
         await chat.sendText(roomId, UNSUPPORTED_IMAGE_NOTICE);
       });
-      return;
+      return false;
     }
     const caption =
       typeof filename === "string" &&
@@ -552,17 +586,16 @@ export class Bot {
     this.enqueue(roomId, async () => {
       let bytes: Uint8Array;
       try {
-        bytes = await chat.downloadMedia(url);
+        bytes = await chat.downloadMedia(url, MAX_IMAGE_BYTES);
       } catch (error) {
-        log.warn({ roomId, err: error }, "image download failed");
         this.state.complete(roomId, eventIds);
-        await chat.sendText(roomId, IMAGE_DOWNLOAD_FAILED_NOTICE);
-        return;
-      }
-      if (bytes.byteLength > MAX_IMAGE_BYTES) {
-        log.info({ roomId, bytes: bytes.byteLength }, "image too large");
-        this.state.complete(roomId, eventIds);
-        await chat.sendText(roomId, IMAGE_TOO_LARGE_NOTICE);
+        if (error instanceof MediaTooLargeError) {
+          log.info({ roomId }, "image too large");
+          await chat.sendText(roomId, IMAGE_TOO_LARGE_NOTICE);
+        } else {
+          log.warn({ roomId, err: error }, "image download failed");
+          await chat.sendText(roomId, IMAGE_DOWNLOAD_FAILED_NOTICE);
+        }
         return;
       }
       const image = { data: Buffer.from(bytes).toString("base64"), mimeType };
@@ -583,6 +616,7 @@ export class Bot {
         );
       }
     });
+    return true;
   }
 
   private takePendingImages(roomId: string): PendingImages {
@@ -668,13 +702,33 @@ export class Bot {
     const lobby = roomId === lobbyRoomId;
     return {
       lobby,
-      topic: describeRoom(state).topic,
+      topic: this.trustedTopic(roomId, describeRoom(state)),
       createChannel: lobby
         ? (request) => this.openChannel(roomId, sender, request)
         : undefined,
       askUser: (question, options, signal) =>
         this.askUser(roomId, sender, question, options, signal),
     };
+  }
+
+  // The topic is read as instructions, so only one set by an allowed user, or
+  // by the bot for a channel it created, is taken.
+  private trustedTopic(
+    roomId: string,
+    { topic, topicSender }: RoomDescription,
+  ): string | undefined {
+    const { userId, allowedUsers, log } = this.options;
+    if (!topic || !topicSender) {
+      return undefined;
+    }
+    if (topicSender !== userId && !allowedUsers.has(topicSender)) {
+      log.warn(
+        { roomId, sender: topicSender },
+        "ignoring a room topic set by a user outside the allowlist",
+      );
+      return undefined;
+    }
+    return topic;
   }
 
   // The question is registered before it is sent, so an answer that arrives
@@ -749,30 +803,46 @@ export class Bot {
     }
   }
 
-  // The brief is both posted in the new channel, so people see what it is
-  // about, and sent as the channel's first prompt, so the agent starts on it.
+  // The brief is recorded, and written, before the lobby hears of the channel,
+  // so that a stop or a crash before its run starts leaves it to the next
+  // start rather than an empty room.
   private async openChannel(
     lobbyRoomId: string,
     requester: string,
     request: ChannelRequest,
   ): Promise<ChannelRef> {
     const ref = await this.channels.create(lobbyRoomId, requester, request);
-    this.enqueue(ref.roomId, async () => {
+    this.state.setBrief(ref.roomId, { text: request.brief, sender: requester });
+    await this.state.flush().catch((error: unknown) => {
+      this.options.log.warn(
+        { roomId: ref.roomId, err: error },
+        "cannot write the channel brief",
+      );
+    });
+    this.enqueueBrief(ref.roomId);
+    return ref;
+  }
+
+  // The brief is both posted in the new channel, so people see what it is
+  // about, and sent as the channel's first prompt, so the agent starts on it.
+  private enqueueBrief(roomId: string): void {
+    const { chat } = this.options;
+    this.enqueue(roomId, async () => {
+      const brief = this.state.brief(roomId);
+      if (!brief) {
+        return;
+      }
       const intro = `📋 **Brief from the lobby**
 
-${request.brief}`;
-      await this.options.chat.sendText(
-        ref.roomId,
-        intro,
-        renderMarkdown(intro),
-      );
+${brief.text}`;
+      await chat.sendText(roomId, intro, renderMarkdown(intro));
+      this.state.clearBrief(roomId);
       await this.answer(
-        ref.roomId,
-        { text: request.brief, images: [], sender: requester },
+        roomId,
+        { text: brief.text, images: [], sender: brief.sender },
         [],
       );
     });
-    return ref;
   }
 
   private enqueue(roomId: string, task: () => Promise<void>): void {

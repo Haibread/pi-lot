@@ -8,10 +8,17 @@ export interface RunRecord {
   pollEventId?: string;
 }
 
+// The first prompt of a channel the lobby opened, until its run starts.
+export interface Brief {
+  text: string;
+  sender: string;
+}
+
 interface RoomState {
   pending: string[];
   done: string[];
   run?: RunRecord;
+  brief?: Brief;
 }
 
 interface StateData {
@@ -44,6 +51,17 @@ function parseRun(value: unknown): RunRecord | undefined {
   };
 }
 
+function parseBrief(value: unknown): Brief | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const brief = value as Record<string, unknown>;
+  if (typeof brief.text !== "string" || typeof brief.sender !== "string") {
+    return undefined;
+  }
+  return { text: brief.text, sender: brief.sender };
+}
+
 export function parseState(text: string): StateData {
   const raw = JSON.parse(text) as Record<string, unknown>;
   const rooms: Record<string, RoomState> = {};
@@ -56,6 +74,7 @@ export function parseState(text: string): StateData {
       pending: isStringArray(room?.pending) ? room.pending : [],
       done: isStringArray(room?.done) ? room.done : [],
       run: parseRun(room?.run),
+      brief: parseBrief(room?.brief),
     };
   }
   return { syncToken: optionalString(raw.syncToken), rooms };
@@ -164,9 +183,34 @@ export class BotState {
     );
   }
 
-  // Writes are serialised, and each one writes the latest state.
+  setBrief(roomId: string, brief: Brief): void {
+    this.room(roomId).brief = { ...brief };
+    this.changed();
+  }
+
+  brief(roomId: string): Brief | undefined {
+    const brief = this.data.rooms[roomId]?.brief;
+    return brief && { ...brief };
+  }
+
+  clearBrief(roomId: string): void {
+    const room = this.data.rooms[roomId];
+    if (room?.brief) {
+      room.brief = undefined;
+      this.changed();
+    }
+  }
+
+  briefs(): string[] {
+    return Object.entries(this.data.rooms)
+      .filter(([, room]) => room.brief)
+      .map(([roomId]) => roomId);
+  }
+
+  // Writes are serialised, and each one writes the latest state. A failed
+  // write must not fail every later one: the next flush tries again.
   flush(): Promise<void> {
-    this.writing = this.writing.then(() => this.write());
+    this.writing = this.writing.catch(() => undefined).then(() => this.write());
     return this.writing;
   }
 

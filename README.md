@@ -21,8 +21,9 @@ container, on Claude models billed to a Claude subscription through the
   message an allowed user sends there, as a plain message in the room.
 - In the lobby room, pi answers simple requests and opens a dedicated channel,
   with a brief of the conversation, for a topic of its own. Each room has its
-  own working directory, and its topic is read as instructions. pi's rules
-  are in [`agent/AGENTS.md`](agent/AGENTS.md); edit them, then run `task up`.
+  own working directory, and its topic, when an allowed user set it, is read
+  as instructions. pi's rules are in [`agent/AGENTS.md`](agent/AGENTS.md);
+  edit them, then run `task up`.
 - It follows allowlisted spaces: invited to one, it joins every room of the
   space, subspaces included, and the rooms added to it later.
 - It reads images too: an image with a caption is a question on its own, and
@@ -32,7 +33,8 @@ container, on Claude models billed to a Claude subscription through the
 - While the agent works on a long answer, a single status message, edited in
   place, shows the commands it runs and the files it touches.
 - Each room has its own pi session, kept across restarts of the bot. Send
-  `!new` in a room to start it on an empty conversation.
+  `!new` in a room to start it on an empty conversation, once the current
+  answer is over; a question pi is waiting on is dropped.
 - Messages sent while the bot is down are answered once it is back. A run cut
   short by a restart is reported in its room; the next message picks up where
   it stopped.

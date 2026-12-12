@@ -47,7 +47,7 @@ export interface ChatApi {
     html?: string,
   ): Promise<void>;
   setTyping(roomId: string, typing: boolean): Promise<void>;
-  downloadMedia(mxcUrl: string): Promise<Uint8Array>;
+  downloadMedia(mxcUrl: string, maxBytes: number): Promise<Uint8Array>;
   getSpaceHierarchy(spaceId: string): Promise<SpaceRoom[]>;
   getRoomState(roomId: string): Promise<MatrixEvent[]>;
   getJoinedRooms(): Promise<string[]>;
@@ -71,6 +71,13 @@ export interface CreateRoomOptions {
   topic: string;
   invite: string[];
   initialState: MatrixEvent[];
+}
+
+export class MediaTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`the media is larger than ${maxBytes} bytes`);
+    this.name = "MediaTooLargeError";
+  }
 }
 
 const TYPING_TIMEOUT_MS = 30_000;
@@ -297,7 +304,8 @@ export class MatrixClient implements ChatApi {
     await this.request("PUT", path, { typing, timeout: TYPING_TIMEOUT_MS });
   }
 
-  async downloadMedia(mxcUrl: string): Promise<Uint8Array> {
+  // Stops reading past `maxBytes`, whatever the server declares.
+  async downloadMedia(mxcUrl: string, maxBytes: number): Promise<Uint8Array> {
     const match = /^mxc:\/\/([^/]+)\/([^/?#]+)$/.exec(mxcUrl);
     if (!match) {
       throw new Error(`not an mxc:// URL: ${mxcUrl}`);
@@ -311,7 +319,21 @@ export class MatrixClient implements ChatApi {
     if (!response.ok) {
       throw new Error(`media download failed with ${response.status}`);
     }
-    return new Uint8Array(await response.arrayBuffer());
+    const declared = response.headers.get("content-length");
+    if (declared !== null && Number(declared) > maxBytes) {
+      await response.body?.cancel();
+      throw new MediaTooLargeError(maxBytes);
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for await (const chunk of response.body ?? []) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        throw new MediaTooLargeError(maxBytes);
+      }
+      chunks.push(chunk);
+    }
+    return new Uint8Array(Buffer.concat(chunks));
   }
 
   private authHeaders(): Record<string, string> {

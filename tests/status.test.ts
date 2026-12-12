@@ -5,6 +5,7 @@ import {
   describeStep,
   formatDuration,
   interruptedStatus,
+  redactSecrets,
   StatusMessage,
   type StatusOptions,
 } from "../src/status.ts";
@@ -136,6 +137,47 @@ describe("describeStep", () => {
     });
     expect(step).toContain("echo 'x'");
     expect(step.endsWith("…`")).toBe(true);
+  });
+});
+
+describe("redactSecrets", () => {
+  it.each([
+    [
+      `curl -H "Authorization: Bearer abc.def" https://api`,
+      `curl -H "Authorization: ***" https://api`,
+    ],
+    [
+      "curl -H 'x-api-key: k123' https://api",
+      "curl -H 'x-api-key: ***' https://api",
+    ],
+    ["http GET api Bearer:x Bearer abc", "http GET api Bearer:x Bearer ***"],
+    ["psql --password hunter2 -h db", "psql --password *** -h db"],
+    ["gh auth --with-token=ghp_x", "gh auth --with-token=***"],
+    ["GITHUB_TOKEN=ghp_x npm publish", "GITHUB_TOKEN=*** npm publish"],
+    ["export DB_PASSWORD=s3cret; run", "export DB_PASSWORD=***; run"],
+    [
+      "git clone https://bob:pw@git.example/r",
+      "git clone https://bob:***@git.example/r",
+    ],
+  ])("masks %s", (command, expected) => {
+    expect(redactSecrets(command)).toBe(expected);
+  });
+
+  it("leaves ordinary commands alone", () => {
+    for (const command of [
+      "npm test -- tokens.test.ts",
+      "grep -rn password src/",
+      "git push origin main",
+      "ls -la https://example.com/a",
+    ]) {
+      expect(redactSecrets(command)).toBe(command);
+    }
+  });
+
+  it("masks the command a status step shows", () => {
+    expect(describeStep("bash", { command: "API_KEY=k1 ./deploy" })).toBe(
+      "bash `API_KEY=*** ./deploy`",
+    );
   });
 });
 
