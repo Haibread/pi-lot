@@ -38,6 +38,10 @@ container, on Claude models billed to a Claude subscription through the
 - Messages sent while the bot is down are answered once it is back. A run cut
   short by a restart is reported in its room; the next message picks up where
   it stopped.
+- You can also call the agent from a browser: a voice agent answers simple
+  questions itself, hands the rest to pi in the lobby's channels, reads you
+  the questions pi asks and takes your spoken answer, and sums up each result
+  as it arrives, while the call lasts.
 - The bot does not read end-to-end encrypted rooms.
 
 It is a proof of concept, not a deployable service: the homeserver runs on
@@ -56,6 +60,8 @@ for the design and the reasoning behind it.
 - Docker with Compose v2
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code), logged in to
   a Claude subscription, to generate the bot's token
+- For voice calls only: a [Mistral](https://console.mistral.ai/) API key and
+  an [OpenRouter](https://openrouter.ai/) API key
 
 ### Installation
 
@@ -93,22 +99,30 @@ Generate the Claude token and paste it as `CLAUDE_CODE_OAUTH_TOKEN`:
 claude setup-token
 ```
 
-| Variable                  | Required | Default           | Description                                                                                          |
-| ------------------------- | -------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `MATRIX_ADMIN_PASSWORD`   | yes      | —                 | Password of `@admin:localhost`, the account you log in with                                          |
-| `MATRIX_PASSWORD`         | yes      | —                 | Password of the bot's `@pi:localhost` account                                                        |
-| `MATRIX_ALLOWED_USERS`    | yes      | —                 | Comma-separated Matrix users the bot obeys, such as `@admin:localhost`                               |
-| `MATRIX_ALLOWED_SPACES`   | no       | —                 | Comma-separated spaces the bot follows, by room ID (`!abc:localhost`) or address (`#team:localhost`) |
-| `MATRIX_LOBBY_ROOM`       | no       | —                 | The lobby, by room ID or quoted address, such as `"#pi-lab-general:localhost"`                       |
-| `CLAUDE_CODE_OAUTH_TOKEN` | yes      | —                 | Claude subscription token from `claude setup-token`                                                  |
-| `PI_PROVIDER`             | no       | `claude-bridge`   | pi provider of the agent's model                                                                     |
-| `PI_MODEL`                | no       | `claude-opus-5-5` | Model id within that provider                                                                        |
-| `STATUS_DELAY_SECONDS`    | no       | `20`              | Seconds an answer may take before the bot posts the agent's steps                                    |
-| `LOG_LEVEL`               | no       | `info`            | `debug`, `info`, `warn` or `error`                                                                   |
-| `LOG_FORMAT`              | no       | `text`            | `text` or `json`                                                                                     |
-| `CORE_API_TOKEN`          | no       | —                 | Bearer token of the [local API](#local-api), which is off without one                                |
-| `CORE_API_OWNER`          | no       | —                 | The user of `MATRIX_ALLOWED_USERS` the API speaks for, required with `CORE_API_TOKEN`                |
-| `CORE_API_PORT`           | no       | `8090`            | Port of the API on the host's loopback                                                               |
+| Variable                  | Required | Default                      | Description                                                                                          |
+| ------------------------- | -------- | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `MATRIX_ADMIN_PASSWORD`   | yes      | —                            | Password of `@admin:localhost`, the account you log in with                                          |
+| `MATRIX_PASSWORD`         | yes      | —                            | Password of the bot's `@pi:localhost` account                                                        |
+| `MATRIX_ALLOWED_USERS`    | yes      | —                            | Comma-separated Matrix users the bot obeys, such as `@admin:localhost`                               |
+| `MATRIX_ALLOWED_SPACES`   | no       | —                            | Comma-separated spaces the bot follows, by room ID (`!abc:localhost`) or address (`#team:localhost`) |
+| `MATRIX_LOBBY_ROOM`       | no       | —                            | The lobby, by room ID or quoted address, such as `"#pi-lab-general:localhost"`                       |
+| `CLAUDE_CODE_OAUTH_TOKEN` | yes      | —                            | Claude subscription token from `claude setup-token`                                                  |
+| `PI_PROVIDER`             | no       | `claude-bridge`              | pi provider of the agent's model                                                                     |
+| `PI_MODEL`                | no       | `claude-opus-5-5`            | Model id within that provider                                                                        |
+| `STATUS_DELAY_SECONDS`    | no       | `20`                         | Seconds an answer may take before the bot posts the agent's steps                                    |
+| `LOG_LEVEL`               | no       | `info`                       | `debug`, `info`, `warn` or `error`                                                                   |
+| `LOG_FORMAT`              | no       | `text`                       | `text` or `json`                                                                                     |
+| `CORE_API_TOKEN`          | no       | —                            | Bearer token of the [local API](#local-api), which is off without one                                |
+| `CORE_API_OWNER`          | no       | —                            | The user of `MATRIX_ALLOWED_USERS` the API speaks for, required with `CORE_API_TOKEN`                |
+| `CORE_API_PORT`           | no       | `8090`                       | Port of the API on the host's loopback                                                               |
+| `COMPOSE_PROFILES`        | no       | —                            | `voice` starts the [voice calls](#voice-calls) services with the stack                               |
+| `LIVEKIT_API_KEY`         | voice    | —                            | Key name of the LiveKit server, any word                                                             |
+| `LIVEKIT_API_SECRET`      | voice    | —                            | Secret of that key, at least 32 characters                                                           |
+| `MISTRAL_API_KEY`         | voice    | —                            | Mistral API key, for speech-to-text and text-to-speech                                               |
+| `OPENROUTER_API_KEY`      | voice    | —                            | OpenRouter API key, for the voice agent's model                                                      |
+| `VOICE_LLM_MODEL`         | no       | `anthropic/claude-haiku-5.5` | OpenRouter model of the voice agent                                                                  |
+| `VOICE_LANGUAGE`          | no       | `fr`                         | Language the voice agent hears and speaks, as an ISO 639-1 code                                      |
+| `VOICE_TTS_VOICE`         | no       | `voice_3141`                 | Voxtral TTS voice                                                                                    |
 
 mise loads `.env` into your shell, and Docker Compose passes these variables to
 the bot.
@@ -175,10 +189,41 @@ task dev:reset
 
 `task --list` shows every task.
 
+### Voice calls
+
+With `COMPOSE_PROFILES=voice`, the LiveKit keys, the Mistral and OpenRouter
+keys and `CORE_API_TOKEN` set in `.env`, `task dev` and `task up` also start a
+LiveKit server, the voice worker and a call page, all on the host's loopback.
+Then print a call link, valid for an hour:
+
+```sh
+task voice:call
+```
+
+Open it in a browser on the machine that runs the stack, select **Call** and
+allow the microphone. The link holds the token that lets you in: keep it to
+yourself, and run `task voice:call` again once it has expired.
+
+On the call:
+
+- ask a simple question, and the voice agent answers it at once;
+- ask for real work, and it drafts a channel, reads you its brief and opens
+  it once you confirm; pi starts on it there, as in the lobby;
+- ask it to pass a message to a conversation by its name, or to list them;
+- when pi asks a question, the voice agent reads it to you and passes your
+  answer on;
+- when a run ends, or fails, the voice agent sums up its result. Results that
+  arrive after you hang up stay in Matrix, which notifies you as usual.
+
+Your message shows in the room as `🎙️ …`. Nothing of the call itself is kept,
+but what you say goes to Mistral, which transcribes it and speaks the
+answers, and to OpenRouter, which runs the voice agent's model.
+
 ### Local API
 
-With `CORE_API_TOKEN` set, the bot serves an HTTP API on
-`http://127.0.0.1:8090`, on the host only, for a client outside Matrix. Every
+With `CORE_API_TOKEN` set, the bot serves an HTTP API, for a client outside
+Matrix: on `http://127.0.0.1:8090`, on the host only, and on
+`http://pi-bot:8090` inside Compose, where the voice worker calls it. Every
 request carries `Authorization: Bearer <token>`. Whoever holds the token can
 have the agent run commands: treat it as shell access.
 

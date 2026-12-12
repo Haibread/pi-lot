@@ -1,0 +1,50 @@
+[project]
+name = "pi-lot-voice"
+version = "0.1.0"
+description = "The voice worker of pi-lot: a LiveKit agent that drives the bot through its local API"
+license = "Apache-2.0"
+requires-python = ">=3.14"
+dependencies = [
+    "aiohttp>=3.14.5",
+    "livekit-agents==1.9.2",
+    "livekit-api>=2.0.1",
+    "livekit-plugins-mistralai==1.9.2",
+    "livekit-plugins-openai==1.9.2",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+pi-lot-voice = "pi_lot_voice.main:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "ASYNC", "SIM", "RUF"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["pi_lot_voice"]

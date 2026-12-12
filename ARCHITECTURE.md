@@ -6,13 +6,20 @@ Three containers, declared in [`docker-compose.yaml`](docker-compose.yaml): a
 Synapse homeserver, an Element Web client, and `pi-bot`, a Node.js process that
 is both a Matrix client and the host of the pi agents. With a token set,
 `pi-bot` also serves a local HTTP API, through which a client outside Matrix
-on the host drives the agents. See [README.md](README.md#usage) for running
-them.
+drives the agents. The `voice` profile adds three more: a LiveKit server, the
+voice worker, which is such a client, and the page a browser calls it from.
+See [README.md](README.md#usage) for running them.
 
 ```mermaid
 flowchart LR
   browser["Element Web<br/>(browser, localhost:8080)"]
-  client["API client<br/>(host, such as a voice worker)"]
+  client["API client<br/>(host)"]
+  caller["call page<br/>(browser, localhost:8070)"]
+  page["voice-page"]
+  livekit["livekit<br/>(localhost:7880-7882)"]
+  voice["voice<br/>LiveKit agent"]
+  mistral["Mistral API<br/>Voxtral STT and TTS"]
+  openrouter["OpenRouter<br/>voice agent's model"]
   synapse["synapse<br/>(localhost:8008, SQLite)"]
   subgraph bot["pi-bot container"]
     loop["src/main.ts<br/>sync loop"]
@@ -32,6 +39,12 @@ flowchart LR
   runner -->|"events"| botlogic
   runner -->|"reply(room, prompt)"| agent
   client -->|"HTTP, bearer token, localhost:8090"| api
+  caller -->|"HTTP, the page"| page
+  caller <-->|"WebRTC audio, 127.0.0.1"| livekit
+  voice <-->|"jobs and WebRTC audio, in livekit's network namespace"| livekit
+  voice -->|"HTTP and SSE, bearer token, pi-bot:8090"| api
+  voice -->|"WebSocket"| mistral
+  voice -->|"HTTPS"| openrouter
   api -->|"list, open, post"| botlogic
   api -->|"answers, events"| runner
   agent -->|"in-process SDK"| cc
@@ -45,6 +58,28 @@ flowchart LR
   through its shared-secret registration; open registration stays off. Its
   `msc3381_polls_enabled` experimental feature adds the push rules that make
   polls notify.
+- **`livekit`** — the LiveKit server of the voice calls, configured by
+  [`livekit/livekit.yaml`](livekit/livekit.yaml). It carries the audio
+  between the browser and the voice worker, and dispatches every new room to
+  the worker. It keeps no state.
+- **`voice`** — the voice worker, built from [`voice/`](voice/), in Python
+  with LiveKit Agents. It never speaks Matrix: the local API is its only way
+  to the agents.
+  - [`api.py`](voice/src/pi_lot_voice/api.py) is the API's client, with the
+    event stream parsed from server-sent events.
+  - [`tools.py`](voice/src/pi_lot_voice/tools.py) holds the voice agent's
+    tools, apart from LiveKit: list the conversations, draft then confirm a
+    channel, send a message, answer a question. It keeps what a call knows of
+    the conversations and their waiting questions.
+  - [`relay.py`](voice/src/pi_lot_voice/relay.py) follows the event stream for
+    the length of a call, and turns a finished or failed run and a question
+    into instructions for the voice agent to speak.
+  - [`agent.py`](voice/src/pi_lot_voice/agent.py) is the LiveKit side: one
+    session per call, with Voxtral Realtime transcribing, a fast model through
+    OpenRouter answering, and Voxtral TTS speaking.
+- **`voice-page`** — the same image, serving
+  [the call page](voice/src/pi_lot_voice/web/), which joins the call room
+  with the token in its link. It holds no secret.
 - **`element`** — Element Web, configured by [`element/config.json`](element/config.json)
   to talk to `http://localhost:8008` only.
 - **`pi-bot`** — built from the [`Dockerfile`](Dockerfile):
@@ -160,6 +195,19 @@ flowchart LR
    API, wins. A channel opened through the API takes the path of
    `create_channel`, with the owner as the requester.
 
+10. A call starts when the page joins the `pi-lot-call` room with a token from
+    `task voice:call`. LiveKit dispatches the room to the worker, which starts
+    a session there and follows `GET /v1/events`. Once the stream is open, it
+    reads `GET /v1/conversations` and announces the questions already
+    waiting; it reads them again whenever the stream reconnects, after a
+    backoff from 1 to 30 s, since events are not replayed. While the call
+    lasts, every `run_finished` is summed up aloud from its Markdown, cut to
+    6,000 characters, every `run_failed` is told in a sentence, and every
+    `question_asked` is read with its options. The voice agent's tools call
+    the API: a channel is opened only by `confirm_channel`, after
+    `draft_channel` has had the brief read back to the caller. When the
+    caller leaves, the session ends, and with it the stream.
+
 On `SIGTERM` or `SIGINT` the API closes, along with its event streams, then
 the sync loop stops and queued messages stay pending.
 Runs in progress get 15 s to finish; the bot then aborts the others, ends
@@ -173,6 +221,10 @@ the poll and posts the notice.
 
 - **Synapse** owns the accounts, rooms and messages, in the `synapse-data`
   volume.
+- **The voice services** keep nothing: a call's transcript, its draft
+  channel and what it knows of the conversations live in the worker's memory
+  for the length of the call. The session is started with recording off,
+  and the model is called with OpenRouter's `data_collection: deny`.
 - **`pi-bot-home`** is the bot user's home directory:
   - `workspace/`, the agent's workspace, with one working directory per room,
     named after its room ID;
@@ -264,6 +316,36 @@ pending message: a start replays it before the room's pending messages.
   credential, and the status message masks them while the stream would
   not. Events are not replayed: a client that reconnects reads the
   conversations again.
+- **The voice worker is a service of the stack, in this repository**, as
+  recorded in
+  [ADR 0002](docs/adr/0002-run-the-voice-worker-as-a-service-of-the-stack.md):
+  it changes with the API it calls, in the same pull request.
+- **The worker shares the network namespace of `livekit`.** LiveKit offers
+  WebRTC peers a single address, `127.0.0.1`, which reaches the server from
+  the host through the loopback-only published ports and, in the same
+  namespace, from the worker. On the Compose network, the worker would get a
+  container address the browser cannot reach on every platform.
+- **The voice agent is a separate, fast model**, not pi: it answers at the
+  pace of a conversation and hands anything heavier to pi's channels, which
+  run in parallel. It is Claude Haiku 5.5 through OpenRouter, with reasoning
+  off and the fastest provider first, chosen for its price and its tool use;
+  `VOICE_LLM_MODEL` takes any OpenRouter model with tools. Speech goes
+  through Mistral: Voxtral Realtime transcribes as the caller speaks and
+  detects the end of their turn itself, so the worker runs no voice activity
+  model, and Voxtral TTS speaks the answer as the model writes it.
+- **A channel is opened in two calls**, `draft_channel` then
+  `confirm_channel`, rather than one call the prompt asks the model to hold
+  back: the brief is read back by construction, and the API puts no guard on
+  opening channels.
+- **A conversation is named, not numbered**, in the tools: the caller says
+  its name, which the worker matches ignoring case and punctuation, exactly
+  first and then as part of a name, and refuses when several match. A
+  question is answered by its conversation, since a room holds one at a time.
+- **The call page holds no secret.** `task voice:call` signs a token with the
+  LiveKit keys of `.env`, for the call room only and an hour, and puts it in
+  the link's fragment, which the browser never sends to a server. The page
+  loads the LiveKit client from jsDelivr, pinned by its integrity hash, under
+  a content security policy that allows nothing else.
 - **The API serves no OpenAPI document.** It is a handful of routes on
   `node:http`, with no framework to generate one, and a hand-written copy
   would drift; the README lists the routes.
@@ -340,8 +422,8 @@ pending message: a start replays it before the room's pending messages.
   compile cache, pi's truncated tool output and Claude Code's scratch files.
   The image ships `git` and `ripgrep` but no npm: its bundled `tar` has CVEs
   that no npm release fixes.
-- **Synapse, Element and the API are published on the host's loopback
-  only.** Docker writes its own rules for published ports, ahead of the host
+- **Synapse, Element, the API, LiveKit and the call page are published on
+  the host's loopback only.** Docker writes its own rules for published ports, ahead of the host
   firewall, and nothing has TLS: bound to `127.0.0.1`, none is reachable
   from the network. The API listens on every interface inside the
   container, since a published port reaches the container's own address,
@@ -377,3 +459,12 @@ pending message: a start replays it before the room's pending messages.
   room's history, as it can write any room's `AGENTS.md`. It can also edit
   the bot's state to have it answer an old message again.
 - The homeserver serves `localhost` only: no federation, no TLS.
+- A call is made from a browser on the machine that runs the stack: LiveKit
+  offers no other address, and there is no telephone number.
+- The voice agent announces a result only while a call lasts; it neither
+  remembers one between calls nor keeps a history of what was said.
+- A call needs Mistral, OpenRouter and jsDelivr: what is said leaves the
+  machine for the first two, and none of them is available offline.
+- The voice worker answers every room created on the LiveKit server, and the
+  call link is the only thing that stands between a caller and the agent's
+  commands, for the hour it is valid.

@@ -1,0 +1,144 @@
+"""The LiveKit side: one voice session per call, wired to the toolbox and the relay."""
+
+import asyncio
+import contextlib
+import logging
+
+import aiohttp
+from livekit.agents import Agent, AgentServer, AgentSession, JobContext, function_tool
+from livekit.plugins import mistralai, openai
+
+from .api import CoreApi
+from .config import WorkerSettings
+from .relay import EventRelay
+from .tools import CallState, Toolbox
+
+logger = logging.getLogger(__name__)
+
+INSTRUCTIONS = """\
+You are the voice of pi-lot, on a call with its owner. Speak the language whose \
+ISO 639-1 code is {language}, in short spoken sentences, with no Markdown, lists \
+or emoji.
+
+Answer simple questions yourself, at once. Hand anything that needs code, \
+research, files or more than a minute of thought to pi-lot's agents, which run in \
+conversations: the lobby and its channels. To hand over a new topic, draft a \
+channel with a short name, a one-line topic and a self-contained brief, read the \
+brief back and open it only once the user confirms. To follow up on an existing \
+topic, send a message to its conversation. Never invent what a conversation \
+contains: list them to know.
+
+When an agent asks a question, the user answers it through you: pass their \
+answer on with answer_question. Results arrive on their own while the call lasts: \
+never promise to wait for one."""
+
+GREETING = "Greet the user in a few words and ask what they need."
+
+
+class VoiceAgent(Agent):
+    def __init__(self, toolbox: Toolbox, language: str) -> None:
+        super().__init__(instructions=INSTRUCTIONS.format(language=language))
+        self._toolbox = toolbox
+
+    async def on_enter(self) -> None:
+        self.session.generate_reply(instructions=GREETING)
+
+    @function_tool
+    async def list_conversations(self) -> str:
+        """Lists pi-lot's conversations: their state, waiting question and last reply."""
+        return await self._toolbox.list_conversations()
+
+    @function_tool
+    async def draft_channel(self, name: str, topic: str, brief: str) -> str:
+        """Drafts a new channel, where an agent will work on a topic of its own.
+
+        Args:
+            name: A short name for the channel, a few words.
+            topic: One line saying what the channel is for.
+            brief: Everything the agent needs to start, self-contained.
+        """
+        return self._toolbox.draft_channel(name, topic, brief)
+
+    @function_tool
+    async def confirm_channel(self) -> str:
+        """Opens the drafted channel, once the user has confirmed its brief."""
+        return await self._toolbox.confirm_channel()
+
+    @function_tool
+    async def send_message(self, conversation: str, text: str) -> str:
+        """Sends a message to the agent of an existing conversation.
+
+        Args:
+            conversation: The conversation's name.
+            text: The message, as the user means it.
+        """
+        return await self._toolbox.send_message(conversation, text)
+
+    @function_tool
+    async def answer_question(self, text: str, conversation: str | None = None) -> str:
+        """Answers the question an agent is waiting on.
+
+        Args:
+            text: The user's answer.
+            conversation: The name of the conversation that asked, when several wait.
+        """
+        return await self._toolbox.answer_question(text, conversation)
+
+
+class SessionSpeaker:
+    def __init__(self, session: AgentSession[None]) -> None:
+        self._session = session
+
+    def announce(self, instructions: str) -> None:
+        self._session.generate_reply(instructions=instructions, tool_choice="none")
+
+
+def build_session(settings: WorkerSettings) -> AgentSession[None]:
+    return AgentSession[None](
+        stt=mistralai.STT(
+            model=settings.stt_model,
+            language=settings.stt_language,
+            api_key=settings.mistral_api_key.get_secret_value(),
+        ),
+        llm=openai.LLM.with_openrouter(
+            model=settings.llm_model,
+            api_key=settings.openrouter_api_key.get_secret_value(),
+            reasoning_effort="none",
+            provider={"sort": "latency", "data_collection": "deny"},
+        ),
+        tts=mistralai.TTS(
+            model=settings.tts_model,
+            voice=settings.tts_voice,
+            api_key=settings.mistral_api_key.get_secret_value(),
+            use_realtime=True,
+        ),
+        turn_handling={"turn_detection": "stt"},
+    )
+
+
+server = AgentServer(host="127.0.0.1", port=8081, num_idle_processes=1, drain_timeout=20)
+
+
+@server.rtc_session()
+async def entrypoint(ctx: JobContext) -> None:
+    settings = WorkerSettings()  # pyright: ignore[reportCallIssue] -- read from the environment
+    http = aiohttp.ClientSession()
+    api = CoreApi(http, settings.core_api_url, settings.core_api_token.get_secret_value())
+    state = CallState()
+    toolbox = Toolbox(api, state)
+    session = build_session(settings)
+    # Nothing of the call is kept: no recording, no transcript, no traces.
+    await session.start(VoiceAgent(toolbox, settings.stt_language), room=ctx.room, record=False)
+    relay = asyncio.create_task(
+        EventRelay(toolbox, api.events, state, SessionSpeaker(session)).run(),
+        name="event-relay",
+    )
+
+    async def close() -> None:
+        relay.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await relay
+        await http.close()
+
+    ctx.add_shutdown_callback(close)
+    logger.info("call started", extra={"room": ctx.room.name})

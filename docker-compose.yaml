@@ -53,6 +53,91 @@ services:
       - no-new-privileges:true
     stop_grace_period: 30s
 
+  livekit:
+    image: livekit/livekit-server:v1.14.0@sha256:b0d5e14b41154c43a4b0128f58f82be2aa2ed1eaddbc4bb9aec2913b4fc23df2
+    profiles:
+      - voice
+    restart: unless-stopped
+    command:
+      - --config
+      - /etc/livekit/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-}: ${LIVEKIT_API_SECRET:-}"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit/livekit.yaml:ro
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  voice:
+    build: voice
+    profiles:
+      - voice
+    restart: unless-stopped
+    depends_on:
+      livekit:
+        condition: service_started
+      pi-bot:
+        condition: service_healthy
+    # LiveKit offers WebRTC peers 127.0.0.1 only: in the server's network
+    # namespace, that address reaches it from the worker as from the host.
+    network_mode: service:livekit
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      CORE_API_URL: http://pi-bot:${CORE_API_PORT:-8090}
+      CORE_API_TOKEN: ${CORE_API_TOKEN:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      LLM_MODEL: ${VOICE_LLM_MODEL:-anthropic/claude-haiku-5.5}
+      STT_LANGUAGE: ${VOICE_LANGUAGE:-fr}
+      TTS_VOICE: ${VOICE_TTS_VOICE:-voice_3141}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+
+  voice-page:
+    build: voice
+    profiles:
+      - voice
+    restart: unless-stopped
+    command:
+      - page
+    environment:
+      LISTEN_HOST: 0.0.0.0
+      LISTEN_PORT: "8070"
+    ports:
+      - "127.0.0.1:8070:8070"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8070/healthz', timeout=4)
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   synapse-data:
   pi-bot-home:

@@ -8,6 +8,8 @@ pre-commit = { version = "4.7.0", depends = ["python"] }
 hadolint = "2.15.1"
 trivy = "0.77.0"
 uv = "0.13.13"
+ruff = "0.17.7"
+"pypi:pyright" = { version = "1.1.414", extras = "nodejs" }
 
 [settings]
 lockfile = true

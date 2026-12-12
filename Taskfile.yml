@@ -16,6 +16,7 @@ tasks:
     desc: Install the project dependencies and the git hooks
     cmds:
       - npm install --no-audit --no-fund
+      - uv sync --project voice --locked
       - pre-commit install
 
   lint:
@@ -24,9 +25,35 @@ tasks:
       - pre-commit run --all-files
 
   test:
-    desc: Run the test suite
+    desc: Run every test suite, the bot's and the voice worker's
+    cmds:
+      - task: test:bot
+      - task: test:voice
+
+  test:bot:
+    desc: Run the bot's tests
     cmds:
       - npx vitest run {{.CLI_ARGS}}
+
+  test:voice:
+    desc: Run the voice worker's tests
+    dir: voice
+    cmds:
+      - uv run --locked pytest {{.CLI_ARGS}}
+
+  coverage:voice:
+    desc: Run the voice worker's tests and measure their line and branch coverage
+    dir: voice
+    cmds:
+      - uv run --locked pytest --cov --cov-report=term --cov-report=html {{.CLI_ARGS}}
+
+  voice:call:
+    desc: Print a link to call the voice agent, valid for an hour
+    preconditions:
+      - sh: test -n "${LIVEKIT_API_KEY:-}" && test -n "${LIVEKIT_API_SECRET:-}"
+        msg: Set LIVEKIT_API_KEY and LIVEKIT_API_SECRET in .env (see .env.example)
+    cmds:
+      - uv run --project voice --locked pi-lot-voice link
 
   matrix:setup:
     desc: Generate the Synapse config and register the admin and bot accounts

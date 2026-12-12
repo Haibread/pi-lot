@@ -15,7 +15,7 @@ repos:
         args:
           - --allow-multiple-documents
       - id: check-added-large-files
-        exclude: ^package-lock\.json$
+        exclude: ^(package-lock\.json|voice/uv\.lock)$
       - id: check-merge-conflict
       - id: detect-private-key
 
@@ -53,6 +53,36 @@ repos:
         language: system
         pass_filenames: false
         files: ^Dockerfile$
+      - id: trivy-dockerfile-voice
+        name: trivy config (voice/Dockerfile)
+        entry: trivy config --exit-code 1 voice/Dockerfile
+        language: system
+        pass_filenames: false
+        files: ^voice/Dockerfile$
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix --force-exclude
+        language: system
+        types_or:
+          - python
+          - pyi
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --force-exclude
+        language: system
+        types_or:
+          - python
+          - pyi
+        require_serial: true
+      - id: pyright
+        name: pyright
+        entry: pyright --project voice
+        language: system
+        types_or:
+          - python
+          - pyi
+        pass_filenames: false
       - id: no-co-authors
         name: no co-authors in commit message
         entry: '^\s*co-authored-by:|\bgenerated with\b'

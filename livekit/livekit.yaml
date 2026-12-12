@@ -1,0 +1,13 @@
+# LiveKit server of the voice worker. The keys come from LIVEKIT_KEYS, set by
+# Compose from .env.
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  # The only address offered to WebRTC peers. It reaches the server from the
+  # host, through the loopback-only published ports, and from the worker, which
+  # shares the server's network namespace.
+  node_ip: 127.0.0.1
+logging:
+  level: info
