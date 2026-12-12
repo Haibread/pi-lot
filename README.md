@@ -106,6 +106,9 @@ claude setup-token
 | `STATUS_DELAY_SECONDS`    | no       | `20`              | Seconds an answer may take before the bot posts the agent's steps                                    |
 | `LOG_LEVEL`               | no       | `info`            | `debug`, `info`, `warn` or `error`                                                                   |
 | `LOG_FORMAT`              | no       | `text`            | `text` or `json`                                                                                     |
+| `CORE_API_TOKEN`          | no       | —                 | Bearer token of the [local API](#local-api), which is off without one                                |
+| `CORE_API_OWNER`          | no       | —                 | The user of `MATRIX_ALLOWED_USERS` the API speaks for, required with `CORE_API_TOKEN`                |
+| `CORE_API_PORT`           | no       | `8090`            | Port of the API on the host's loopback                                                               |
 
 mise loads `.env` into your shell, and Docker Compose passes these variables to
 the bot.
@@ -171,6 +174,28 @@ task dev:reset
 ```
 
 `task --list` shows every task.
+
+### Local API
+
+With `CORE_API_TOKEN` set, the bot serves an HTTP API on
+`http://127.0.0.1:8090`, on the host only, for a client outside Matrix. Every
+request carries `Authorization: Bearer <token>`. Whoever holds the token can
+have the agent run commands: treat it as shell access.
+
+| Route                                     | Body                     | Does                                                                                                                                                            |
+| ----------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/conversations?page=1&perPage=50` | —                        | Lists the rooms the bot is in: name, topic, `lobby` or `channel`, state (`idle`, `running`, `waiting_question`), the waiting question, queue length, last reply |
+| `GET /v1/conversations/{id}`              | —                        | One of them, by room ID                                                                                                                                         |
+| `POST /v1/conversations`                  | `{ name, topic, brief }` | Opens a channel in the lobby's space, invites `CORE_API_OWNER` and starts the agent on the brief: `201`, or `503` without `MATRIX_LOBBY_ROOM`                   |
+| `POST /v1/conversations/{id}/messages`    | `{ text }`               | Posts the text in the room as `🎙️ …` and queues it as the owner's prompt: `202` with `{ queued, runInProgress, position }`. It never answers a question         |
+| `POST /v1/questions/{id}/answers`         | `{ text }`               | Answers a waiting question: `204`, or `409` once it is answered                                                                                                 |
+| `GET /v1/events`                          | —                        | Server-sent events of every run and question, as they happen, with no replay                                                                                    |
+
+Errors are `application/problem+json`. For example:
+
+```sh
+curl -H "Authorization: Bearer $CORE_API_TOKEN" http://127.0.0.1:8090/v1/conversations
+```
 
 ## Contributing
 

@@ -100,7 +100,10 @@ const SYNC_FILTER = JSON.stringify({
 });
 const MESSAGES_PAGE_SIZE = 100;
 
-function textContent(body: string, html?: string): Record<string, unknown> {
+export function textContent(
+  body: string,
+  html?: string,
+): Record<string, unknown> {
   return html
     ? {
         msgtype: "m.text",

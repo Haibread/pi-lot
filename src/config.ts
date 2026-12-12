@@ -1,6 +1,13 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export interface ApiConfig {
+  token: string;
+  owner: string;
+  host: string;
+  port: number;
+}
+
 export interface Config {
   homeserverUrl: string;
   userId: string;
@@ -17,6 +24,7 @@ export interface Config {
   statusDelayMs: number;
   logLevel: string;
   logFormat: "text" | "json";
+  api?: ApiConfig;
 }
 
 type Env = Record<string, string | undefined>;
@@ -61,6 +69,39 @@ function logFormat(env: Env): "text" | "json" {
   return value;
 }
 
+function port(env: Env, name: string, fallback: number): number {
+  const value = optional(env, name);
+  if (value === undefined) {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+    throw new Error(`${name} must be a port number, got "${value}"`);
+  }
+  return parsed;
+}
+
+// The API exists only with a token, and speaks for one allowed user.
+function apiConfig(
+  env: Env,
+  allowedUsers: readonly string[],
+): ApiConfig | undefined {
+  const token = optional(env, "CORE_API_TOKEN");
+  if (!token) {
+    return undefined;
+  }
+  const owner = required(env, "CORE_API_OWNER");
+  if (!allowedUsers.includes(owner)) {
+    throw new Error("CORE_API_OWNER must be one of MATRIX_ALLOWED_USERS");
+  }
+  return {
+    token,
+    owner,
+    host: optional(env, "CORE_API_HOST") ?? "127.0.0.1",
+    port: port(env, "CORE_API_PORT", 8090),
+  };
+}
+
 export function loadConfig(env: Env = process.env): Config {
   const allowedUsers = list(required(env, "MATRIX_ALLOWED_USERS"));
 
@@ -84,5 +125,6 @@ export function loadConfig(env: Env = process.env): Config {
     statusDelayMs: seconds(env, "STATUS_DELAY_SECONDS", 20) * 1000,
     logLevel: optional(env, "LOG_LEVEL") ?? "info",
     logFormat: logFormat(env),
+    api: apiConfig(env, allowedUsers),
   };
 }

@@ -34,6 +34,14 @@ services:
       STATUS_DELAY_SECONDS: ${STATUS_DELAY_SECONDS:-20}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-text}
+      CORE_API_TOKEN: ${CORE_API_TOKEN:-}
+      CORE_API_OWNER: ${CORE_API_OWNER:-}
+      CORE_API_HOST: 0.0.0.0
+      CORE_API_PORT: ${CORE_API_PORT:-8090}
+    # The API must listen on every interface of the container to be reachable
+    # through the published port, which only the host's loopback exposes.
+    ports:
+      - "127.0.0.1:${CORE_API_PORT:-8090}:${CORE_API_PORT:-8090}"
     volumes:
       - pi-bot-home:/var/lib/pi-bot
     read_only: true

@@ -101,7 +101,22 @@ export type RunnerListener = (event: RunnerEvent) => void | Promise<void>;
 export interface WaitingQuestion {
   questionId: string;
   asker: string;
+  question: string;
   options?: string[];
+}
+
+export interface LastReply {
+  text: string;
+  at: Date;
+}
+
+// Where a conversation stands: `queued` counts the tasks waiting behind the
+// one in progress, if any.
+export interface Activity {
+  running: boolean;
+  queued: number;
+  question?: WaitingQuestion;
+  lastReply?: LastReply;
 }
 
 export type AnswerResult = "accepted" | "resolved" | "unknown";
@@ -132,6 +147,9 @@ export interface RunnerOptions {
 
 export class Runner {
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly queued = new Map<string, number>();
+  private readonly running = new Set<string>();
+  private readonly lastReplies = new Map<string, LastReply>();
   private readonly listeners: RunnerListener[] = [];
   private readonly questions = new Map<string, Question>();
   private readonly waiting = new Map<string, string>();
@@ -161,8 +179,12 @@ export class Runner {
   // concurrently. Once the runner stops, queued tasks are skipped.
   enqueue(conversationId: string, task: () => Promise<void>): void {
     const previous = this.queues.get(conversationId) ?? Promise.resolve();
+    this.count(conversationId, 1);
     const next = previous
-      .then(() => (this.stopping ? undefined : task()))
+      .then(() => {
+        this.count(conversationId, -1);
+        return this.stopping ? undefined : task();
+      })
       .catch((error: unknown) => {
         this.log.error(
           { roomId: conversationId, err: error },
@@ -175,6 +197,15 @@ export class Runner {
         this.queues.delete(conversationId);
       }
     });
+  }
+
+  activity(conversationId: string): Activity {
+    return {
+      running: this.running.has(conversationId),
+      queued: this.queued.get(conversationId) ?? 0,
+      question: this.waitingQuestion(conversationId),
+      lastReply: this.lastReplies.get(conversationId),
+    };
   }
 
   async drain(): Promise<void> {
@@ -206,6 +237,20 @@ export class Runner {
   ): Promise<void> {
     const runId = randomUUID();
     const base = { conversationId, runId };
+    this.running.add(conversationId);
+    try {
+      await this.execute(base, prompt, context);
+    } finally {
+      this.running.delete(conversationId);
+    }
+  }
+
+  private async execute(
+    base: { conversationId: string; runId: string },
+    prompt: Prompt,
+    context: () => Promise<ConversationContext>,
+  ): Promise<void> {
+    const { conversationId } = base;
     await this.emit({ type: "run_started", ...base, sender: prompt.sender });
     let outcome: RunnerEvent;
     try {
@@ -229,6 +274,7 @@ export class Runner {
         },
         "agent replied",
       );
+      this.lastReplies.set(conversationId, { text: reply, at: new Date() });
       outcome = { type: "run_finished", ...base, reply };
     } catch (error) {
       if (this.shutdown.signal.aborted) {
@@ -256,6 +302,7 @@ export class Runner {
       question && {
         questionId: question.questionId,
         asker: question.asker,
+        question: question.question,
         options: question.options,
       }
     );
@@ -319,6 +366,7 @@ export class Runner {
       questionId: randomUUID(),
       conversationId,
       asker,
+      question,
       options,
       resolve,
       reject,
@@ -366,6 +414,15 @@ export class Runner {
       return answer.text;
     } finally {
       signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  private count(conversationId: string, delta: number): void {
+    const count = (this.queued.get(conversationId) ?? 0) + delta;
+    if (count > 0) {
+      this.queued.set(conversationId, count);
+    } else {
+      this.queued.delete(conversationId);
     }
   }
 

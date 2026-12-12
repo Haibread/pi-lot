@@ -4,17 +4,21 @@
 
 Three containers, declared in [`docker-compose.yaml`](docker-compose.yaml): a
 Synapse homeserver, an Element Web client, and `pi-bot`, a Node.js process that
-is both a Matrix client and the host of the pi agents. See
-[README.md](README.md#usage) for running them.
+is both a Matrix client and the host of the pi agents. With a token set,
+`pi-bot` also serves a local HTTP API, through which a client outside Matrix
+on the host drives the agents. See [README.md](README.md#usage) for running
+them.
 
 ```mermaid
 flowchart LR
   browser["Element Web<br/>(browser, localhost:8080)"]
+  client["API client<br/>(host, such as a voice worker)"]
   synapse["synapse<br/>(localhost:8008, SQLite)"]
   subgraph bot["pi-bot container"]
     loop["src/main.ts<br/>sync loop"]
     botlogic["src/bot.ts<br/>Bot"]
     runner["src/runner.ts<br/>Runner"]
+    api["src/api.ts<br/>ApiServer"]
     agent["src/agent.ts<br/>PiAgent: one pi session per room"]
     cc["Claude Code<br/>(spawned by pi-claude-bridge)"]
   end
@@ -27,6 +31,9 @@ flowchart LR
   botlogic -->|"enqueue, run, answer"| runner
   runner -->|"events"| botlogic
   runner -->|"reply(room, prompt)"| agent
+  client -->|"HTTP, bearer token, localhost:8090"| api
+  api -->|"list, open, post"| botlogic
+  api -->|"answers, events"| runner
   agent -->|"in-process SDK"| cc
   cc -->|"HTTPS, subscription token"| anthropic
 ```
@@ -54,6 +61,11 @@ flowchart LR
     queue per conversation, runs the `Agent` on a prompt, keeps the questions
     the agent asks until they are answered, and publishes each step of a run
     as an event.
+  - [`src/api.ts`](src/api.ts) is the local HTTP API, on `node:http`,
+    served only when `CORE_API_TOKEN` is set. It lists and opens
+    conversations and posts messages through the bot, and answers questions
+    and streams events through the runner. See
+    [README.md](README.md#local-api) for its routes.
   - [`src/spaces.ts`](src/spaces.ts) keeps the bot in every room of the
     allowlisted spaces.
   - [`src/channels.ts`](src/channels.ts) creates the channels the lobby opens.
@@ -140,7 +152,16 @@ flowchart LR
    ended, and the tool tells the agent to stop, since its run would otherwise
    hold the queue, and the new conversation, until someone answered.
 
-On `SIGTERM` or `SIGINT` the sync loop stops and queued messages stay pending.
+9. A message sent through the API is posted in its room as `🎙️ …`, with a
+   field naming `CORE_API_OWNER` as the user it speaks for, then tracked
+   and queued like a message of that user. A start replays it from the
+   bot's own event. It is always a prompt, never an answer: a question is
+   answered through its own route, and the first answer, from Matrix or the
+   API, wins. A channel opened through the API takes the path of
+   `create_channel`, with the owner as the requester.
+
+On `SIGTERM` or `SIGINT` the API closes, along with its event streams, then
+the sync loop stops and queued messages stay pending.
 Runs in progress get 15 s to finish; the bot then aborts the others, ends
 their status message as `⏹ Interrupted`, ends an open poll as abandoned and
 posts a notice in the room. The sessions are disposed and the bot logs out;
@@ -228,6 +249,24 @@ pending message: a start replays it before the room's pending messages.
   a run's status and poll events, and the briefs replayed into a room are
   the bot's; the runner keeps nothing on disk, and its questions live in
   memory.
+- **The API drives the runner from inside the bot's process**, as recorded
+  in [ADR 0001](docs/adr/0001-drive-the-runner-through-a-local-http-api.md):
+  the queues and questions it acts on live there.
+- **The API speaks for one allowed user**, `CORE_API_OWNER`, rather than
+  taking a sender per request: the token is the only identity it checks.
+  The token is compared through SHA-256 digests with `timingSafeEqual`, so
+  neither its content nor its length shows in the response time.
+- **An API message is a Matrix message.** Posting it in the room shows what
+  the answer replies to, and makes it survive a crash as any pending
+  message does, from its event ID. Its sender is a field of the bot's own
+  event, which a start trusts only when the user is still allowed.
+- **The API's events leave tool arguments out**: a command can hold a
+  credential, and the status message masks them while the stream would
+  not. Events are not replayed: a client that reconnects reads the
+  conversations again.
+- **The API serves no OpenAPI document.** It is a handful of routes on
+  `node:http`, with no framework to generate one, and a hand-written copy
+  would drift; the README lists the routes.
 - **A run cut short is reported, not resumed.** A restart is often a fix or a
   deployment; replaying a run would re-run its commands unasked. The session
   holds the interrupted turn, so the next message resumes with the whole
@@ -301,10 +340,12 @@ pending message: a start replays it before the room's pending messages.
   compile cache, pi's truncated tool output and Claude Code's scratch files.
   The image ships `git` and `ripgrep` but no npm: its bundled `tar` has CVEs
   that no npm release fixes.
-- **Synapse and Element are published on the host's loopback only.** Docker
-  writes its own rules for published ports, ahead of the host firewall, and
-  the homeserver has no TLS: bound to `127.0.0.1`, neither is reachable from
-  the network.
+- **Synapse, Element and the API are published on the host's loopback
+  only.** Docker writes its own rules for published ports, ahead of the host
+  firewall, and nothing has TLS: bound to `127.0.0.1`, none is reachable
+  from the network. The API listens on every interface inside the
+  container, since a published port reaches the container's own address,
+  not its loopback.
 
 ## Invariants and constraints
 
@@ -322,7 +363,13 @@ pending message: a start replays it before the room's pending messages.
 ## Limitations
 
 - The agent can read its own environment, which holds the bot's Matrix
-  password and the Claude token.
+  password and the Claude token. The bot removes `CORE_API_TOKEN` from the
+  environment its commands inherit, but the agent can still read it from
+  the bot process's initial environment, `/proc/1/environ`, and reach the
+  API from inside the container: a run can answer its own questions or open
+  channels.
+- What the API reports of a conversation's last reply is kept in memory,
+  and is empty after a restart until the next answer.
 - Working directories are not isolated: every room's agent runs as the same
   user and can read and write the other rooms' directories.
 - Encrypted rooms are not supported.

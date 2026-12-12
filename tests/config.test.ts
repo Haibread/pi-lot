@@ -38,6 +38,34 @@ describe("loadConfig", () => {
     );
   });
 
+  it("enables the API only with a token, for an allowed owner", () => {
+    expect(loadConfig(base).api).toBeUndefined();
+    const api = {
+      ...base,
+      CORE_API_TOKEN: "t0ken",
+      CORE_API_OWNER: "@bob:localhost",
+    };
+    expect(loadConfig(api).api).toEqual({
+      token: "t0ken",
+      owner: "@bob:localhost",
+      host: "127.0.0.1",
+      port: 8090,
+    });
+    expect(
+      loadConfig({ ...api, CORE_API_HOST: "0.0.0.0", CORE_API_PORT: "9000" })
+        .api,
+    ).toMatchObject({ host: "0.0.0.0", port: 9000 });
+    expect(() => loadConfig({ ...api, CORE_API_OWNER: "" })).toThrow(
+      "CORE_API_OWNER",
+    );
+    expect(() =>
+      loadConfig({ ...api, CORE_API_OWNER: "@mallory:localhost" }),
+    ).toThrow("MATRIX_ALLOWED_USERS");
+    expect(() => loadConfig({ ...api, CORE_API_PORT: "http" })).toThrow(
+      "CORE_API_PORT",
+    );
+  });
+
   it("rejects a missing required variable", () => {
     expect(() => loadConfig({ ...base, MATRIX_PASSWORD: "" })).toThrow(
       "MATRIX_PASSWORD",

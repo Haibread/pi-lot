@@ -14,6 +14,7 @@ export interface ChannelRef {
 }
 
 export interface RoomDescription {
+  name?: string;
   topic?: string;
   topicSender?: string;
   spaceId?: string;
@@ -29,7 +30,11 @@ export function describeRoom(state: MatrixEvent[]): RoomDescription {
       event.content.via.length > 0,
   );
   const hasTopic = typeof topic === "string" && topic.trim() !== "";
+  const name = state.find((event) => event.type === "m.room.name")?.content
+    .name;
   return {
+    name:
+      typeof name === "string" && name.trim() !== "" ? name.trim() : undefined,
     topic: hasTopic ? topic.trim() : undefined,
     topicSender: hasTopic ? topicEvent?.sender : undefined,
     spaceId: parent?.state_key,

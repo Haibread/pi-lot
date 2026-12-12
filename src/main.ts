@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { PiAgent } from "./agent.ts";
+import { ApiServer } from "./api.ts";
 import { Bot } from "./bot.ts";
 import { loadConfig } from "./config.ts";
 import { createLogger } from "./log.ts";
@@ -14,6 +15,9 @@ const RETRY_DELAY_MS = 5_000;
 const GRACE_PERIOD_MS = 15_000;
 
 const config = loadConfig();
+// The agent's commands inherit the bot's environment; the API's token stays
+// out of it. /proc/1/environ still holds it: see ARCHITECTURE.md.
+delete process.env.CORE_API_TOKEN;
 const log = createLogger(config.logLevel, config.logFormat);
 
 const shutdown = new AbortController();
@@ -73,6 +77,12 @@ const bot = new Bot({
 
 await bot.start();
 
+let api: ApiServer | undefined;
+if (config.api) {
+  api = new ApiServer({ ...config.api, bot, log });
+  await api.listen(config.api.port, config.api.host);
+}
+
 // The token is written with the messages the batch queued, so a restart
 // neither answers a message twice nor misses one.
 let since = state.syncToken;
@@ -96,6 +106,7 @@ while (!shutdown.signal.aborted) {
   }
 }
 
+await api?.close();
 await bot.stop(GRACE_PERIOD_MS);
 await agent.dispose();
 await state.flush().catch((error: unknown) => {

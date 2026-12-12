@@ -107,6 +107,29 @@ describe("Runner queues", () => {
     ]);
   });
 
+  it("tells whether a conversation runs, what waits, and its last reply", async () => {
+    const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+    const { agent, runner, run } = setup(async (_room, { text }) => {
+      if (text === "1") {
+        await gate;
+      }
+      return `echo: ${text}`;
+    });
+    expect(runner.activity(A)).toEqual({ running: false, queued: 0 });
+    run(A, "1");
+    run(A, "2");
+    await vi.waitFor(() => expect(agent.reply).toHaveBeenCalled());
+    expect(runner.activity(A)).toMatchObject({ running: true, queued: 1 });
+
+    open();
+    await runner.drain();
+    expect(runner.activity(A)).toEqual({
+      running: false,
+      queued: 0,
+      lastReply: { text: "echo: 2", at: expect.any(Date) },
+    });
+  });
+
   it("keeps running when a task or a listener fails", async () => {
     const { runner, events, run } = setup();
     runner.subscribe(() => {
@@ -206,6 +229,7 @@ describe("Runner questions", () => {
     expect(waiting).toEqual({
       questionId: expect.any(String),
       asker: ALICE,
+      question: "Which one?",
       options: ["a", "b"],
     });
     const id = waiting?.questionId ?? "";

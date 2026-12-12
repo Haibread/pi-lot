@@ -11,8 +11,10 @@ import {
   type MatrixEvent,
   MediaTooLargeError,
   type SyncResponse,
+  textContent,
 } from "./matrix.ts";
 import {
+  type Activity,
   type Agent,
   type AgentImage,
   type ChannelRequest,
@@ -21,7 +23,7 @@ import {
   Runner,
   type RunnerEvent,
 } from "./runner.ts";
-import { isSpaceInvite, SpaceFollower } from "./spaces.ts";
+import { isSpace, SpaceFollower } from "./spaces.ts";
 import { BotState } from "./state.ts";
 import {
   DEFAULT_STATUS_OPTIONS,
@@ -170,6 +172,27 @@ function isNewSessionCommand(event: MatrixEvent): boolean {
   );
 }
 
+export interface Conversation {
+  id: string;
+  name?: string;
+  topic?: string;
+  lobby: boolean;
+  activity: Activity;
+}
+
+// Where a message sent through the API stands: `position` counts the tasks
+// queued ahead of it, the run in progress aside.
+export interface QueuedMessage {
+  runInProgress: boolean;
+  position: number;
+}
+
+export class NoLobbyError extends Error {
+  constructor() {
+    super("no lobby is configured: set MATRIX_LOBBY_ROOM");
+  }
+}
+
 export interface BotOptions {
   userId: string;
   allowedUsers: ReadonlySet<string>;
@@ -212,6 +235,11 @@ export const NEW_SESSION_COMMAND = "!new";
 
 export const NEW_SESSION_ABANDON =
   "the question was abandoned: the room starts a new conversation, so stop here";
+
+export const API_MESSAGE_PREFIX = "🎙️ ";
+
+// Carried by the bot's own copy of an API message: the user it speaks for.
+export const API_SENDER_FIELD = "io.github.haibread.pi-lot.sender";
 
 export const NEW_SESSION_NOTICE =
   "🆕 New conversation: I no longer see what was said here before.";
@@ -391,7 +419,7 @@ export class Bot {
     if (!invite) {
       return;
     }
-    if (isSpaceInvite(events)) {
+    if (isSpace(events)) {
       this.spaces.onSpaceInvite(roomId, invite.sender);
       return;
     }
@@ -417,7 +445,7 @@ export class Bot {
   ): boolean {
     const { userId, allowedUsers, chat, log } = this.options;
     if (event.sender === userId) {
-      return false;
+      return replay && this.replayApiMessage(roomId, event);
     }
     if (
       !replay &&
@@ -496,15 +524,127 @@ export class Bot {
       { roomId, sender: event.sender, eventId: event.event_id },
       "queuing message for the agent",
     );
-    const eventIds = this.track(roomId, event);
+    this.queuePrompt(roomId, body, event.sender, this.track(roomId, event));
+    return true;
+  }
+
+  // A text prompt carries the images the room holds for the next one.
+  private queuePrompt(
+    roomId: string,
+    text: string,
+    sender: string,
+    eventIds: string[],
+  ): void {
     this.enqueue(roomId, () => {
       const pending = this.takePendingImages(roomId);
-      return this.answer(
-        roomId,
-        { text: body, images: pending.images, sender: event.sender },
-        [...pending.eventIds, ...eventIds],
-      );
+      return this.answer(roomId, { text, images: pending.images, sender }, [
+        ...pending.eventIds,
+        ...eventIds,
+      ]);
     });
+  }
+
+  async conversations(): Promise<Conversation[]> {
+    const rooms = await this.options.chat.getJoinedRooms();
+    const conversations = await Promise.all(
+      rooms.map((roomId) => this.describeConversation(roomId)),
+    );
+    return conversations.filter((conversation) => conversation !== undefined);
+  }
+
+  async conversation(roomId: string): Promise<Conversation | undefined> {
+    const rooms = await this.options.chat.getJoinedRooms();
+    return rooms.includes(roomId)
+      ? this.describeConversation(roomId)
+      : undefined;
+  }
+
+  // Opens a channel as the lobby's `create_channel` does, without the lobby.
+  async createConversation(
+    requester: string,
+    request: ChannelRequest,
+  ): Promise<Conversation> {
+    const { lobbyRoomId } = this.options;
+    if (!lobbyRoomId) {
+      throw new NoLobbyError();
+    }
+    const { roomId } = await this.openChannel(lobbyRoomId, requester, request);
+    return {
+      id: roomId,
+      name: request.name,
+      topic: request.topic,
+      lobby: false,
+      activity: this.runner.activity(roomId),
+    };
+  }
+
+  // The message is posted in the room first, so people see what the answer
+  // replies to, and tracked like any message, so a restart replays it. It is
+  // always a prompt: it never answers a waiting question.
+  async postMessage(
+    roomId: string,
+    sender: string,
+    text: string,
+  ): Promise<QueuedMessage | undefined> {
+    const { chat, log } = this.options;
+    if (!(await this.conversation(roomId))) {
+      return undefined;
+    }
+    const body = `${API_MESSAGE_PREFIX}${text}`;
+    const eventId = await chat.sendEvent(roomId, "m.room.message", {
+      ...textContent(body, renderMarkdown(body)),
+      [API_SENDER_FIELD]: sender,
+    });
+    this.state.addPending(roomId, eventId);
+    await this.state.flush().catch((error: unknown) => {
+      log.warn({ roomId, err: error }, "cannot write the API message");
+    });
+    const { running, queued } = this.runner.activity(roomId);
+    this.queuePrompt(roomId, text, sender, [eventId]);
+    log.info({ roomId, eventId, sender }, "queued a message from the API");
+    return { runInProgress: running, position: queued };
+  }
+
+  private async describeConversation(
+    roomId: string,
+  ): Promise<Conversation | undefined> {
+    const { chat, log, lobbyRoomId } = this.options;
+    let state: MatrixEvent[];
+    try {
+      state = await chat.getRoomState(roomId);
+    } catch (error) {
+      log.warn({ roomId, err: error }, "cannot read the room state");
+      return undefined;
+    }
+    if (isSpace(state)) {
+      return undefined;
+    }
+    const { name, topic } = describeRoom(state);
+    return {
+      id: roomId,
+      name,
+      topic,
+      lobby: roomId === lobbyRoomId,
+      activity: this.runner.activity(roomId),
+    };
+  }
+
+  // The bot's own copy of an API message, pending when it stopped.
+  private replayApiMessage(roomId: string, event: MatrixEvent): boolean {
+    const sender = event.content[API_SENDER_FIELD];
+    const body = event.content.body;
+    if (
+      typeof sender !== "string" ||
+      !this.options.allowedUsers.has(sender) ||
+      typeof body !== "string" ||
+      !body.startsWith(API_MESSAGE_PREFIX) ||
+      !event.event_id
+    ) {
+      return false;
+    }
+    this.queuePrompt(roomId, body.slice(API_MESSAGE_PREFIX.length), sender, [
+      event.event_id,
+    ]);
     return true;
   }
 

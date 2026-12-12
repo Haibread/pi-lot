@@ -11,7 +11,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function isSpaceInvite(events: MatrixEvent[]): boolean {
+// From a room's state, or the stripped state of an invite.
+export function isSpace(events: MatrixEvent[]): boolean {
   return events.some(
     (event) =>
       event.type === "m.room.create" && event.content.type === "m.space",

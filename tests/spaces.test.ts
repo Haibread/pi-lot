@@ -1,7 +1,7 @@
 import { pino } from "pino";
 import { describe, expect, it } from "vitest";
 import type { MatrixEvent, SyncResponse } from "../src/matrix.ts";
-import { isSpaceInvite, SpaceFollower } from "../src/spaces.ts";
+import { isSpace, SpaceFollower } from "../src/spaces.ts";
 import { fakeChat } from "./fakes.ts";
 
 const SPACE = "!space:localhost";
@@ -140,7 +140,7 @@ describe("SpaceFollower", () => {
   });
 });
 
-describe("isSpaceInvite", () => {
+describe("isSpace", () => {
   it("recognises a space from the invite's create event", () => {
     const create = (type?: string): MatrixEvent => ({
       type: "m.room.create",
@@ -148,8 +148,8 @@ describe("isSpaceInvite", () => {
       state_key: "",
       content: type ? { type } : {},
     });
-    expect(isSpaceInvite([create("m.space")])).toBe(true);
-    expect(isSpaceInvite([create()])).toBe(false);
-    expect(isSpaceInvite([])).toBe(false);
+    expect(isSpace([create("m.space")])).toBe(true);
+    expect(isSpace([create()])).toBe(false);
+    expect(isSpace([])).toBe(false);
   });
 });
