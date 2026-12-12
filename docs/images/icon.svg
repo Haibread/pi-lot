@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>pi-lot icon</title>
   <rect width="120" height="120" rx="26" fill="#1f2328"/>
   <g transform="translate(12 12) scale(.8)">
     <path d="M14 32H106M46 32V72Q46 80 40 86L30 96M76 32V78Q76 92 90 92" stroke="#e6edf3" stroke-width="10"/>

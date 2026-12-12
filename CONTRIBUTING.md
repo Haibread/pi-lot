@@ -75,29 +75,33 @@ pre-commit run --all-files
 pre-commit run <hook-id> --all-files
 ```
 
-| Hook               | Checks                                              | Fix                                      |
-| ------------------ | --------------------------------------------------- | ---------------------------------------- |
-| `biome`            | TypeScript, JSON and YAML lint and format           | re-run: it rewrites the files it can fix |
-| `tsc`              | type checking                                       | fix the reported type error              |
-| `no-co-authors`    | commit message has no co-author or attribution line | rewrite the message                      |
-| `zizmor`           | GitHub Actions workflow security and schema         | fix the reported finding                 |
-| `hadolint`         | Dockerfile lint, ShellCheck on `RUN` lines          | fix the reported rule                    |
-| `trivy-dockerfile` | Dockerfile misconfigurations (`DS-` checks)         | fix the reported check                   |
+| Hook               | Checks                                                   | Fix                                      |
+| ------------------ | -------------------------------------------------------- | ---------------------------------------- |
+| `biome`            | TypeScript, JSON, YAML, Markdown and SVG lint and format | re-run: it rewrites the files it can fix |
+| `tsc`              | type checking                                            | fix the reported type error              |
+| `no-co-authors`    | commit message has no co-author or attribution line      | rewrite the message                      |
+| `zizmor`           | GitHub Actions workflow security and schema              | fix the reported finding                 |
+| `hadolint`         | Dockerfile lint, ShellCheck on `RUN` lines               | fix the reported rule                    |
+| `trivy-dockerfile` | Dockerfile misconfigurations (`DS-` checks)              | fix the reported check                   |
+
+Biome covers Markdown and SVG because its Markdown formatter and its SVG lint are
+enabled by default in the pinned version, not behind an experimental flag; HTML
+is left out, as its support is experimental and the repository has none.
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding.
 
 ## Continuous integration
 
-| Workflow                                                 | Purpose                                                  | Reproduce locally         |
-| -------------------------------------------------------- | -------------------------------------------------------- | ------------------------- |
-| [`quality.yaml`](.github/workflows/quality.yaml)         | quality gate: the pre-commit hooks, then the tests       | `task lint`, `task test`  |
-| [`security.yaml`](.github/workflows/security.yaml)       | Trivy scan of the dependencies and the tree for secrets  | `trivy fs --scanners vuln,secret .` |
-| [`scorecard.yaml`](.github/workflows/scorecard.yaml)     | OpenSSF Scorecard analysis, behind the README badge      | —                         |
+| Workflow                                             | Purpose                                                                                                                                   | Reproduce locally                                                                                                                                                                   |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`quality.yaml`](.github/workflows/quality.yaml)     | quality gate: the pre-commit hooks, then the tests                                                                                        | `task lint`, `task test`                                                                                                                                                            |
+| [`security.yaml`](.github/workflows/security.yaml)   | Trivy scan of the dependencies and the tree for secrets (`trivy fs`), and of the bot's image, built from the `Dockerfile` (`trivy image`) | `trivy fs --scanners vuln,secret .`; `docker build -t pi-lot-bot:scan .` then `trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 pi-lot-bot:scan` |
+| [`scorecard.yaml`](.github/workflows/scorecard.yaml) | OpenSSF Scorecard analysis, behind the README badge                                                                                       | —                                                                                                                                                                                   |
 
 The `lint` and `test` jobs of `quality` and the `trivy fs` job of `security`
-are the checks a pull request needs. `security` also runs daily, so it can
-fail on a new CVE with no change of yours. No job needs a secret. CI does not
-build the bot's image: `docker compose build` checks that locally.
+are the checks a pull request needs; `trivy image` reports on every pull
+request too. `security` also runs daily, so it can fail on a new CVE with no change of yours. The image is
+rebuilt for each scan, as nothing publishes it. No job needs a secret.
 
 ## Submitting a change
 

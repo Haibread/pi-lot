@@ -76,6 +76,8 @@ repos:
           - javascript
           - json
           - yaml
+          - markdown
+          - svg
       - id: tsc
         name: tsc --noEmit
         entry: npx tsc --noEmit

@@ -272,6 +272,8 @@ pending message: a start replays it before the room's pending messages.
   read-only, so a command can change nothing in the image. It writes to the
   `pi-bot-home` volume and to a tmpfs `/tmp` only: the heartbeat file, Node's
   compile cache, pi's truncated tool output and Claude Code's scratch files.
+  The image ships `git` and `ripgrep` but no npm: its bundled `tar` has CVEs
+  that no npm release fixes.
 - **Synapse and Element are published on the host's loopback only.** Docker
   writes its own rules for published ports, ahead of the host firewall, and
   the homeserver has no TLS: bound to `127.0.0.1`, neither is reachable from

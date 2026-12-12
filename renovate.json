@@ -16,8 +16,8 @@
       "groupName": "minor and patch"
     },
     {
-      "description": "The bot embeds the pi SDK, whose API changes between releases: every pi bump is read and tested on its own",
-      "matchPackageNames": ["@earendil-works/*"],
+      "description": "The bot embeds the pi SDK, whose API changes between releases: every pi bump is read and tested on its own. pi-claude-bridge peer-depends on the SDK packages, so it moves with them",
+      "matchPackageNames": ["@earendil-works/*", "pi-claude-bridge"],
       "groupName": "pi"
     },
     {

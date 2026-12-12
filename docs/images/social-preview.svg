@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>pi-lot social preview</title>
   <rect width="1280" height="640" fill="#0d1117"/>
   <g stroke="#21262d" stroke-width="10">
     <path d="M-20 560H420Q440 560 454 546L500 500Q514 486 534 486H1300"/>

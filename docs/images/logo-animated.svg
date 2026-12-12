@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>pi-lot logo, animated</title>
   <style>
     .ink{stroke:#1f2328}.hole{fill:#fff}
     @media (prefers-color-scheme:dark){.ink{stroke:#e6edf3}.hole{fill:#0d1117}}

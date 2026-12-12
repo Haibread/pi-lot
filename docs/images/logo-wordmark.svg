@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 130" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>pi-lot logo with wordmark</title>
   <style>.ink{stroke:#1f2328}.hole{fill:#fff}@media (prefers-color-scheme:dark){.ink{stroke:#e6edf3}.hole{fill:#0d1117}}</style>
   <path class="ink" d="M14 32H106M46 32V72Q46 80 40 86L30 96M76 32V78Q76 92 90 92" stroke-width="10"/>
   <path d="M14 32H76V78Q76 92 90 92" stroke="#e8590c" stroke-width="10"/>
