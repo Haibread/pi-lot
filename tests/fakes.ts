@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { ChatApi } from "../src/matrix.ts";
+import type { Agent } from "../src/runner.ts";
 
 export function fakeChat() {
   return {
@@ -20,5 +21,15 @@ export function fakeChat() {
     getEventsBetween: vi.fn<ChatApi["getEventsBetween"]>(async () => []),
     createRoom: vi.fn<ChatApi["createRoom"]>(async () => "!new:localhost"),
     setRoomState: vi.fn<ChatApi["setRoomState"]>(async () => {}),
+  };
+}
+
+// Echoes the prompt, unless `reply` says otherwise.
+export function fakeAgent(reply?: Agent["reply"]) {
+  return {
+    reply: vi.fn<Agent["reply"]>(
+      reply ?? (async (_room, prompt) => `echo: ${prompt.text}`),
+    ),
+    reset: vi.fn<Agent["reset"]>(async () => {}),
   };
 }

@@ -1,9 +1,7 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   ChannelFactory,
   type ChannelRef,
   describeRoom,
-  type NewChannel,
   type RoomDescription,
 } from "./channels.ts";
 import { renderMarkdown, splitMessage } from "./format.ts";
@@ -14,41 +12,23 @@ import {
   MediaTooLargeError,
   type SyncResponse,
 } from "./matrix.ts";
+import {
+  type Agent,
+  type AgentImage,
+  type ChannelRequest,
+  type ConversationContext,
+  type Prompt,
+  Runner,
+  type RunnerEvent,
+} from "./runner.ts";
 import { isSpaceInvite, SpaceFollower } from "./spaces.ts";
 import { BotState } from "./state.ts";
 import {
-  type AgentProgress,
   DEFAULT_STATUS_OPTIONS,
   interruptedStatus,
   StatusMessage,
   type StatusOptions,
 } from "./status.ts";
-
-export interface AgentImage {
-  data: string;
-  mimeType: string;
-}
-
-export interface Prompt {
-  text: string;
-  images: AgentImage[];
-  sender: string;
-}
-
-export interface ChannelRequest extends NewChannel {
-  brief: string;
-}
-
-export interface RoomContext {
-  lobby: boolean;
-  topic?: string;
-  createChannel?: (request: ChannelRequest) => Promise<ChannelRef>;
-  askUser: (
-    question: string,
-    options?: string[],
-    signal?: AbortSignal,
-  ) => Promise<string>;
-}
 
 // Element Web renders only the unstable MSC3381 poll events, not m.poll.*.
 export const POLL_START = "org.matrix.msc3381.poll.start";
@@ -132,8 +112,17 @@ interface Question {
   asker: string;
   options?: string[];
   eventId?: string;
-  resolve: (answer: string) => void;
-  reject: (error: Error) => void;
+}
+
+// The message or poll that asked a question, once it is posted.
+interface PostedQuestion {
+  eventId: string;
+  poll: boolean;
+}
+
+interface RunView {
+  status: StatusMessage;
+  refresh: NodeJS.Timeout;
 }
 
 // While a question waits, the person who started the run answers with their
@@ -179,18 +168,6 @@ function isNewSessionCommand(event: MatrixEvent): boolean {
     event.content.body.trim() === NEW_SESSION_COMMAND &&
     relation?.rel_type !== "m.replace"
   );
-}
-
-export interface ReplyOptions {
-  room: RoomContext;
-  onProgress?: (progress: AgentProgress) => void;
-  signal?: AbortSignal;
-}
-
-export interface Agent {
-  reply(roomId: string, prompt: Prompt, options: ReplyOptions): Promise<string>;
-  // Starts the room on an empty conversation; earlier ones are kept aside.
-  reset(roomId: string): Promise<void>;
 }
 
 export interface BotOptions {
@@ -245,12 +222,11 @@ interface PendingImages {
 }
 
 export class Bot {
-  private readonly queues = new Map<string, Promise<void>>();
+  readonly runner: Runner;
   private readonly warnedEncryptedRooms = new Set<string>();
   private readonly pendingImages = new Map<string, PendingImages>();
-  private readonly questions = new Map<string, Question>();
-  private readonly shutdown = new AbortController();
-  private stopping = false;
+  private readonly postedQuestions = new Map<string, PostedQuestion>();
+  private readonly runs = new Map<string, RunView>();
 
   private readonly options: BotOptions;
   private readonly state: BotState;
@@ -260,6 +236,8 @@ export class Bot {
   constructor(options: BotOptions) {
     this.options = options;
     this.state = options.state ?? BotState.inMemory();
+    this.runner = new Runner({ agent: options.agent, log: options.log });
+    this.runner.subscribe((event) => this.onRunnerEvent(event));
     this.channels = new ChannelFactory(
       options.chat,
       options.userId,
@@ -312,22 +290,13 @@ export class Bot {
   }
 
   async drain(): Promise<void> {
-    await Promise.allSettled([...this.queues.values(), this.spaces.drain()]);
+    await Promise.allSettled([this.runner.drain(), this.spaces.drain()]);
   }
 
   // Runs still going after the grace period are aborted. Messages queued
   // behind them stay pending, for the next start to answer.
   async stop(graceMs: number): Promise<void> {
-    this.stopping = true;
-    const finished = await Promise.race([
-      this.drain().then(() => true),
-      sleep(graceMs).then(() => false),
-    ]);
-    if (!finished) {
-      this.options.log.info("aborting the runs still going");
-      this.shutdown.abort();
-      await this.drain();
-    }
+    await Promise.allSettled([this.runner.stop(graceMs), this.spaces.drain()]);
   }
 
   private async missedEvents(
@@ -474,14 +443,13 @@ export class Bot {
       }
       return false;
     }
-    const question = this.questions.get(roomId);
+    const waiting = this.runner.waitingQuestion(roomId);
     // A question would hold the queue, and so the new conversation, until
     // someone answers it: it is abandoned, and the run ends without it.
     if (isNewSessionCommand(event)) {
-      if (question) {
+      if (waiting) {
         log.info({ roomId }, "abandoning the question for a new conversation");
-        this.questions.delete(roomId);
-        question.reject(new Error(NEW_SESSION_ABANDON));
+        this.runner.abandon(roomId, NEW_SESSION_ABANDON);
       }
       const eventIds = this.track(roomId, event);
       this.enqueue(roomId, () => this.startNewSession(roomId, eventIds));
@@ -489,11 +457,18 @@ export class Bot {
     }
     // The room's queue is busy with the run that asked, so the answer goes
     // straight to it instead of queuing behind it.
-    const answer = question && answerTo(question, event);
-    if (question && answer !== undefined) {
+    const answer =
+      waiting &&
+      answerTo(
+        {
+          ...waiting,
+          eventId: this.postedQuestions.get(waiting.questionId)?.eventId,
+        },
+        event,
+      );
+    if (waiting && answer !== undefined) {
       log.debug({ roomId, sender: event.sender }, "event answers a question");
-      this.questions.delete(roomId);
-      question.resolve(answer);
+      this.runner.answer(waiting.questionId, answer, "matrix");
       return false;
     }
     const body = event.content.body;
@@ -635,20 +610,38 @@ export class Bot {
     prompt: Prompt,
     eventIds: string[],
   ): Promise<void> {
-    const { chat, agent, log } = this.options;
     this.state.complete(roomId, eventIds);
-    this.state.startRun(roomId);
-    const setTyping = (typing: boolean) =>
-      chat.setTyping(roomId, typing).catch((error: unknown) => {
-        log.debug({ roomId, err: error }, "typing notification failed");
-      });
+    await this.runner.run(roomId, prompt, () =>
+      this.roomContext(roomId, prompt.sender),
+    );
+  }
 
-    await setTyping(true);
-    const refresh = setInterval(() => {
-      if (!this.questions.has(roomId)) {
-        void setTyping(true);
-      }
-    }, this.options.typingRefreshMs ?? 20_000);
+  // The runner awaits this for every event but progress, so a run's answer is
+  // posted before the room's next run starts.
+  private async onRunnerEvent(event: RunnerEvent): Promise<void> {
+    switch (event.type) {
+      case "run_started":
+        return this.runStarted(event.conversationId, event.runId);
+      case "run_progress":
+        this.runs.get(event.runId)?.status.onProgress(event.progress);
+        return;
+      case "question_asked":
+        return this.postQuestion(event);
+      case "question_resolved":
+      case "question_abandoned":
+        return this.closeQuestion(event);
+      case "run_finished":
+      case "run_failed":
+      case "run_interrupted":
+        return this.runEnded(event);
+    }
+  }
+
+  // Runs before the run's first await, so the run is recorded together with
+  // its prompt's events being marked done.
+  private async runStarted(roomId: string, runId: string): Promise<void> {
+    const { chat, log } = this.options;
+    this.state.startRun(roomId);
     const status = new StatusMessage(
       roomId,
       chat,
@@ -657,43 +650,114 @@ export class Bot {
       (statusEventId, statusBody) =>
         this.state.updateRun(roomId, { statusEventId, statusBody }),
     );
+    const refresh = setInterval(() => {
+      if (!this.runner.waitingQuestion(roomId)) {
+        void this.setTyping(roomId, true);
+      }
+    }, this.options.typingRefreshMs ?? 20_000);
+    this.runs.set(runId, { status, refresh });
+    await this.setTyping(roomId, true);
+  }
+
+  private async runEnded(
+    event: Extract<
+      RunnerEvent,
+      { type: "run_finished" | "run_failed" | "run_interrupted" }
+    >,
+  ): Promise<void> {
+    const { chat } = this.options;
+    const roomId = event.conversationId;
+    const run = this.runs.get(event.runId);
+    this.runs.delete(event.runId);
     try {
-      const startedAt = Date.now();
-      const reply = await agent.reply(roomId, prompt, {
-        room: await this.roomContext(roomId, prompt.sender),
-        onProgress: (progress) => status.onProgress(progress),
-        signal: this.shutdown.signal,
-      });
-      await status.finish("done");
-      log.info(
-        { roomId, durationMs: Date.now() - startedAt, chars: reply.length },
-        "agent replied",
-      );
-      for (const chunk of splitMessage(reply.trim() || "(no answer)")) {
-        await chat.sendText(roomId, chunk, renderMarkdown(chunk));
-      }
-    } catch (error) {
-      if (this.shutdown.signal.aborted) {
-        await status.finish("interrupted");
-        log.info({ roomId }, "run interrupted by the shutdown");
+      if (event.type === "run_finished") {
+        await run?.status.finish("done");
+        for (const chunk of splitMessage(event.reply.trim() || "(no answer)")) {
+          await chat.sendText(roomId, chunk, renderMarkdown(chunk));
+        }
+      } else if (event.type === "run_failed") {
+        await run?.status.finish("failed");
+        await chat.sendText(roomId, `The agent failed: ${event.error}`);
+      } else {
+        await run?.status.finish("interrupted");
         await chat.sendText(roomId, INTERRUPTED_NOTICE);
-        return;
       }
-      await status.finish("failed");
-      log.error({ roomId, err: error }, "agent failed to reply");
-      const reason = error instanceof Error ? error.message : String(error);
-      await chat.sendText(roomId, `The agent failed: ${reason}`);
     } finally {
-      clearInterval(refresh);
+      clearInterval(run?.refresh);
       this.state.endRun(roomId);
-      await setTyping(false);
+      await this.setTyping(roomId, false);
     }
+  }
+
+  private async postQuestion(
+    event: Extract<RunnerEvent, { type: "question_asked" }>,
+  ): Promise<void> {
+    const { chat, log } = this.options;
+    const { conversationId: roomId, questionId, question, options } = event;
+    const poll = options?.length ? options : undefined;
+    if (poll) {
+      const eventId = await chat.sendEvent(
+        roomId,
+        POLL_START,
+        questionPoll(question, poll),
+      );
+      this.postedQuestions.set(questionId, { eventId, poll: true });
+      this.state.updateRun(roomId, { pollEventId: eventId });
+    } else {
+      const text = formatQuestion(question);
+      const eventId = await chat.sendText(roomId, text, renderMarkdown(text));
+      this.postedQuestions.set(questionId, { eventId, poll: false });
+    }
+    await this.setTyping(roomId, false);
+    log.info({ roomId, poll: Boolean(poll) }, "waiting for an answer");
+  }
+
+  // Ending the poll shows its final result.
+  private async closeQuestion(
+    event: Extract<
+      RunnerEvent,
+      { type: "question_resolved" | "question_abandoned" }
+    >,
+  ): Promise<void> {
+    const { chat, log } = this.options;
+    const roomId = event.conversationId;
+    const posted = this.postedQuestions.get(event.questionId);
+    this.postedQuestions.delete(event.questionId);
+    if (event.type === "question_resolved") {
+      void this.setTyping(roomId, true);
+    }
+    if (!posted?.poll) {
+      return;
+    }
+    let outcome = "The question was abandoned.";
+    if (event.type === "question_resolved") {
+      outcome = `Answer: ${event.answer}`;
+    } else if (event.reason === "shutdown") {
+      outcome = RESTART_OUTCOME;
+    }
+    this.state.updateRun(roomId, { pollEventId: undefined });
+    await chat
+      .sendEvent(roomId, POLL_END, pollEnd(posted.eventId, outcome))
+      .catch((error: unknown) => {
+        log.warn({ roomId, err: error }, "cannot end the poll");
+      });
+  }
+
+  private setTyping(roomId: string, typing: boolean): Promise<void> {
+    return this.options.chat
+      .setTyping(roomId, typing)
+      .catch((error: unknown) => {
+        this.options.log.debug(
+          { roomId, err: error },
+          "typing notification failed",
+        );
+      });
   }
 
   private async roomContext(
     roomId: string,
     sender: string,
-  ): Promise<RoomContext> {
+  ): Promise<ConversationContext> {
     const { chat, log, lobbyRoomId } = this.options;
     const state = await chat.getRoomState(roomId).catch((error: unknown) => {
       log.warn({ roomId, err: error }, "cannot read the room state");
@@ -706,8 +770,6 @@ export class Bot {
       createChannel: lobby
         ? (request) => this.openChannel(roomId, sender, request)
         : undefined,
-      askUser: (question, options, signal) =>
-        this.askUser(roomId, sender, question, options, signal),
     };
   }
 
@@ -729,78 +791,6 @@ export class Bot {
       return undefined;
     }
     return topic;
-  }
-
-  // The question is registered before it is sent, so an answer that arrives
-  // in the same sync as the question's own echo is not lost.
-  private async askUser(
-    roomId: string,
-    asker: string,
-    question: string,
-    options?: string[],
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const { chat, log } = this.options;
-    if (this.questions.has(roomId)) {
-      throw new Error("another question is already waiting for an answer");
-    }
-    if (signal?.aborted) {
-      throw new Error("the question was abandoned");
-    }
-    const {
-      promise: answered,
-      resolve,
-      reject,
-    } = Promise.withResolvers<string>();
-    // Abandoned while the question is still being sent, nothing awaits it yet.
-    answered.catch(() => undefined);
-    const entry: Question = { asker, options, resolve, reject };
-    this.questions.set(roomId, entry);
-    const abort = () => {
-      if (this.questions.get(roomId) === entry) {
-        this.questions.delete(roomId);
-        entry.reject(new Error("the question was abandoned"));
-      }
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-
-    const poll = options?.length ? options : undefined;
-    let outcome = "The question was abandoned.";
-    try {
-      if (poll) {
-        entry.eventId = await chat.sendEvent(
-          roomId,
-          POLL_START,
-          questionPoll(question, poll),
-        );
-        this.state.updateRun(roomId, { pollEventId: entry.eventId });
-      } else {
-        const text = formatQuestion(question);
-        entry.eventId = await chat.sendText(roomId, text, renderMarkdown(text));
-      }
-      await chat.setTyping(roomId, false).catch(() => undefined);
-      log.info({ roomId, poll: Boolean(poll) }, "waiting for an answer");
-      const answer = await answered;
-      outcome = `Answer: ${answer}`;
-      void chat.setTyping(roomId, true).catch(() => undefined);
-      return answer;
-    } finally {
-      signal?.removeEventListener("abort", abort);
-      if (this.questions.get(roomId) === entry) {
-        this.questions.delete(roomId);
-      }
-      if (poll && entry.eventId) {
-        if (this.shutdown.signal.aborted) {
-          outcome = RESTART_OUTCOME;
-        }
-        this.state.updateRun(roomId, { pollEventId: undefined });
-        await chat
-          .sendEvent(roomId, POLL_END, pollEnd(entry.eventId, outcome))
-          .catch((error: unknown) => {
-            log.warn({ roomId, err: error }, "cannot end the poll");
-          });
-      }
-    }
   }
 
   // The brief is recorded, and written, before the lobby hears of the channel,
@@ -846,17 +836,6 @@ ${brief.text}`;
   }
 
   private enqueue(roomId: string, task: () => Promise<void>): void {
-    const previous = this.queues.get(roomId) ?? Promise.resolve();
-    const next = previous
-      .then(() => (this.stopping ? undefined : task()))
-      .catch((error: unknown) => {
-        this.options.log.error({ roomId, err: error }, "room task failed");
-      });
-    this.queues.set(roomId, next);
-    void next.finally(() => {
-      if (this.queues.get(roomId) === next) {
-        this.queues.delete(roomId);
-      }
-    });
+    this.runner.enqueue(roomId, task);
   }
 }

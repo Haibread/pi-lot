@@ -1,10 +1,7 @@
 import { renderMarkdown } from "./format.ts";
 import type { Logger } from "./log.ts";
 import type { ChatApi } from "./matrix.ts";
-
-export type AgentProgress =
-  | { type: "tool_start"; id: string; tool: string; args: unknown }
-  | { type: "tool_end"; id: string; isError: boolean };
+import type { AgentProgress } from "./runner.ts";
 
 export interface StatusOptions {
   delayMs: number;

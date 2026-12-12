@@ -1,7 +1,6 @@
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import {
-  type Agent,
   Bot,
   ENCRYPTED_ROOM_NOTICE,
   IMAGE_DOWNLOAD_FAILED_NOTICE,
@@ -13,9 +12,7 @@ import {
   POLL_END,
   POLL_RESPONSE,
   POLL_START,
-  type Prompt,
   RESTART_OUTCOME,
-  type RoomContext,
   resolveAnswer,
   stripReplyFallback,
   UNSUPPORTED_IMAGE_NOTICE,
@@ -25,6 +22,7 @@ import {
   MediaTooLargeError,
   type SyncResponse,
 } from "../src/matrix.ts";
+import type { Agent, Prompt, RoomContext } from "../src/runner.ts";
 import { BotState } from "../src/state.ts";
 import type { StatusOptions } from "../src/status.ts";
 import { fakeChat } from "./fakes.ts";
@@ -190,6 +188,24 @@ describe("Bot", () => {
       "1",
       "2",
     ]);
+  });
+
+  it("posts a run's answer before the room's next run starts", async () => {
+    const order: string[] = [];
+    const { bot, chat } = setup({
+      reply: async (_room, { text: body }) => {
+        order.push(`run ${body}`);
+        return body;
+      },
+    });
+    chat.sendText.mockImplementation(async (_room, body) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push(`posted ${body}`);
+      return "$event";
+    });
+    bot.handleSync(timeline(text(ALICE, "1"), text(ALICE, "2")), false);
+    await bot.drain();
+    expect(order).toEqual(["run 1", "posted 1", "run 2", "posted 2"]);
   });
 
   it("reports an agent failure in the room", async () => {

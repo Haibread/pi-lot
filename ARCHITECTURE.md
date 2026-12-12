@@ -14,6 +14,7 @@ flowchart LR
   subgraph bot["pi-bot container"]
     loop["src/main.ts<br/>sync loop"]
     botlogic["src/bot.ts<br/>Bot"]
+    runner["src/runner.ts<br/>Runner"]
     agent["src/agent.ts<br/>PiAgent: one pi session per room"]
     cc["Claude Code<br/>(spawned by pi-claude-bridge)"]
   end
@@ -23,7 +24,9 @@ flowchart LR
   loop -->|"/sync long-poll, HTTP"| synapse
   loop -->|"sync batches"| botlogic
   botlogic -->|"join, send, typing"| synapse
-  botlogic -->|"reply(room, text)"| agent
+  botlogic -->|"enqueue, run, answer"| runner
+  runner -->|"events"| botlogic
+  runner -->|"reply(room, prompt)"| agent
   agent -->|"in-process SDK"| cc
   cc -->|"HTTPS, subscription token"| anthropic
 ```
@@ -43,8 +46,14 @@ flowchart LR
     edit, typing, and authenticated media download. It retries a request
     Synapse rate-limits, after the delay Synapse asks for. It holds no state
     beyond the access token.
-  - [`src/bot.ts`](src/bot.ts) decides what to do with each sync batch. It
-    knows nothing of HTTP or pi: it talks to a `ChatApi` and an `Agent`.
+  - [`src/bot.ts`](src/bot.ts) decides what to do with each sync batch, and
+    turns the runner's events into Matrix messages: the status, the answer,
+    the questions and their polls. It knows nothing of HTTP or pi: it talks to
+    a `ChatApi` and a `Runner`.
+  - [`src/runner.ts`](src/runner.ts) knows nothing of Matrix: it holds one
+    queue per conversation, runs the `Agent` on a prompt, keeps the questions
+    the agent asks until they are answered, and publishes each step of a run
+    as an event.
   - [`src/spaces.ts`](src/spaces.ts) keeps the bot in every room of the
     allowlisted spaces.
   - [`src/channels.ts`](src/channels.ts) creates the channels the lobby opens.
@@ -82,7 +91,7 @@ flowchart LR
    may not join, such as one restricted to invited members, is logged and
    skipped.
 3. A text message from an allowed user is queued on its room. Each room has
-   one queue: messages of a room are answered one at a time, in order, while
+   one queue, in the runner: messages of a room are answered one at a time, in order, while
    different rooms run concurrently. A queued message is recorded as pending
    until its run starts; a start fetches the pending ones again and queues
    them before anything new. One that no longer calls for an answer, because
@@ -109,14 +118,16 @@ flowchart LR
    80 characters of its command or path, with values in the usual shapes of a
    credential masked: an `Authorization` header, a bearer token, a
    `--password`-like option, a `TOKEN=`-like variable, a password in a URL.
-6. Every session has the `ask_user` tool. A question with options is posted
-   as a poll, an open question as a message; the bot pauses the typing
-   notification and waits. The answer resolves the waiting tool instead of
-   being queued, since the queue is held by the run that asked. It is either
+6. Every session has the `ask_user` tool. The runner registers the question,
+   with an id, then announces it; the bot posts a question with options as a
+   poll, an open question as a message, and pauses the typing notification.
+   The answer resolves the waiting tool instead of being queued, since the
+   queue is held by the run that asked. It is either
    the next text message of the person who started the run, or, from any
    allowed user, a vote in the poll or a reply to the question, in a thread
    or as a reply. Other messages queue as usual. A typed bare number picks
-   the option it numbers. Once answered, or abandoned by an aborted run, the
+   the option it numbers. The runner takes the first answer to a question and
+   ignores any later one. Once answered, or abandoned by an aborted run, the
    poll is ended, which shows its final result. A room holds one question at
    a time: the tool runs sequentially, and a second question while one waits
    is refused.
@@ -201,6 +212,22 @@ pending message: a start replays it before the room's pending messages.
   lobby hears of the channel, the brief survives a stop during the grace
   period, which skips queued work, and a crash alike; refusing the tool would
   cover only the first, and the lobby would still announce a room left empty.
+- **The runner knows no chat platform.** Queues, runs and questions are the
+  same whatever carries the messages, so they live apart from Matrix, behind
+  ids the runner treats as opaque strings: a conversation is a room ID. The
+  bot subscribes to the runner's events: `run_started`, `run_progress`,
+  `question_asked`, `question_resolved`, `question_abandoned`, and one of
+  `run_finished`, `run_failed` or `run_interrupted`. A conversation has no
+  end of its own, only runs, one per prompt.
+- **The runner awaits its listeners**, except for progress, before going on.
+  A room's next run thus starts only once the previous answer is posted, and
+  the agent gets an answer only once the poll is ended. A listener that fails
+  is logged and changes nothing to the run, except when announcing a
+  question: no one would see it, so the question fails.
+- **The bot's state is all Matrix.** The sync token, the event IDs taken in,
+  a run's status and poll events, and the briefs replayed into a room are
+  the bot's; the runner keeps nothing on disk, and its questions live in
+  memory.
 - **A run cut short is reported, not resumed.** A restart is often a fix or a
   deployment; replaying a run would re-run its commands unasked. The session
   holds the interrupted turn, so the next message resumes with the whole
@@ -286,8 +313,8 @@ pending message: a start replays it before the room's pending messages.
   one else can make it join a room or spend the Claude subscription.
 - The bot never leaves a room: removing a space from the allowlist stops it
   joining new rooms there, not answering in the rooms it is in.
-- A room's pi session never runs two prompts at once: the room queue is the
-  only caller of `PiAgent.reply`.
+- A room's pi session never runs two prompts at once: the runner, from the
+  room's queue, is the only caller of `PiAgent.reply`.
 - Node runs the TypeScript sources directly through type stripping, so the
   code uses erasable syntax only (`erasableSyntaxOnly` in
   [`tsconfig.json`](tsconfig.json)).

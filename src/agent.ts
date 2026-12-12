@@ -13,7 +13,6 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { Agent, Prompt, ReplyOptions, RoomContext } from "./bot.ts";
 import type { Logger } from "./log.ts";
 import {
   ASK_USER_TOOL,
@@ -21,6 +20,7 @@ import {
   loadRoomRules,
   roomInstructions,
 } from "./prompts.ts";
+import type { Agent, Prompt, ReplyOptions, RoomContext } from "./runner.ts";
 
 type ResourceLoaderOptions = NonNullable<
   CreateAgentSessionServicesOptions["resourceLoaderOptions"]
