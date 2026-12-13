@@ -73,7 +73,7 @@ flowchart LR
     the conversations and their waiting questions.
   - [`relay.py`](voice/src/pi_lot_voice/relay.py) follows the event stream for
     the length of a call, and turns a finished or failed run and a question
-    into instructions for the voice agent to speak.
+    into announcements for the voice agent to speak.
   - [`agent.py`](voice/src/pi_lot_voice/agent.py) is the LiveKit side: one
     session per call, with Voxtral Realtime transcribing, a fast model through
     OpenRouter answering, and Voxtral TTS speaking.
@@ -336,6 +336,17 @@ pending message: a start replays it before the room's pending messages.
   through Mistral: Voxtral Realtime transcribes as the caller speaks and
   detects the end of their turn itself, so the worker runs no voice activity
   model, and Voxtral TTS speaks the answer as the model writes it.
+- **A reply is capped at 1,024 tokens.** A spoken answer, or a brief read
+  back, takes a few hundred; some providers let a model loop up to its
+  limit, which takes minutes and costs cents before anything is said.
+- **What the relay announces stays in the call's history**: the event, a
+  question with its options, a result's Markdown or an error, is added as a
+  system message before the reply is asked for. A model that finds its own
+  words with no source takes them for something it made up, and says so on
+  the next turn; it also could not come back to a result's details. How to
+  speak the event is an instruction for that reply only, which Haiku follows
+  with the right tools more often than when it is kept too. The history is
+  only ever appended to, so the cached prefix of the prompt still holds.
 - **A channel is opened in two calls**, `draft_channel` then
   `confirm_channel`, rather than one call the prompt asks the model to hold
   back: the brief is read back by construction, and the API puts no guard on

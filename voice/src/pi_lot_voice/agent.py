@@ -10,12 +10,16 @@ from livekit.plugins import mistralai, openai
 
 from .api import CoreApi
 from .config import WorkerSettings
-from .relay import EventRelay
+from .relay import Announcement, EventRelay
 from .tools import CallState, Toolbox
 
 logger = logging.getLogger(__name__)
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+# A spoken reply is a few sentences, and a brief read back stays under 600 tokens:
+# the cap only stops a provider that loops, which can run to 131,072 tokens.
+MAX_COMPLETION_TOKENS = 1024
 
 INSTRUCTIONS = """\
 You are the voice of pi-lot, on a call with its owner. Speak the language whose \
@@ -91,8 +95,14 @@ class SessionSpeaker:
     def __init__(self, session: AgentSession[None]) -> None:
         self._session = session
 
-    def announce(self, instructions: str) -> None:
-        self._session.generate_reply(instructions=instructions, tool_choice="none")
+    async def announce(self, announcement: Announcement) -> None:
+        # generate_reply(instructions=...) keeps them out of the history: without the
+        # event, the model takes the reply it just spoke for one it made up.
+        agent = self._session.current_agent
+        history = agent.chat_ctx.copy()
+        history.add_message(role="system", content=[announcement.event])
+        await agent.update_chat_ctx(history)
+        self._session.generate_reply(instructions=announcement.directive, tool_choice="none")
 
 
 def build_session(settings: WorkerSettings) -> AgentSession[None]:
@@ -102,13 +112,15 @@ def build_session(settings: WorkerSettings) -> AgentSession[None]:
             language=settings.stt_language,
             api_key=settings.mistral_api_key.get_secret_value(),
         ),
-        # Not LLM.with_openrouter: it cannot send cache_control, and without it
-        # Anthropic models bill the whole prompt again on every call.
+        # Not LLM.with_openrouter: it can neither cap max_completion_tokens nor send
+        # cache_control, without which Anthropic models bill the whole prompt again
+        # on every call.
         llm=openai.LLM(
             model=settings.llm_model,
             api_key=settings.openrouter_api_key.get_secret_value(),
             base_url=OPENROUTER_URL,
             reasoning_effort="none",
+            max_completion_tokens=MAX_COMPLETION_TOKENS,
             extra_body={
                 "provider": {"sort": "latency", "data_collection": "deny"},
                 "cache_control": {"type": "ephemeral"},
