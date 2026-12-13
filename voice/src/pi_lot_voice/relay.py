@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 import aiohttp
@@ -29,34 +30,48 @@ MIN_RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 30.0
 
 
+@dataclass(frozen=True)
+class Announcement:
+    """An event, kept in the call's history, and how to speak it, for that reply only."""
+
+    event: str
+    directive: str
+
+
 class Speaker(Protocol):
-    def announce(self, instructions: str) -> None: ...
+    async def announce(self, announcement: Announcement) -> None: ...
 
 
-def _question_instructions(name: str, question: WaitingQuestion) -> str:
+def _question_announcement(name: str, question: WaitingQuestion) -> Announcement:
     options = f" The options are: {'; '.join(question.options)}." if question.options else ""
-    return (
-        f"The agent of the conversation {name} asks the user a question: "
-        f"«{question.text}».{options} Read it to the user, and tell them they can "
-        "answer it now."
+    return Announcement(
+        event=(
+            f"The agent of the conversation {name} asks the user a question: "
+            f"«{question.text}».{options}"
+        ),
+        directive="Read this question to the user, and tell them they can answer it now.",
     )
 
 
-def _finished_instructions(name: str, reply: str) -> str:
+def _finished_announcement(name: str, reply: str) -> Announcement:
     cut = len(reply) > MAX_REPLY_CHARS
     text = reply[:MAX_REPLY_CHARS] + ("\n[…]" if cut else "")
-    return (
-        f"The agent of the conversation {name} has finished, with the Markdown answer "
-        "below. Tell the user, in two or three spoken sentences, what it says; never "
-        "read Markdown syntax, links, code or paths aloud. The whole answer is in "
-        f"Matrix.\n\n<answer>\n{text}\n</answer>"
+    return Announcement(
+        event=(
+            f"The agent of the conversation {name} has finished, with the Markdown answer "
+            f"below. The whole answer is in Matrix.\n\n<answer>\n{text}\n</answer>"
+        ),
+        directive=(
+            f"Tell the user, in two or three spoken sentences, what the agent of {name} "
+            "answered; never read Markdown syntax, links, code or paths aloud."
+        ),
     )
 
 
-def _failed_instructions(name: str, error: str) -> str:
-    return (
-        f"The agent of the conversation {name} has failed, with this error: {error}. "
-        "Tell the user in one sentence."
+def _failed_announcement(name: str, error: str) -> Announcement:
+    return Announcement(
+        event=f"The agent of the conversation {name} has failed, with this error: {error}.",
+        directive=f"Tell the user in one sentence that the agent of {name} has failed.",
     )
 
 
@@ -99,21 +114,21 @@ class EventRelay:
                 # The stream is open before the list is read, so nothing that
                 # happens in between is missed.
                 for question in await self._toolbox.refresh():
-                    self._announce_question(question)
+                    await self._announce_question(question)
             case QuestionAsked():
-                self._announce_question(self._state.ask(event))
+                await self._announce_question(self._state.ask(event))
             case QuestionResolved() | QuestionAbandoned():
                 self._state.forget(event.question_id)
             case RunFinished():
                 name = await self._name_of(event.conversation_id)
-                self._speaker.announce(_finished_instructions(name, event.reply))
+                await self._speaker.announce(_finished_announcement(name, event.reply))
             case RunFailed():
                 name = await self._name_of(event.conversation_id)
-                self._speaker.announce(_failed_instructions(name, event.error))
+                await self._speaker.announce(_failed_announcement(name, event.error))
 
-    def _announce_question(self, question: WaitingQuestion) -> None:
+    async def _announce_question(self, question: WaitingQuestion) -> None:
         name = self._state.name_of(question.conversation_id)
-        self._speaker.announce(_question_instructions(name, question))
+        await self._speaker.announce(_question_announcement(name, question))
 
     async def _name_of(self, conversation_id: str) -> str:
         if conversation_id not in self._state.conversations:

@@ -5,7 +5,7 @@ import pytest
 
 from pi_lot_voice import relay as relay_module
 from pi_lot_voice.api import CoreApi, RunFinished
-from pi_lot_voice.relay import EventRelay
+from pi_lot_voice.relay import Announcement, EventRelay
 from pi_lot_voice.tools import CallState, Toolbox
 
 from .conftest import FakeApi, conversation
@@ -14,12 +14,16 @@ QUESTION = {"id": "q1", "text": "Which database?", "options": ["SQLite", "Postgr
 
 
 class Recorder:
+    """Keeps the events announced in `said`, and how to speak them in `directives`."""
+
     def __init__(self) -> None:
         self.said: list[str] = []
+        self.directives: list[str] = []
         self.changed = asyncio.Event()
 
-    def announce(self, instructions: str) -> None:
-        self.said.append(instructions)
+    async def announce(self, announcement: Announcement) -> None:
+        self.said.append(announcement.event)
+        self.directives.append(announcement.directive)
         self.changed.set()
 
     async def wait_for(self, count: int) -> list[str]:
@@ -91,6 +95,8 @@ async def test_summarises_a_finished_run(
 
     assert "conversation billing has finished" in said[0]
     assert "<answer>\n## Fixed\n</answer>" in said[0]
+    assert "never read Markdown" in speaker.directives[0]
+    assert "<answer>" not in speaker.directives[0]
 
 
 async def test_cuts_a_long_reply(relay: EventRelay, speaker: Recorder) -> None:

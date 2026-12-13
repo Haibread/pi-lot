@@ -1,16 +1,29 @@
-import pytest
-from livekit.plugins import openai
+import json
+from typing import Any
 
-from pi_lot_voice.agent import INSTRUCTIONS, SessionSpeaker, VoiceAgent, build_session
+import pytest
+from livekit.agents import Agent, ChatContext
+from livekit.plugins import openai
+from livekit.plugins.openai import llm as openai_llm
+
+from pi_lot_voice.agent import (
+    INSTRUCTIONS,
+    MAX_COMPLETION_TOKENS,
+    SessionSpeaker,
+    VoiceAgent,
+    build_session,
+)
 from pi_lot_voice.api import CoreApi
 from pi_lot_voice.config import WorkerSettings
+from pi_lot_voice.relay import Announcement
 from pi_lot_voice.tools import CallState, Toolbox
 
 from .conftest import FakeApi, conversation
 
 
 class FakeSession:
-    def __init__(self) -> None:
+    def __init__(self, agent: Agent) -> None:
+        self.current_agent = agent
         self.replies: list[dict[str, object]] = []
 
     def generate_reply(self, **options: object) -> None:
@@ -50,12 +63,23 @@ async def test_tools_reach_the_api(fake: FakeApi, api: CoreApi) -> None:
     assert "billing" in await agent.send_message("billing", "hello")
 
 
-def test_announcements_call_no_tool() -> None:
-    session = FakeSession()
+async def test_announcements_stay_in_the_history_and_call_no_tool(api: CoreApi) -> None:
+    agent = VoiceAgent(Toolbox(api, CallState()), "fr")
+    session = FakeSession(agent)
+    speaker = SessionSpeaker(session)  # pyright: ignore[reportArgumentType] -- a fake of the two members used
 
-    SessionSpeaker(session).announce("say it")  # pyright: ignore[reportArgumentType] -- a fake of the two methods used
+    await speaker.announce(Announcement(event="it happened", directive="say it"))
+    await speaker.announce(Announcement(event="that happened", directive="say that"))
 
-    assert session.replies == [{"instructions": "say it", "tool_choice": "none"}]
+    kept = [item for item in agent.chat_ctx.items if item.type == "message"]
+    assert [(m.role, m.text_content) for m in kept] == [
+        ("system", "it happened"),
+        ("system", "that happened"),
+    ]
+    assert session.replies == [
+        {"instructions": "say it", "tool_choice": "none"},
+        {"instructions": "say that", "tool_choice": "none"},
+    ]
 
 
 async def test_builds_the_configured_models(settings: WorkerSettings) -> None:
@@ -75,3 +99,32 @@ async def test_calls_openrouter_with_the_prompt_cached(settings: WorkerSettings)
         "provider": {"sort": "latency", "data_collection": "deny"},
         "cache_control": {"type": "ephemeral"},
     }
+
+
+async def test_caps_the_reply_length(
+    settings: WorkerSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    httpx = openai_llm.httpx
+
+    def answer(request: Any) -> Any:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=b"data: [DONE]\n\n"
+        )
+
+    class Offline(httpx.AsyncClient):
+        def __init__(self, **options: Any) -> None:
+            super().__init__(**options, transport=httpx.MockTransport(answer))
+
+    monkeypatch.setattr(httpx, "AsyncClient", Offline)
+    session = build_session(settings)
+    assert session.llm is not None
+    chat = ChatContext()
+    chat.add_message(role="user", content=["hello"])
+
+    async with session.llm.chat(chat_ctx=chat) as stream:  # pyright: ignore[reportAttributeAccessIssue] -- a pipeline LLM, not a realtime model
+        async for _ in stream:
+            pass
+
+    assert sent[0]["max_completion_tokens"] == MAX_COMPLETION_TOKENS
