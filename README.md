@@ -207,8 +207,8 @@ yourself, and run `task voice:call` again once it has expired.
 On the call:
 
 - ask a simple question, and the voice agent answers it at once;
-- ask for real work, and it drafts a channel, reads you its brief and opens
-  it once you confirm; pi starts on it there, as in the lobby;
+- ask for real work, and it drafts a channel, reads you its brief word for
+  word and opens it once you confirm; pi starts on it there, as in the lobby;
 - ask it to pass a message to a conversation by its name, or to list them;
 - when pi asks a question, the voice agent reads it to you and passes your
   answer on;

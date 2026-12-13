@@ -5,7 +5,7 @@ import contextlib
 import logging
 
 import aiohttp
-from livekit.agents import Agent, AgentServer, AgentSession, JobContext, function_tool
+from livekit.agents import Agent, AgentServer, AgentSession, JobContext, ToolResult, function_tool
 from livekit.plugins import mistralai, openai
 
 from .api import CoreApi
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
-# A spoken reply is a few sentences, and a brief read back stays under 600 tokens:
+# A spoken reply is a few sentences, and a brief stays under 600 tokens:
 # the cap only stops a provider that loops, which can run to 131,072 tokens.
 MAX_COMPLETION_TOKENS = 1024
 
@@ -28,11 +28,12 @@ or emoji.
 
 Answer simple questions yourself, at once. Hand anything that needs code, \
 research, files or more than a minute of thought to pi-lot's agents, which run in \
-conversations: the lobby and its channels. To hand over a new topic, draft a \
-channel with a short name, a one-line topic and a self-contained brief, read the \
-brief back and open it only once the user confirms. To follow up on an existing \
-topic, send a message to its conversation. Never invent what a conversation \
-contains: list them to know.
+conversations: the lobby and its channels. To hand over a new topic, say in one \
+sentence that you will read its brief for them to confirm, then draft a channel with \
+a short name, a one-line topic and a self-contained brief: the brief is read to the \
+user as you wrote it, and you open the channel only once they confirm. To follow up \
+on an existing topic, send a message to its conversation. Never invent what a \
+conversation contains: list them to know.
 
 When an agent asks a question, the user answers it through you: pass their \
 answer on with answer_question. Results arrive on their own while the call lasts: \
@@ -55,19 +56,20 @@ class VoiceAgent(Agent):
         return await self._toolbox.list_conversations()
 
     @function_tool
-    async def draft_channel(self, name: str, topic: str, brief: str) -> str:
-        """Drafts a new channel, where an agent will work on a topic of its own.
+    async def draft_channel(self, name: str, topic: str, brief: str) -> ToolResult:
+        """Drafts a new channel, where an agent will work on a topic of its own, and
+        reads its brief to the user.
 
         Args:
             name: A short name for the channel, a few words.
             topic: One line saying what the channel is for.
             brief: Everything the agent needs to start, self-contained.
         """
-        return self._toolbox.draft_channel(name, topic, brief)
+        return self._toolbox.draft_channel(name, topic, brief, self.session)
 
     @function_tool
     async def confirm_channel(self) -> str:
-        """Opens the drafted channel, once the user has confirmed its brief."""
+        """Opens the drafted channel, once the user has heard and confirmed its brief."""
         return await self._toolbox.confirm_channel()
 
     @function_tool

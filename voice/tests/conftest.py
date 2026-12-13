@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 import aiohttp
@@ -45,6 +45,30 @@ def conversation(
         "queueLength": 0,
         "lastReply": None,
     }
+
+
+class FakePlayout:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.interrupted = False
+        self._callbacks: list[Callable[[FakePlayout], None]] = []
+
+    def add_done_callback(self, callback: Callable[[FakePlayout], None]) -> None:
+        self._callbacks.append(callback)
+
+    def finish(self, *, interrupted: bool = False) -> None:
+        self.interrupted = interrupted
+        for callback in self._callbacks:
+            callback(self)
+
+
+class FakeVoice:
+    def __init__(self) -> None:
+        self.playouts: list[FakePlayout] = []
+
+    def say(self, text: str) -> FakePlayout:
+        self.playouts.append(FakePlayout(text))
+        return self.playouts[-1]
 
 
 def _app(fake: FakeApi) -> web.Application:
@@ -107,6 +131,11 @@ def _app(fake: FakeApi) -> web.Application:
     app.router.add_post("/v1/questions/{id}/answers", answer)
     app.router.add_get("/v1/events", events)
     return app
+
+
+@pytest.fixture
+def voice() -> FakeVoice:
+    return FakeVoice()
 
 
 @pytest.fixture

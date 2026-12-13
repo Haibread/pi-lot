@@ -204,8 +204,8 @@ flowchart LR
     lasts, every `run_finished` is summed up aloud from its Markdown, cut to
     6,000 characters, every `run_failed` is told in a sentence, and every
     `question_asked` is read with its options. The voice agent's tools call
-    the API: a channel is opened only by `confirm_channel`, after
-    `draft_channel` has had the brief read back to the caller. When the
+    the API: a channel is opened only by `confirm_channel`, once the brief
+    `draft_channel` reads aloud has played to its end. When the
     caller leaves, the session ends, and with it the stream.
 
 On `SIGTERM` or `SIGINT` the API closes, along with its event streams, then
@@ -336,8 +336,8 @@ pending message: a start replays it before the room's pending messages.
   through Mistral: Voxtral Realtime transcribes as the caller speaks and
   detects the end of their turn itself, so the worker runs no voice activity
   model, and Voxtral TTS speaks the answer as the model writes it.
-- **A reply is capped at 1,024 tokens.** A spoken answer, or a brief read
-  back, takes a few hundred; some providers let a model loop up to its
+- **A reply is capped at 1,024 tokens.** A spoken answer, or a brief,
+  takes a few hundred; some providers let a model loop up to its
   limit, which takes minutes and costs cents before anything is said.
 - **What the relay announces stays in the call's history**: the event, a
   question with its options, a result's Markdown or an error, is added as a
@@ -351,6 +351,14 @@ pending message: a start replays it before the room's pending messages.
   `confirm_channel`, rather than one call the prompt asks the model to hold
   back: the brief is read back by construction, and the API puts no guard on
   opening channels.
+- **The worker reads the brief itself**, with `say`, rather than the model:
+  every model paraphrases a brief it is asked to read word for word, keeping
+  about half of its words, so the caller would confirm something other than
+  what the agent receives. The model says it will read the brief for the
+  caller to confirm, then drafts, and `draft_channel` asks for no reply after
+  the reading: a model that speaks once the tool returns sums the brief up
+  again, even when told not to. `confirm_channel` refuses a brief whose
+  reading was interrupted, or was not the last drafted.
 - **A conversation is named, not numbered**, in the tools: the caller says
   its name, which the worker matches ignoring case and punctuation, exactly
   first and then as part of a name, and refuses when several match. A
