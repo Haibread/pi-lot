@@ -1,4 +1,5 @@
 import pytest
+from livekit.plugins import openai
 
 from pi_lot_voice.agent import INSTRUCTIONS, SessionSpeaker, VoiceAgent, build_session
 from pi_lot_voice.api import CoreApi
@@ -63,3 +64,14 @@ async def test_builds_the_configured_models(settings: WorkerSettings) -> None:
     assert session.stt is not None and session.stt.model == settings.stt_model
     assert session.llm is not None and session.llm.model == settings.llm_model
     assert session.tts is not None and session.tts.model == settings.tts_model
+
+
+async def test_calls_openrouter_with_the_prompt_cached(settings: WorkerSettings) -> None:
+    llm = build_session(settings).llm
+
+    assert isinstance(llm, openai.LLM)
+    assert llm.provider == "openrouter.ai"
+    assert llm._opts.extra_body == {
+        "provider": {"sort": "latency", "data_collection": "deny"},
+        "cache_control": {"type": "ephemeral"},
+    }
