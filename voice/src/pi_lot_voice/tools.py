@@ -1,13 +1,17 @@
 """What the voice agent can do with pi-lot, and what it knows of it during a call."""
 
+import logging
 import re
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Protocol, Self
 
 import aiohttp
-from livekit.agents import ToolError
+from livekit.agents import ToolError, ToolResult
 
 from .api import ApiError, Conversation, CoreApi, QuestionAsked
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -23,6 +27,17 @@ class ChannelDraft:
     name: str
     topic: str
     brief: str
+
+
+class Playout(Protocol):
+    @property
+    def interrupted(self) -> bool: ...
+
+    def add_done_callback(self, callback: Callable[[Self], None]) -> None: ...
+
+
+class Voice(Protocol):
+    def say(self, text: str) -> Playout: ...
 
 
 def _normalize(text: str) -> str:
@@ -91,6 +106,7 @@ class Toolbox:
         self._api = api
         self._state = state
         self._draft: ChannelDraft | None = None
+        self._heard: ChannelDraft | None = None
 
     async def refresh(self) -> list[WaitingQuestion]:
         return self._state.replace(await self._api.conversations())
@@ -102,23 +118,40 @@ class Toolbox:
             return "pi-lot has no conversation."
         return "\n".join(self._describe(c) for c in conversations)
 
-    def draft_channel(self, name: str, topic: str, brief: str) -> str:
-        self._draft = ChannelDraft(name=name, topic=topic, brief=brief)
-        return (
-            "Not opened yet. Read the brief back to the user, word for word, and ask "
-            "them to confirm. Call confirm_channel only once they have said yes; "
-            "if they change anything, call draft_channel again.\n\n"
-            f"Name: {name}\nTopic: {topic}\nBrief: {brief}"
+    def draft_channel(self, name: str, topic: str, brief: str, voice: Voice) -> ToolResult:
+        """Reads the brief aloud itself, with no reply after it: the model would
+        paraphrase the brief, even when told not to."""
+        draft = ChannelDraft(name=name, topic=topic, brief=brief)
+        self._draft = draft
+
+        def played(playout: Playout) -> None:
+            logger.debug(
+                "brief read back",
+                extra={"channel": name, "interrupted": playout.interrupted},
+            )
+            if not playout.interrupted and self._draft is draft:
+                self._heard = draft
+
+        voice.say(brief).add_done_callback(played)
+        return ToolResult(
+            f"Not opened yet: the brief of {name} is read to the user, word for word. "
+            "Call confirm_channel once they say yes; if they change anything, call "
+            "draft_channel again.",
+            reply_required=False,
         )
 
     async def confirm_channel(self) -> str:
         draft = self._draft
         if draft is None:
             raise ToolError("No channel is drafted: call draft_channel first.")
+        if self._heard is not draft:
+            raise ToolError(
+                "The user has not heard the whole brief: call draft_channel again to read it."
+            )
         conversation = await self._call(
             self._api.create_conversation(draft.name, draft.topic, draft.brief)
         )
-        self._draft = None
+        self._draft = self._heard = None
         self._state.conversations[conversation.id] = conversation
         return (
             f"The channel {conversation.name or draft.name} is open, and the agent "

@@ -2,7 +2,7 @@ import json
 from typing import Any
 
 import pytest
-from livekit.agents import Agent, ChatContext
+from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, ChatContext, llm
 from livekit.plugins import openai
 from livekit.plugins.openai import llm as openai_llm
 
@@ -18,7 +18,7 @@ from pi_lot_voice.config import WorkerSettings
 from pi_lot_voice.relay import Announcement
 from pi_lot_voice.tools import CallState, Toolbox
 
-from .conftest import FakeApi, conversation
+from .conftest import FakeApi, FakeVoice, conversation
 
 
 class FakeSession:
@@ -28,6 +28,50 @@ class FakeSession:
 
     def generate_reply(self, **options: object) -> None:
         self.replies.append(options)
+
+
+class ScriptedLLM(llm.LLM):
+    """Answers each request with the next of its replies, and keeps what it was sent."""
+
+    def __init__(self, replies: list[llm.ChoiceDelta]) -> None:
+        super().__init__()
+        self._replies = replies
+        self.requests: list[ChatContext] = []
+
+    def chat(
+        self,
+        *,
+        chat_ctx: ChatContext,
+        tools: list[llm.Tool] | None = None,
+        conn_options: Any = DEFAULT_API_CONNECT_OPTIONS,
+        **_: Any,
+    ) -> llm.LLMStream:
+        self.requests.append(chat_ctx.copy())
+        return ScriptedStream(
+            self,
+            self._replies.pop(0),
+            chat_ctx=chat_ctx,
+            tools=tools or [],
+            conn_options=conn_options,
+        )
+
+
+class ScriptedStream(llm.LLMStream):
+    def __init__(self, owner: llm.LLM, reply: llm.ChoiceDelta, **options: Any) -> None:
+        super().__init__(owner, **options)
+        self._reply = reply
+
+    async def _run(self) -> None:
+        self._event_ch.send_nowait(llm.ChatChunk(id="chunk", delta=self._reply))
+
+
+def said(text: str) -> llm.ChoiceDelta:
+    return llm.ChoiceDelta(role="assistant", content=text)
+
+
+def calls(tool: str, **arguments: str) -> llm.ChoiceDelta:
+    call = llm.FunctionToolCall(name=tool, arguments=json.dumps(arguments), call_id=tool)
+    return llm.ChoiceDelta(role="assistant", tool_calls=[call])
 
 
 @pytest.fixture
@@ -45,9 +89,12 @@ def test_speaks_the_configured_language(api: CoreApi) -> None:
     assert INSTRUCTIONS.count("{language}") == 1
 
 
-async def test_tools_reach_the_api(fake: FakeApi, api: CoreApi) -> None:
+async def test_tools_reach_the_api(
+    fake: FakeApi, api: CoreApi, voice: FakeVoice, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake.conversations = [conversation("!c", "billing")]
     agent = VoiceAgent(Toolbox(api, CallState()), "fr")
+    monkeypatch.setattr(VoiceAgent, "session", property(lambda _: voice))
     tools = {tool.id: tool for tool in agent.tools}
 
     assert set(tools) == {
@@ -58,9 +105,42 @@ async def test_tools_reach_the_api(fake: FakeApi, api: CoreApi) -> None:
         "answer_question",
     }
     assert "billing (channel): idle" in await agent.list_conversations()
-    assert "Not opened yet" in await agent.draft_channel("a", "b", "c")
+    assert "Not opened yet" in (await agent.draft_channel("a", "b", "c")).output
+    voice.playouts[0].finish()
     assert "is open" in await agent.confirm_channel()
     assert "billing" in await agent.send_message("billing", "hello")
+
+
+async def test_the_brief_opened_is_the_one_read_to_the_user(fake: FakeApi, api: CoreApi) -> None:
+    brief = "Compare the mobile plans of three carriers, for two lines with 50 GB each."
+    model = ScriptedLLM(
+        [
+            said("Hello."),
+            calls("draft_channel", name="plans", topic="Compare mobile plans", brief=brief),
+            calls("confirm_channel"),
+            said("It is open."),
+        ]
+    )
+    agent = VoiceAgent(Toolbox(api, CallState()), "en")
+
+    async with AgentSession[None](llm=model) as session:
+        await session.start(agent)
+        await session.run(user_input="Have an agent compare mobile plans.")
+        spoken = [m.text_content for m in agent.chat_ctx.messages() if m.role == "assistant"]
+
+        assert spoken[-1] == brief
+        assert len(model.requests) == 2
+        assert fake.requests == []
+
+        await session.run(user_input="Yes, go.")
+
+    assert fake.requests == [
+        (
+            "POST",
+            "/v1/conversations",
+            {"name": "plans", "topic": "Compare mobile plans", "brief": spoken[-1]},
+        )
+    ]
 
 
 async def test_announcements_stay_in_the_history_and_call_no_tool(api: CoreApi) -> None:
