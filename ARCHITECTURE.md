@@ -74,6 +74,9 @@ flowchart LR
   - [`relay.py`](voice/src/pi_lot_voice/relay.py) follows the event stream for
     the length of a call, and turns a finished or failed run and a question
     into announcements for the voice agent to speak.
+  - [`speech.py`](voice/src/pi_lot_voice/speech.py) takes out what a voice
+    should not read: the agents' Markdown before the model sees it, and
+    code, file names, paths and links on the way to the TTS.
   - [`agent.py`](voice/src/pi_lot_voice/agent.py) is the LiveKit side: one
     session per call, with Voxtral Realtime transcribing, a fast model through
     OpenRouter answering, and Voxtral TTS speaking.
@@ -201,8 +204,8 @@ flowchart LR
     reads `GET /v1/conversations` and announces the questions already
     waiting; it reads them again whenever the stream reconnects, after a
     backoff from 1 to 30 s, since events are not replayed. While the call
-    lasts, every `run_finished` is summed up aloud from its Markdown, cut to
-    6,000 characters, every `run_failed` is told in a sentence, and every
+    lasts, every `run_finished` is summed up aloud from its reply, as plain
+    text cut to 6,000 characters, every `run_failed` is told in a sentence, and every
     `question_asked` is read with its options. The voice agent's tools call
     the API: a channel is opened only by `confirm_channel`, once the brief
     `draft_channel` reads aloud has played to its end. When the
@@ -340,13 +343,27 @@ pending message: a start replays it before the room's pending messages.
   takes a few hundred; some providers let a model loop up to its
   limit, which takes minutes and costs cents before anything is said.
 - **What the relay announces stays in the call's history**: the event, a
-  question with its options, a result's Markdown or an error, is added as a
+  question with its options, a result's text or an error, is added as a
   system message before the reply is asked for. A model that finds its own
   words with no source takes them for something it made up, and says so on
   the next turn; it also could not come back to a result's details. How to
   speak the event is an instruction for that reply only, which Haiku follows
   with the right tools more often than when it is kept too. The history is
   only ever appended to, so the cached prefix of the prompt still holds.
+- **Markdown is taken out twice**, since a prompt alone does not stop a
+  model from reading a path or a command aloud. Before the model, an
+  agent's reply and a conversation's last reply lose their syntax, links
+  keep their text or their host, a path is cut to its file name, and code
+  blocks and commands become `[code]`: a spoken summary never needs the code
+  itself, which stays in Matrix. A file name or an identifier keeps its
+  backticks, which keep the model from reading it, where a bare marker such
+  as `[file]` reads to Haiku as a broken answer it refuses to sum up. Before
+  the TTS, after the model, the text loses code blocks, code spans that hold
+  code or a file, file names, paths and URLs, then LiveKit's own filter takes
+  the remaining syntax off; that pass works word by word, so speech still
+  starts with the first words. A brief the worker reads back itself skips
+  that pass and is spoken whole, file names and links included: what the
+  caller confirms is what the agent receives.
 - **A channel is opened in two calls**, `draft_channel` then
   `confirm_channel`, rather than one call the prompt asks the model to hold
   back: the brief is read back by construction, and the API puts no guard on

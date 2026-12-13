@@ -1,8 +1,13 @@
 import json
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
 from livekit.agents import DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, ChatContext, llm
+from livekit.agents.voice.transcription.text_transforms import (
+    TextTransforms,
+    _apply_text_transforms,
+)
 from livekit.plugins import openai
 from livekit.plugins.openai import llm as openai_llm
 
@@ -10,12 +15,14 @@ from pi_lot_voice.agent import (
     INSTRUCTIONS,
     MAX_COMPLETION_TOKENS,
     SessionSpeaker,
+    VerbatimVoice,
     VoiceAgent,
     build_session,
 )
 from pi_lot_voice.api import CoreApi
 from pi_lot_voice.config import WorkerSettings
 from pi_lot_voice.relay import Announcement
+from pi_lot_voice.speech import SpeechFilter
 from pi_lot_voice.tools import CallState, Toolbox
 
 from .conftest import FakeApi, FakeVoice, conversation
@@ -83,7 +90,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> WorkerSettings:
 
 
 def test_speaks_the_configured_language(api: CoreApi) -> None:
-    agent = VoiceAgent(Toolbox(api, CallState()), "fr")
+    agent = VoiceAgent(Toolbox(api, CallState()), "fr", SpeechFilter())
 
     assert "ISO 639-1 code is fr" in str(agent.instructions)
     assert INSTRUCTIONS.count("{language}") == 1
@@ -93,7 +100,7 @@ async def test_tools_reach_the_api(
     fake: FakeApi, api: CoreApi, voice: FakeVoice, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake.conversations = [conversation("!c", "billing")]
-    agent = VoiceAgent(Toolbox(api, CallState()), "fr")
+    agent = VoiceAgent(Toolbox(api, CallState()), "fr", SpeechFilter())
     monkeypatch.setattr(VoiceAgent, "session", property(lambda _: voice))
     tools = {tool.id: tool for tool in agent.tools}
 
@@ -121,7 +128,7 @@ async def test_the_brief_opened_is_the_one_read_to_the_user(fake: FakeApi, api: 
             said("It is open."),
         ]
     )
-    agent = VoiceAgent(Toolbox(api, CallState()), "en")
+    agent = VoiceAgent(Toolbox(api, CallState()), "en", SpeechFilter())
 
     async with AgentSession[None](llm=model) as session:
         await session.start(agent)
@@ -144,7 +151,7 @@ async def test_the_brief_opened_is_the_one_read_to_the_user(fake: FakeApi, api: 
 
 
 async def test_announcements_stay_in_the_history_and_call_no_tool(api: CoreApi) -> None:
-    agent = VoiceAgent(Toolbox(api, CallState()), "fr")
+    agent = VoiceAgent(Toolbox(api, CallState()), "fr", SpeechFilter())
     session = FakeSession(agent)
     speaker = SessionSpeaker(session)  # pyright: ignore[reportArgumentType] -- a fake of the two members used
 
@@ -163,15 +170,48 @@ async def test_announcements_stay_in_the_history_and_call_no_tool(api: CoreApi) 
 
 
 async def test_builds_the_configured_models(settings: WorkerSettings) -> None:
-    session = build_session(settings)
+    session = build_session(settings, SpeechFilter())
 
     assert session.stt is not None and session.stt.model == settings.stt_model
     assert session.llm is not None and session.llm.model == settings.llm_model
     assert session.tts is not None and session.tts.model == settings.tts_model
 
 
+async def spoken_by(transforms: Sequence[TextTransforms], chunks: list[str]) -> str:
+    async def written() -> AsyncIterator[str]:
+        for chunk in chunks:
+            yield chunk
+
+    return "".join([piece async for piece in _apply_text_transforms(written(), transforms)])
+
+
+async def test_speaks_no_code_link_or_path(settings: WorkerSettings) -> None:
+    transforms = build_session(settings, SpeechFilter()).options.tts_text_transforms
+    reply = (
+        "## Fait\n\nLe script **`scripts/migrate.ts`** :\n"
+        "```ts\nrun();\n```\nVoir https://x.org/a 😀"
+    )
+
+    assert transforms is not None
+    spoken = await spoken_by(transforms, [f"{word} " for word in reply.split(" ")])
+
+    assert spoken.split() == ["Fait", "Le", "script", ":", "Voir"]
+
+
+async def test_reads_a_brief_word_for_word(settings: WorkerSettings, voice: FakeVoice) -> None:
+    speech = SpeechFilter()
+    transforms = build_session(settings, speech).options.tts_text_transforms
+    brief = "Fix scripts/migrate.ts, then add a test in api.test.ts, as in https://x.org/a."
+
+    VerbatimVoice(voice, speech).say(brief)
+
+    assert transforms is not None
+    assert [playout.text for playout in voice.playouts] == [brief]
+    assert await spoken_by(transforms, [brief]) == brief
+
+
 async def test_calls_openrouter_with_the_prompt_cached(settings: WorkerSettings) -> None:
-    llm = build_session(settings).llm
+    llm = build_session(settings, SpeechFilter()).llm
 
     assert isinstance(llm, openai.LLM)
     assert llm.provider == "openrouter.ai"
@@ -198,7 +238,7 @@ async def test_caps_the_reply_length(
             super().__init__(**options, transport=httpx.MockTransport(answer))
 
     monkeypatch.setattr(httpx, "AsyncClient", Offline)
-    session = build_session(settings)
+    session = build_session(settings, SpeechFilter())
     assert session.llm is not None
     chat = ChatContext()
     chat.add_message(role="user", content=["hello"])
