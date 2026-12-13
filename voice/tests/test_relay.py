@@ -89,12 +89,17 @@ async def test_summarises_a_finished_run(
         await asyncio.sleep(0.05)
         fake.emit(
             "run_finished",
-            {"type": "run_finished", "conversationId": "!c", "runId": "r", "reply": "## Fixed"},
+            {
+                "type": "run_finished",
+                "conversationId": "!c",
+                "runId": "r",
+                "reply": "## Fixed\n\nSee `src/app.ts`:\n```ts\nrun();\n```",
+            },
         )
         said = await speaker.wait_for(1)
 
     assert "conversation billing has finished" in said[0]
-    assert "<answer>\n## Fixed\n</answer>" in said[0]
+    assert "<answer>\nFixed.\n\nSee `app.ts`:\n[code]\n</answer>" in said[0]
     assert "never read Markdown" in speaker.directives[0]
     assert "<answer>" not in speaker.directives[0]
 

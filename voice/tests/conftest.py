@@ -33,7 +33,12 @@ class FakeApi:
 
 
 def conversation(
-    id: str, name: str, *, kind: str = "channel", question: dict[str, object] | None = None
+    id: str,
+    name: str,
+    *,
+    kind: str = "channel",
+    question: dict[str, object] | None = None,
+    last_reply: str | None = None,
 ) -> dict[str, object]:
     return {
         "id": id,
@@ -43,7 +48,9 @@ def conversation(
         "state": "waiting_question" if question else "idle",
         "question": question,
         "queueLength": 0,
-        "lastReply": None,
+        "lastReply": (
+            {"excerpt": last_reply, "at": "2026-12-13T09:12:00Z"} if last_reply else None
+        ),
     }
 
 

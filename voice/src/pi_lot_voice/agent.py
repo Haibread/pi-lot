@@ -11,7 +11,8 @@ from livekit.plugins import mistralai, openai
 from .api import CoreApi
 from .config import WorkerSettings
 from .relay import Announcement, EventRelay
-from .tools import CallState, Toolbox
+from .speech import SpeechFilter
+from .tools import CallState, Playout, Toolbox, Voice
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +43,22 @@ never promise to wait for one."""
 GREETING = "Greet the user in a few words and ask what they need."
 
 
+class VerbatimVoice:
+    """Says a text word for word: the TTS filter of the call leaves it whole."""
+
+    def __init__(self, voice: Voice, speech: SpeechFilter) -> None:
+        self._voice = voice
+        self._speech = speech
+
+    def say(self, text: str) -> Playout:
+        return self._voice.say(self._speech.verbatim(text))
+
+
 class VoiceAgent(Agent):
-    def __init__(self, toolbox: Toolbox, language: str) -> None:
+    def __init__(self, toolbox: Toolbox, language: str, speech: SpeechFilter) -> None:
         super().__init__(instructions=INSTRUCTIONS.format(language=language))
         self._toolbox = toolbox
+        self._speech = speech
 
     async def on_enter(self) -> None:
         self.session.generate_reply(instructions=GREETING)
@@ -65,7 +78,8 @@ class VoiceAgent(Agent):
             topic: One line saying what the channel is for.
             brief: Everything the agent needs to start, self-contained.
         """
-        return self._toolbox.draft_channel(name, topic, brief, self.session)
+        voice = VerbatimVoice(self.session, self._speech)
+        return self._toolbox.draft_channel(name, topic, brief, voice)
 
     @function_tool
     async def confirm_channel(self) -> str:
@@ -107,7 +121,7 @@ class SessionSpeaker:
         self._session.generate_reply(instructions=announcement.directive, tool_choice="none")
 
 
-def build_session(settings: WorkerSettings) -> AgentSession[None]:
+def build_session(settings: WorkerSettings, speech: SpeechFilter) -> AgentSession[None]:
     return AgentSession[None](
         stt=mistralai.STT(
             model=settings.stt_model,
@@ -134,6 +148,7 @@ def build_session(settings: WorkerSettings) -> AgentSession[None]:
             api_key=settings.mistral_api_key.get_secret_value(),
             use_realtime=True,
         ),
+        tts_text_transforms=[speech, "filter_markdown", "filter_emoji"],
         turn_handling={"turn_detection": "stt"},
     )
 
@@ -148,9 +163,11 @@ async def entrypoint(ctx: JobContext) -> None:
     api = CoreApi(http, settings.core_api_url, settings.core_api_token.get_secret_value())
     state = CallState()
     toolbox = Toolbox(api, state)
-    session = build_session(settings)
+    speech = SpeechFilter()
+    session = build_session(settings, speech)
+    agent = VoiceAgent(toolbox, settings.stt_language, speech)
     # Nothing of the call is kept: no recording, no transcript, no traces.
-    await session.start(VoiceAgent(toolbox, settings.stt_language), room=ctx.room, record=False)
+    await session.start(agent, room=ctx.room, record=False)
     relay = asyncio.create_task(
         EventRelay(toolbox, api.events, state, SessionSpeaker(session)).run(),
         name="event-relay",

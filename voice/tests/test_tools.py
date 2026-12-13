@@ -30,6 +30,15 @@ async def test_lists_the_conversations(fake: FakeApi, toolbox: Toolbox) -> None:
     assert "billing (channel): waiting question; asks: Which database?" in text
 
 
+async def test_lists_the_last_reply_without_markdown(fake: FakeApi, toolbox: Toolbox) -> None:
+    excerpt = "## Migration\n- script écrit (`scripts/migrate.ts`)\n- **tests** en cours"
+    fake.conversations = [conversation("!c", "migration", last_reply=excerpt)]
+
+    text = await toolbox.list_conversations()
+
+    assert text.endswith("last reply: Migration. script écrit (`migrate.ts`). tests en cours.")
+
+
 async def test_opens_a_channel_with_the_brief_read_to_the_user(
     fake: FakeApi, toolbox: Toolbox, voice: FakeVoice
 ) -> None:

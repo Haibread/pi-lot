@@ -10,6 +10,7 @@ import aiohttp
 from livekit.agents import ToolError, ToolResult
 
 from .api import ApiError, Conversation, CoreApi, QuestionAsked
+from .speech import plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -220,5 +221,6 @@ class Toolbox:
         if conversation.question is not None:
             parts.append(f"asks: {conversation.question.text}")
         if conversation.last_reply is not None:
-            parts.append(f"last reply: {conversation.last_reply.excerpt}")
+            excerpt = " ".join(plain_text(conversation.last_reply.excerpt).split())
+            parts.append(f"last reply: {excerpt}")
         return "; ".join(parts)

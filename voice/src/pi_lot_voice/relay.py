@@ -19,12 +19,13 @@ from .api import (
     RunFinished,
     StreamOpened,
 )
+from .speech import CODE, plain_text
 from .tools import CallState, Toolbox, WaitingQuestion
 
 logger = logging.getLogger(__name__)
 
 # A reply past this is cut before it reaches the LLM: a spoken summary needs
-# the gist, and a long Markdown answer would slow the first word down.
+# the gist, and a long answer would slow the first word down.
 MAX_REPLY_CHARS = 6000
 MIN_RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 30.0
@@ -54,12 +55,14 @@ def _question_announcement(name: str, question: WaitingQuestion) -> Announcement
 
 
 def _finished_announcement(name: str, reply: str) -> Announcement:
-    cut = len(reply) > MAX_REPLY_CHARS
-    text = reply[:MAX_REPLY_CHARS] + ("\n[…]" if cut else "")
+    plain = plain_text(reply)
+    cut = len(plain) > MAX_REPLY_CHARS
+    text = plain[:MAX_REPLY_CHARS] + ("\n[…]" if cut else "")
     return Announcement(
         event=(
-            f"The agent of the conversation {name} has finished, with the Markdown answer "
-            f"below. The whole answer is in Matrix.\n\n<answer>\n{text}\n</answer>"
+            f"The agent of the conversation {name} has finished, with the answer below, "
+            f"where {CODE} stands for code left out. The whole answer is in Matrix."
+            f"\n\n<answer>\n{text}\n</answer>"
         ),
         directive=(
             f"Tell the user, in two or three spoken sentences, what the agent of {name} "
