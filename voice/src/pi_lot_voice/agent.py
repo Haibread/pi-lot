@@ -15,6 +15,8 @@ from .tools import CallState, Toolbox
 
 logger = logging.getLogger(__name__)
 
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
 INSTRUCTIONS = """\
 You are the voice of pi-lot, on a call with its owner. Speak the language whose \
 ISO 639-1 code is {language}, in short spoken sentences, with no Markdown, lists \
@@ -100,11 +102,17 @@ def build_session(settings: WorkerSettings) -> AgentSession[None]:
             language=settings.stt_language,
             api_key=settings.mistral_api_key.get_secret_value(),
         ),
-        llm=openai.LLM.with_openrouter(
+        # Not LLM.with_openrouter: it cannot send cache_control, and without it
+        # Anthropic models bill the whole prompt again on every call.
+        llm=openai.LLM(
             model=settings.llm_model,
             api_key=settings.openrouter_api_key.get_secret_value(),
+            base_url=OPENROUTER_URL,
             reasoning_effort="none",
-            provider={"sort": "latency", "data_collection": "deny"},
+            extra_body={
+                "provider": {"sort": "latency", "data_collection": "deny"},
+                "cache_control": {"type": "ephemeral"},
+            },
         ),
         tts=mistralai.TTS(
             model=settings.tts_model,

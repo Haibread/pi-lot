@@ -329,7 +329,10 @@ pending message: a start replays it before the room's pending messages.
   pace of a conversation and hands anything heavier to pi's channels, which
   run in parallel. It is Claude Haiku 5.5 through OpenRouter, with reasoning
   off and the fastest provider first, chosen for its price and its tool use;
-  `VOICE_LLM_MODEL` takes any OpenRouter model with tools. Speech goes
+  `VOICE_LLM_MODEL` takes any OpenRouter model with tools. Every request asks
+  OpenRouter to cache the prompt (`cache_control`): a call sends the same
+  instructions, tools and growing history dozens of times, and Anthropic
+  models bill a cached prefix at a tenth of the input price. Speech goes
   through Mistral: Voxtral Realtime transcribes as the caller speaks and
   detects the end of their turn itself, so the worker runs no voice activity
   model, and Voxtral TTS speaks the answer as the model writes it.
